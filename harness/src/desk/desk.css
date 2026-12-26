@@ -499,7 +499,8 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 /* one line is 44 px; it grows with its lines to five, then scrolls, and the line at the edge is whole (desk.js sets its height: FIELD_MAX) */
 .field textarea { flex: 1; min-width: 0; height: 44px; max-height: 130px; margin: 0; padding: 10px 0; border: 0; background: transparent; color: inherit; font: 16px/24px var(--body); resize: none; outline: none; overflow-y: auto; }
 /* (the placeholder is one line: desk.js leaves the name out of it where it would not fit) */
-.field textarea::placeholder { white-space: nowrap; }
+.field textarea { text-overflow: ellipsis; }
+.field textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .compose .stop, .compose .icon, .send { flex: none; }
 .send { height: 44px; padding: 0 20px; border: 0; background: var(--cyan); color: var(--on-accent); font-size: 13px; font-weight: 700; letter-spacing: 0.02em; }
 /* off: nothing to send, or harness isn't there to take it */
@@ -1095,7 +1096,8 @@ label.block { display: block; margin: 2px 0 6px; }
 @media (max-width: 360px) {
   :root { --chat-rest: 180px; }
   /* (the end time and "paused · dry run" whole beside the three buttons) */
-  .live, .top.live-on { column-gap: 4px; }
+  .live { column-gap: 8px; }
+  .top.live-on { column-gap: 4px; }
   /* (with a live session or without: one that begins moves no button) */
   .facts { gap: 0; }
   #liveStop { padding: 0 6px; }

@@ -389,10 +389,11 @@ const setup_script =
     \\  // address is typed, and not while what is typed may still become this computer's; it goes at once.
     \\  // Its room is kept on the page, so its coming moves nothing.
     \\  function watch(w, f, due) {
-    \\    var timer = 0, since = 0, seen = false;
+    \\    var timer = 0, since = w.hidden ? 0 : Infinity, seen = false;
     \\    // (counted from the first frame that shows it: a hidden window draws none; and anew where the window is hidden
     \\    // before its second is over)
     \\    function count() { if (since === Infinity && !covered(w)) since = Date.now(); }
+    \\    if (!w.hidden) requestAnimationFrame(count);
     \\    document.addEventListener("visibilitychange", function () {
     \\      if (!document.hidden || Date.now() - since >= 1000) return;
     \\      since = Infinity;
@@ -417,7 +418,7 @@ const setup_script =
     \\      clearTimeout(timer);
     \\      if (!mayBeLocal(f.value)) timer = setTimeout(function () { if (due()) show(true); }, 400);
     \\    }
-    \\    // Continue waits for a warning that has only just come, and for one that is not wholly in the window (its coming
+    \\    // Continue waits for a warning that has only just come (with the page too), and for one that is not wholly in the window (its coming
     \\    // scrolls nothing): it is to be seen first. A press brings it into sight once; the next one goes on
     \\    look.fresh = function () {
     \\      if (!due()) { show(false); return false; }
@@ -948,6 +949,9 @@ test "a_plain_address_elsewhere_is_said_on_the_page" {
     try t.expect(has(far, "if (a || b) return (a ? warn : pwarn).bring();"));
     // and the second it is to be seen for is one with no bubble over it
     try t.expect(has(far, "since = Infinity;\n      requestAnimationFrame(count);"));
+    // (one that is there from the load too)
+    try t.expect(has(far, "since = w.hidden ? 0 : Infinity"));
+    try t.expect(has(far, "if (!w.hidden) requestAnimationFrame(count);"));
     try t.expect(has(far, "if (!over && since === Infinity) since = Date.now();"));
     try t.expect(has(far, "if (over && Date.now() - since < 1000 && covered(w)) since = Infinity;"));
 }

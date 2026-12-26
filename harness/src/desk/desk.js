@@ -5336,6 +5336,7 @@ function savedOnChange(id, at, now, send) {
   let dropped = false;
   let going = null; // the value on its way to harness, or taken and not yet in the state
   let lost = false; // the answer to it broke off
+  let refused = null; // the value harness refused last
   const commit = async () => {
     const v = input.value.trim();
     if (dropped || (v === going && !lost)) return;
@@ -5367,6 +5368,7 @@ function savedOnChange(id, at, now, send) {
       if (lost) onceKnown(() => { if (last()) arrived(); });
       else {
         arrived();
+        refused = v;
         input.setAttribute("aria-invalid", "true");
       }
       return notSaved(at, e);
@@ -5392,9 +5394,10 @@ function savedOnChange(id, at, now, send) {
     if ($(at).classList.contains("ok")) tell(at, "");
   });
   hasOf.set(input, [at, now]);
+  // (refused as it stands there, it is no edit to give up: it stays to be put right, as after Close)
   dropOf.set(input, () => {
     dropped = true;
-    // (refused as it stands there, it is no edit to give up: it stays to be put right, as after Close)
+    if (input.value.trim() === refused) filled.set(input, input.value); // (typed back to what was refused: as if left alone)
     if (!edited(input) && input.getAttribute("aria-invalid") === "true") return;
     input.value = now();
     input.removeAttribute("aria-invalid");

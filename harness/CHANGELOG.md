@@ -203,6 +203,8 @@ under `harness-vVERSION`.
   the desk says "Not changed" instead of nothing.
 - In the setup pages the reason beside a field goes once you change that
   field.
+- On a setup page that opens with a warning Continue waits until it was
+  there for a second, as for one that comes while you type.
 - An answer that isn't in view takes no press: it is brought into view
   first. In the bar both hold in a page zoomed with two fingers and moved
   sideways too.
@@ -540,6 +542,8 @@ under `harness-vVERSION`.
 - A title or name written from right to left keeps its first words where the
   line is cut: on the small avatar's card, and in the line of a live session.
   It kept its last ones.
+- A long name of the agent ends with "…" in the message field when it
+  doesn't fit; it was cut in the middle of a letter.
 - The button for the avatar's size stays where it was pressed when the page
   is scrolled.
 - An avatar that loads during a live session has the pose of a harness at
@@ -601,7 +605,8 @@ under `harness-vVERSION`.
   whatever Settings has open; it no longer takes the place of an older one
   there.
 - Escape in Settings keeps a value harness refused, as Close does, and
-  Enter sends it again.
+  Enter sends it again. So it does when a letter was typed in it and taken
+  away again.
 - A change that couldn't be undone keeps its own words; the reason stands in
   the line of its number and time.
 - No field of Settings cuts what is typed or pasted. Over 40 letters the
