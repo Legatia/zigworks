@@ -30,8 +30,9 @@ had nothing to say but skipped calls, the list of them), `after` (harness's
 own lines behind it: what a schedule skipped, what the run changed, the
 limit it ended at, a reply that was cut; `null` when there are none; up to
 2,048 bytes, as every field), `files`, `buttons`, `final`, `implicit`,
-`delivered`, the first message's id, the number of messages, and the item a
-post that did not get through is kept as. Harness's own line at a run's end
+`delivered`, the first message's id, the number of messages, the item a
+post that did not get through is kept as, and `changed` (how many files the
+run changed, where the post says so; else `null`). Harness's own line at a run's end
 (a limit, an error) is a line `sent` of that run with `after` and without
 `text`, once it got through; it is not `final`. Once a kept post got
 through, sent again by harness or by you, it has a line of its own, `sent`

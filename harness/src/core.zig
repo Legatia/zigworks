@@ -2063,8 +2063,15 @@ pub const Core = struct {
         // the jobs kept: one cut off by the stop runs again or has failed
         c.loadJobs();
         c.checkLogAgainstStatus();
+        // objects no snapshot names, and snapshots past their folder's count
+        if (Io.Dir.cwd().statFile(io, c.paths.snapshots, .{})) |_| {
+            var scratch: std.heap.ArenaAllocator = .init(gpa);
+            defer scratch.deinit();
+            if (c.snaps.prune(scratch.allocator(), c.folderRoles())) |_| {} else |e| c.log.write(.files, false, .{ .event = "prune failed", .why = @errorName(e) }) catch {};
+        } else |_| {}
         // the desk: what the owner last opened there, and the history of
-        // conversations that aren't private, from the log
+        // conversations that aren't private, from the log (after that: it
+        // names the runs that can be undone)
         c.deskLoadSeen();
         c.deskFill();
         // a stop asked of an earlier start is not one of this start's
@@ -2078,12 +2085,6 @@ pub const Core = struct {
         try c.log.write(.config, false, .{ .event = "start", .pid = pidNumber() });
         // the status says who holds the folder now, not who held it last
         c.writeStatus() catch {};
-        // objects no snapshot names, and snapshots past their folder's count
-        if (Io.Dir.cwd().statFile(io, c.paths.snapshots, .{})) |_| {
-            var scratch: std.heap.ArenaAllocator = .init(gpa);
-            defer scratch.deinit();
-            if (c.snaps.prune(scratch.allocator(), c.folderRoles())) |_| {} else |e| c.log.write(.files, false, .{ .event = "prune failed", .why = @errorName(e) }) catch {};
-        } else |_| {}
         c.mcp_arena = .init(gpa);
         c.mcp_tools = &.{};
         c.mcp_note = "";
@@ -5863,7 +5864,8 @@ pub const Core = struct {
         if (u.button) |b| {
             _ = try c.sendWithButtons(a, conv, "", u.text, null, &.{}, b, hush);
         } else _ = try c.sendTextAs(conv, u.text, hush);
-        run.logRun(.send, run.isPrivate() or c.convPrivate(conv), .{ .to = conv, .event = "sent", .bytes = u.text.len, .after = u.text, .delivered = true }) catch {};
+        const changed: ?usize = if (run.changed.files > 0) run.changed.files else null;
+        run.logRun(.send, run.isPrivate() or c.convPrivate(conv), .{ .to = conv, .event = "sent", .bytes = u.text.len, .after = u.text, .delivered = true, .changed = changed }) catch {};
     }
 
     /// `text`, harness's own line at `run`'s end, with what the run
@@ -22589,7 +22591,8 @@ pub const Core = struct {
     /// through). A private conversation's words are never in the log. A
     /// message harness never answered, since it stopped, says so, and one
     /// whose answer did not get through; one harness answered itself has
-    /// that line again.
+    /// that line again. A post's Undo button is not made again: `/undo RUN`
+    /// stands behind what the run changed, while it can be undone.
     fn deskFill(c: *Core) void {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
@@ -22606,6 +22609,7 @@ pub const Core = struct {
         var going: Unanswered = .{ .c = c, .a = a };
         var ahead = std.mem.splitScalar(u8, text, '\n');
         while (ahead.next()) |line| going.outcome(line);
+        if (going.changed.items.len > 0) going.undoable = c.snaps.undoable(a, going.changed.items) catch &.{};
         var it = std.mem.splitScalar(u8, text, '\n');
         while (it.next()) |line| {
             if (line.len == 0) continue;
@@ -22651,13 +22655,13 @@ pub const Core = struct {
                 const words = own orelse jv.str(jv.get(v, "text")) orelse continue;
                 if (c.convPrivate(to) or !c.deskShows(to)) continue;
                 if (own != null) {
-                    going.say(to, words, when);
+                    going.say(to, std.fmt.allocPrint(a, "{s}{s}", .{ words, going.undo(v, words) }) catch words, when);
                     continue;
                 }
                 const tag = jv.str(jv.get(v, "tag")) orelse "";
                 // (a log of before has harness's own lines in the text)
                 const after = jv.str(jv.get(v, "after")) orelse "";
-                const said = std.fmt.allocPrint(a, "{s}{s}{s}{s}{s}", .{ tag, if (tag.len > 0) " " else "", words, if (after.len > 0) "\n\n" else "", after }) catch words;
+                const said = std.fmt.allocPrint(a, "{s}{s}{s}{s}{s}{s}", .{ tag, if (tag.len > 0) " " else "", words, if (after.len > 0) "\n\n" else "", after, going.undo(v, after) }) catch words;
                 _ = c.desk_history.add(to, .{ .from = .harness, .text = said, .at = when }) catch {};
             }
         }
@@ -22679,6 +22683,10 @@ pub const Core = struct {
         /// The runs whose end harness's own line in the log says, read
         /// ahead too.
         told: std.ArrayList(i64) = .empty,
+        /// The runs whose post says what they changed, but those undone,
+        /// read ahead too; and those of them that can still be undone.
+        changed: std.ArrayList(u64) = .empty,
+        undoable: []const u64 = &.{},
         /// Harness is ending: the runs that stop now didn't end by
         /// themselves or by the owner.
         ending: bool = false,
@@ -22849,15 +22857,34 @@ pub const Core = struct {
             return if (jv.get(v, "text") == null) jv.str(jv.get(v, "after")) else null;
         }
 
+        /// " /undo RUN" for behind `after`, what post `v` says its run
+        /// changed; "" when it changed nothing or can't be undone.
+        fn undo(u: *Unanswered, v: std.json.Value, after: []const u8) []const u8 {
+            const rid = std.math.cast(u64, num(v, "rid")) orelse return "";
+            if (num(v, "changed") == 0 or std.mem.indexOfScalar(u64, u.undoable, rid) == null) return "";
+            const way = std.fmt.allocPrint(u.a, " /undo {d}", .{rid}) catch return "";
+            // (a post with no button has it: undoParts)
+            return if (std.mem.endsWith(u8, after, way)) "" else way;
+        }
+
         /// Line `line`, before all of them are read in their order: what
-        /// became of a kept post, which stands where its message does, and
-        /// which runs have harness's own line.
+        /// became of a kept post, which stands where its message does,
+        /// which runs have harness's own line, and which changed files and
+        /// were not undone.
         fn outcome(u: *Unanswered, line: []const u8) void {
             const eql = std.mem.eql;
             const of_inbox = std.mem.indexOf(u8, line, "\"kind\":\"inbox\"") != null;
-            if (!of_inbox and std.mem.indexOf(u8, line, "\"kind\":\"send\"") == null) return;
+            const of_files = std.mem.indexOf(u8, line, "\"kind\":\"files\"") != null;
+            if (!of_inbox and !of_files and std.mem.indexOf(u8, line, "\"kind\":\"send\"") == null) return;
             const v = jv.parse(u.a, line) orelse return;
             const ev = jv.str(jv.get(v, "event")) orelse return;
+            if (of_files) {
+                if (eql(u8, ev, "undo")) while (std.mem.indexOfScalar(u64, u.changed.items, std.math.cast(u64, num(v, "run")) orelse 0)) |i| {
+                    _ = u.changed.swapRemove(i);
+                };
+                return;
+            }
+            if (num(v, "changed") > 0) if (std.math.cast(u64, num(v, "rid"))) |rid| u.changed.append(u.a, rid) catch {};
             if (!of_inbox and ownLine(v) != null) {
                 u.told.append(u.a, num(v, "rid")) catch {};
                 return;
@@ -55492,9 +55519,13 @@ test "desk_alone_harness_s_line_at_a_limit_says_what_the_run_changed_after_a_res
     const own = "Stopped at the step limit (1). Say continue to go on.||Changed 1 file in notes/.";
     const before = try deskSays(&f, "main");
     try t.expectEqualStrings("you: M1\nharness: " ++ own ++ "\nharness: [watch] Step limit reached for this turn.||Changed 1 file in notes/.\n", before);
+    // (without its button, its way to undo is in words)
+    const rids = try sentRuns(&f);
+    try t.expectEqual(2, rids.len);
+    const after = try std.fmt.allocPrint(a, "you: M1\nharness: " ++ own ++ " /undo {d}\nharness: [watch] Step limit reached for this turn.||Changed 1 file in notes/. /undo {d}\n", .{ rids[0], rids[1] });
     for (0..2) |_| {
         try reopenAlone(&f, null);
-        try t.expectEqualStrings(before, try deskSays(&f, "main"));
+        try t.expectEqualStrings(after, try deskSays(&f, "main"));
     }
     try t.expect((try log_mod.check(t.io, a, f.core.paths.log, null)).ok);
     // a log of before, or killed between the message and its line (and the
@@ -55503,6 +55534,71 @@ test "desk_alone_harness_s_line_at_a_limit_says_what_the_run_changed_after_a_res
     try reopenAlone(&f, .{ .log = older, .inbox = "" });
     const says = try deskSays(&f, "main");
     try t.expectEqualStrings("you: M1\nharness: Stopped at the step limit (1). Say continue to go on.\n", says[0 .. std.mem.indexOf(u8, says, "harness: Warning: the action log changed") orelse says.len]);
+}
+
+/// The runs of the log's posts, in their order.
+fn sentRuns(f: *Fix) ![]const u64 {
+    const a = f.e.arena.allocator();
+    var out: std.ArrayList(u64) = .empty;
+    for (try sendLines(f)) |l| try out.append(a, @intCast(jv.int(jv.get(jv.parse(a, l).?, "rid")).?));
+    return out.items;
+}
+
+test "desk_alone_a_run_that_changed_files_says_how_to_undo_it_after_a_restart" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Did A."));
+    try f.e.script(3, try writesNote(&f, "b"));
+    try f.e.script(4, model.textReply("Did B."));
+    try f.e.script(5, model.textReply("Did none."));
+    try f.core.startWorker();
+    for ([_][2][]const u8{ .{ "M1", "Did A." }, .{ "M2", "Did B." }, .{ "M3", "Did none." } }) |m| {
+        _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{m[0]}));
+        _ = try waitDesk(&f, "history", "conv=main", m[1]);
+    }
+    waitIdle(f.core);
+    const changed = "||Changed 1 file in notes/.";
+    try t.expectEqualStrings("you: M1\nharness: Did A." ++ changed ++ "\nyou: M2\nharness: Did B." ++ changed ++ "\nyou: M3\nharness: Did none.\n", try deskSays(&f, "main"));
+    const rids = try sentRuns(&f);
+    try t.expectEqual(3, rids.len);
+    try reopenAlone(&f, null);
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "you: M1\nharness: Did A." ++ changed ++ " /undo {d}\nyou: M2\nharness: Did B." ++ changed ++ " /undo {d}\nyou: M3\nharness: Did none.\n", .{ rids[0], rids[1] }), try deskSays(&f, "main"));
+    // those words, sent there, undo it; undone, they are gone
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"/undo {d}\"}}", .{rids[0]}));
+    _ = try waitDesk(&f, "history", "conv=main", "removed notes/a.md");
+    try t.expect(!isIn(&f, notes, "a.md"));
+    try reopenAlone(&f, null);
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "you: M1\nharness: Did A." ++ changed ++ "\nyou: M2\nharness: Did B." ++ changed ++ " /undo {d}\nyou: M3\nharness: Did none.\n", .{rids[1]}), try deskSays(&f, "main"));
+    // too old: its snapshots go at this start
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.folders, .data = "[notes]\nsnapshots = 1\n" });
+    try reopenAlone(&f, null);
+    try t.expectEqualStrings("you: M1\nharness: Did A." ++ changed ++ "\nyou: M2\nharness: Did B." ++ changed ++ "\nyou: M3\nharness: Did none.\n", try deskSays(&f, "main"));
+}
+
+test "desk_alone_the_way_to_undo_stands_once_where_the_post_had_it" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    // no key to check a press of Undo with: the words are in the post
+    f.core.log.key = null;
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Did A."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "/undo ");
+    waitIdle(f.core);
+    try expectHas((try sendLines(&f))[0], "\"changed\":1");
+    const want = try std.fmt.allocPrint(a, "you: M1\nharness: Did A.||Changed 1 file in notes/. /undo {d}\n", .{(try sentRuns(&f))[0]});
+    try t.expectEqualStrings(want, try deskSays(&f, "main"));
+    try reopenAlone(&f, null);
+    try t.expectEqualStrings(want, try deskSays(&f, "main"));
 }
 
 test "harness_s_line_at_a_private_runs_end_leaves_no_words_in_the_log" {

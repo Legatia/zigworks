@@ -7367,6 +7367,7 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
         .parts = d.parts,
         .why = if (d.why.len > 0) d.why else null,
         .item = if (d.item != 0) d.item else null,
+        .changed = if (post.changed) |ch| ch.files else null,
     });
     return .{ .delivery = d };
 }

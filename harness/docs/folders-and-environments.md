@@ -118,7 +118,8 @@ A run that changed files in folders that keep snapshots ends its message
 with a line like "Changed 3 files in notes/ and site/." and an **Undo**
 button: the chat reply, a task's or trigger's post, or harness's own line
 when the run ended on a limit or an error. In the terminal `/undo RUN` is
-printed under it instead (RUN is the run's number in the log). A run that
+printed under it instead (RUN is the run's number in the log), and so it is
+in the desk's chat after a restart, while the run can still be undone. A run that
 posts nothing (a task's NOTHING, a workflow's agent step, a stopped run)
 gets no button; `/undo RUN` still undoes it.
 
