@@ -3170,6 +3170,10 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'inbox', event: 'open', item: 3, type: 'approval', conversation: 'house-search', rid: 19, title: title + ':' }, 'Item 3 opened: ' + title + ' · type: approval · in House search | Inbox · Run 19'],
     [{ kind: 'inbox', event: 'answered', item: 3, title, answer: 'Allow once', key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: Allow once · from the desk | Inbox'],
     [{ kind: 'inbox', event: 'answered', item: 3, key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered · from the desk · answer: once | Inbox'],
+    // (a kept message, dropped after its first messages arrived)
+    [{ kind: 'inbox', event: 'answered', item: 7, title: 'Not delivered', answer: 'Drop', key: 'drop', via: 'bar', bytes: 4, rest: 4904 }, 'Item 7 answered: Not delivered · answer: Drop · from the desk · only the first part was delivered | Inbox'],
+    [{ kind: 'inbox', event: 'expired', item: 7, title: 'Not delivered', why: null, rest: 4904 }, 'Item 7 expired: Not delivered · only the first part was delivered | Inbox'],
+    [{ kind: 'inbox', event: 'expired', item: 7, title: 'Not delivered', why: null, rest: null }, 'Item 7 expired: Not delivered | Inbox'],
     [{ kind: 'inbox', event: 'answered', item: 5, title, answer: 'Allow once', key: 'once', via: 'whatsapp', bytes: 9 }, 'Item 5 answered: ' + title + ' · answer: Allow once · from WhatsApp | Inbox'],
     [{ kind: 'inbox', event: 'answered', item: 6, title, answer: 'Work', key: 'work', via: 'fallback', bytes: 9 }, 'Item 6 answered: ' + title + ' · answer: Work · by harness, as nobody answered | Inbox'],
     // (an item that harness's end took with it)
@@ -3194,6 +3198,10 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'send', event: 'sent', text: { bytes: 44 }, after: { bytes: 40 }, to: 'main' }, 'Sent: Private, 44 bytes\n· added by harness: Private, 40 bytes | Send'],
     // (a message that didn't get through: what became of it, and the item it is kept as)
     [{ kind: 'send', event: 'kept', text: 'And bring the bowl.', bytes: 19, to: 'family', final: false, implicit: false, delivered: false, message: 0, parts: 0, why: 'ConnectionRefused', item: 12 }, 'Not sent yet: And bring the bowl · why: ConnectionRefused · to: family · item: 12 | Send'],
+    // (its first messages arrived: `rest` is what did not, in bytes)
+    [{ kind: 'send', event: 'kept', text: 'The whole list.', bytes: 9000, to: 'family', delivered: false, message: 5, parts: 1, rest: 4904, why: 'ConnectionRefused', item: 15 }, 'Sent in part: The whole list · why: ConnectionRefused · to: family · item: 15 | Send'],
+    [{ kind: 'send', event: 'failed', text: 'The whole list.', bytes: 9000, to: 'main', delivered: false, message: 5, parts: 2, rest: 808, why: 'the chat is gone', item: 16 }, 'Sent in part: The whole list · why: the chat is gone · item: 16 | Send'],
+    [{ kind: 'send', event: 'sent', text: 'The whole list.', bytes: 9000, to: 'main', delivered: true, message: 5, parts: 3, rest: 0 }, 'Sent: The whole list. | Send'],
     [{ kind: 'send', event: 'failed', text: 'Dinner at 7.', to: 'family', delivered: false, parts: 0, why: 'the chat is gone', item: 13 }, 'Failed: Dinner at 7 · why: the chat is gone · to: family · item: 13 | Send'],
     [{ kind: 'send', event: 'held', text: 'Dinner at 7.', to: 'family', delivered: false, parts: 0, why: '20 posts this hour', item: 14 }, 'Held: Dinner at 7 · why: 20 posts this hour · to: family · item: 14 | Send'],
     [{ kind: 'send', event: 'sent', text: 'Dinner at 7.', to: 'family', delivered: true, item: 13 }, 'Sent: Dinner at 7 · to: family · item: 13 | Send'],
@@ -3264,7 +3272,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 8], ['kept bowl', 1], ['item answered', 5], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 9], ['kept bowl', 1], ['item answered', 6], ['sent in part', 2], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });

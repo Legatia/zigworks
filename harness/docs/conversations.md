@@ -654,7 +654,8 @@ Runs on this machine (host), in the workspace.
 - **Deliveries.** A post that does not get through (a reply, a `send`, a
   brief, a task's answer) is kept and sent again after 5 minutes, then 10,
   20 … 2 hours, also after a restart; meanwhile its brief or task does not
-  run again, and a brief is sent as written, not collected again. Its
+  run again, and a brief is sent as written, not collected again. Of a long
+  one whose first messages arrived only the rest is sent again. Its
   files and quick replies are not kept. One that can't be sent for another
   reason (no account paired yet) is posted with Send again and Drop.
 - **Terminal.** Items print the same way, with their keys: `o`, `d` and

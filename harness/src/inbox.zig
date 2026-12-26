@@ -63,6 +63,9 @@ pub const Post = struct {
     /// How much of `text` (with what stands in front of it) the agent
     /// wrote: the rest is harness's own lines. 0: all of it.
     own: usize = 0,
+    /// What of it did not arrive, when its channel has the messages before
+    /// that: sent again alone. "": all of it.
+    rest: []const u8 = "",
     /// A brief's links: seen once it is delivered.
     links: []const []const u8 = &.{},
     /// The brief or task whose message it is ("task:NAME"); "": none.
@@ -564,6 +567,7 @@ pub const Box = struct {
             h.post = mark(b.key, p.text);
             p.text = "";
             p.own = 0;
+            p.rest = "";
         }
         it.title = "";
         it.body = "";
@@ -596,7 +600,7 @@ fn dupeOpt(a: std.mem.Allocator, s: ?[]const u8) !?[]const u8 {
 fn copyPost(a: std.mem.Allocator, p: Post) !Post {
     const links = try a.alloc([]const u8, p.links.len);
     for (p.links, links) |l, *d| d.* = try a.dupe(u8, l);
-    return .{ .conversation = try a.dupe(u8, p.conversation), .text = try a.dupe(u8, p.text), .own = p.own, .links = links, .of = try a.dupe(u8, p.of), .ran = p.ran, .tries = p.tries, .next = p.next };
+    return .{ .conversation = try a.dupe(u8, p.conversation), .text = try a.dupe(u8, p.text), .own = p.own, .rest = try a.dupe(u8, p.rest), .links = links, .of = try a.dupe(u8, p.of), .ran = p.ran, .tries = p.tries, .next = p.next };
 }
 
 fn mark(key: ?[32]u8, s: []const u8) Mark {
@@ -691,6 +695,7 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
             try out.appendSlice(gpa, ",\"text\":");
             try textOrMark(out, gpa, p.text, if (h) |x| x.post else null);
             if (p.own > 0) try out.print(gpa, ",\"own\":{d}", .{p.own});
+            if (p.rest.len > 0) try field(out, gpa, "rest", p.rest);
             try out.appendSlice(gpa, ",\"links\":[");
             for (p.links, 0..) |l, i| {
                 if (i > 0) try out.append(gpa, ',');
@@ -871,6 +876,7 @@ fn parseItem(gpa: std.mem.Allocator, v: jv.Value) !*Item {
         var post: Post = .{
             .conversation = try a.dupe(u8, jv.str(jv.get(p, "conversation")) orelse "main"),
             .text = "",
+            .rest = try a.dupe(u8, jv.str(jv.get(p, "rest")) orelse ""),
             .links = links.items,
             .of = try a.dupe(u8, jv.str(jv.get(p, "of")) orelse ""),
             .ran = jv.int(jv.get(p, "ran")) orelse 0,
@@ -930,10 +936,21 @@ fn headOf(a: std.mem.Allocator, it: *const Item, number: []const u8) ![]const u8
     if (eql(u8, it.kind, "question")) return std.fmt.allocPrint(a, "Question{s}", .{number});
     if (eql(u8, it.kind, "draft")) return std.fmt.allocPrint(a, "Draft to review{s}", .{number});
     if (eql(u8, it.kind, "skipped")) return std.fmt.allocPrint(a, "Skipped{s}: {s} could not make this call without you:", .{ number, it.run orelse "a run" });
-    if (eql(u8, it.kind, "delivery")) return std.fmt.allocPrint(a, "Not delivered{s} to {s}:", .{ number, if (it.post) |p| p.conversation else it.conversation });
+    if (eql(u8, it.kind, "delivery")) {
+        const to = if (it.post) |p| p.conversation else it.conversation;
+        if (restOf(it) != null) return std.fmt.allocPrint(a, "Sent in part{s} to {s}. Not delivered:", .{ number, to });
+        return std.fmt.allocPrint(a, "Not delivered{s} to {s}:", .{ number, to });
+    }
     const k = try a.dupe(u8, it.kind);
     if (k.len > 0) k[0] = std.ascii.toUpper(k[0]);
     return std.fmt.allocPrint(a, "{s}{s}", .{ k, number });
+}
+
+/// What of the post `it` keeps did not arrive, when its first messages
+/// did: its message shows that alone. Null: another item.
+fn restOf(it: *const Item) ?[]const u8 {
+    const p = it.post orelse return null;
+    return if (p.rest.len > 0) p.rest else null;
 }
 
 /// A closed item's text as the desk's chat shows it, above how it closed:
@@ -943,7 +960,7 @@ fn headOf(a: std.mem.Allocator, it: *const Item, number: []const u8) ![]const u8
 pub fn closedOnDesk(a: std.mem.Allocator, it: *const Item) ![]const u8 {
     const asks = std.mem.eql(u8, it.kind, "approval") or std.mem.eql(u8, it.kind, "question");
     const head = if (asks) "" else try headOf(a, it, "");
-    const body = try withoutAdds(a, it, try withoutReview(a, it));
+    const body = restOf(it) orelse try withoutAdds(a, it, try withoutReview(a, it));
     const text = try readable(a, if (it.draft) |d| try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ body, d }) else body);
     return if (head.len > 0) std.fmt.allocPrint(a, "{s}\n{s}", .{ head, text }) else text;
 }
@@ -981,7 +998,7 @@ pub fn inOne(a: std.mem.Allocator, it: *const Item) ![]const u8 {
 fn partsOf(a: std.mem.Allocator, it: *const Item, most: usize) ![]const []const u8 {
     const head = try headOf(a, it, try std.fmt.allocPrint(a, " [{d}]", .{it.id}));
     const hint = hintOf(it);
-    const body = try readable(a, if (it.draft) |d| try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ it.body, d }) else it.body);
+    const body = try readable(a, if (it.draft) |d| try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ it.body, d }) else restOf(it) orelse it.body);
     const room = most -| (head.len + 16 + hint.len + 1 + outcome_room);
     var pieces: std.ArrayList([]const u8) = .empty;
     var rest = body;
@@ -1448,7 +1465,7 @@ test "items_are_written_whole_and_read_back" {
         var b = try testBox(path);
         defer b.deinit();
         var n = approval("shell: git push origin main");
-        n.post = .{ .conversation = "main", .text = "hello", .own = 3, .links = &.{"https://z.org/1"}, .of = "task:check", .ran = 5, .tries = 2, .next = test_now + 300 };
+        n.post = .{ .conversation = "main", .text = "hello", .own = 3, .rest = "lo", .links = &.{"https://z.org/1"}, .of = "task:check", .ran = 5, .tries = 2, .next = test_now + 300 };
         n.grant = .{ .tool = "shell@host", .key = "df -h", .who = "schedule:disk" };
         n.skip = "schedule:disk\tshell@host\tdf -h";
         const it = try b.add(n, test_now, test_token);
@@ -1487,6 +1504,7 @@ test "items_are_written_whole_and_read_back" {
     const p = it.post.?;
     try t.expectEqualStrings("hello", p.text);
     try t.expectEqual(3, p.own);
+    try t.expectEqualStrings("lo", p.rest);
     try t.expectEqualStrings("https://z.org/1", p.links[0]);
     try t.expectEqualStrings("task:check", p.of);
     try t.expectEqual(5, p.ran);

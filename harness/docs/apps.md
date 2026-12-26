@@ -146,6 +146,7 @@ front of it ("[check]"). Of a message that was sent it says the text, harness's
 own lines behind it as "added by harness: …", its files, whom it went to, why
 it did not go and the item it is kept as; its other fields (how it was cut and
 handed over) are left out. "Not sent yet" is a message kept to be sent again,
+"Sent in part" a long one whose first messages arrived and the rest did not,
 "Held" one over its conversation's hourly limit, "Sent without its file" one
 whose words arrived alone, "Sent with 1 of 3 files" one that arrived with some
 of them ("Sent, but not whole" in a log of before 0.5.2, which has no count).

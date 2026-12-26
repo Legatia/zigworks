@@ -98,6 +98,24 @@ pub const File = struct { path: []const u8, size: u64 = 0 };
 pub const Opts = struct {
     /// Without a sound on the owner's devices (`disable_notification`).
     quiet: bool = false,
+    /// Gets how much of the text arrived, message by message: what stands
+    /// there after an error is there already.
+    got: ?*Arrived = null,
+};
+
+/// How much of a text sent in several messages arrived.
+pub const Arrived = struct {
+    /// Bytes from its start.
+    bytes: usize = 0,
+    /// The first of its messages, and how many.
+    first: i64 = 0,
+    count: u32 = 0,
+
+    pub fn note(g: *Arrived, id: i64, bytes: usize) void {
+        if (g.count == 0) g.first = id;
+        g.count += 1;
+        g.bytes += bytes;
+    }
 };
 
 pub const Callback = struct {
@@ -332,6 +350,7 @@ pub const Bot = struct {
             const id = jv.int(jv.get(res, "message_id")) orelse 0;
             if (sent.count == 0) sent.first = id;
             sent.count += 1;
+            if (opts.got) |g| g.note(id, @min(part.len, text.len));
         }
         return sent;
     }
@@ -428,6 +447,7 @@ pub const Bot = struct {
             const id = jv.int(jv.get(res, "message_id")) orelse 0;
             if (sent.count == 0) sent.first = id;
             sent.count += 1;
+            if (opts.got) |g| g.note(id, @min(part.len, text.len));
         }
         return sent;
     }
@@ -936,6 +956,36 @@ test "long_text_split_at_4096_on_line_breaks" {
     try b.send(42, text.items);
     const out = try outbox(&e);
     try t.expectEqual(parts.len, std.mem.count(u8, out, "\"method\":\"sendMessage\""));
+}
+
+test "of_a_long_text_that_breaks_off_what_arrived_is_told" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    const a = e.arena.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    for (0..500) |i| try text.print(a, "line number {d} of the brief\n", .{i});
+    const parts = try split(a, text.items, max_text);
+    try t.expectEqual(4, parts.len);
+    // the first message arrives, the second is refused, all later ones go
+    try e.tmp.dir.writeFile(t.io, .{ .sub_path = "telegram/fail.json", .data = "{\"status\":400,\"after\":1,\"count\":1}" });
+    var b = try Bot.init(t.allocator, t.io, try e.url(), "123:abc");
+    defer b.deinit();
+    var got: Arrived = .{};
+    try t.expectError(error.TelegramRefused, b.sendTo(42, 0, text.items, .{ .got = &got }));
+    try t.expectEqual(1, got.count);
+    try t.expectEqual(parts[0].len, got.bytes);
+    try t.expect(got.first > 0);
+    // the rest alone: every line there once
+    var rest: Arrived = .{};
+    const sent = try b.sendRich(42, 0, text.items[got.bytes..], &.{.{ .kind = .bold, .offset = 0, .len = 4 }}, .{ .got = &rest });
+    try t.expectEqual(3, sent.count);
+    try t.expectEqual(3, rest.count);
+    try t.expectEqual(text.items.len, got.bytes + rest.bytes);
+    var whole: std.ArrayList(u8) = .empty;
+    var ls = std.mem.tokenizeScalar(u8, try outbox(&e), '\n');
+    while (ls.next()) |l| try whole.appendSlice(a, jv.str(jv.at(jv.parse(a, l), &.{ "body", "text" })).?);
+    try t.expectEqualStrings(text.items, whole.items);
 }
 
 test "buttons_sent_as_inline_keyboard" {
