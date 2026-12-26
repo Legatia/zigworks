@@ -4073,7 +4073,7 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
         try out.appendSlice(arena, "\nWhat you know about the owner:\n");
         try out.appendSlice(arena, memory_care_line);
         for (shown.items) |it| {
-            if (!it.lesson) try out.print(arena, "- {s}{s}\n", .{ it.body, try memory.suffix(arena, it) });
+            if (!it.lesson) try out.print(arena, "- {s}{s}\n", .{ it.body, try memory.suffix(arena, it, r.zone) });
         }
     }
     if (shown.left_out > 0) try out.print(arena, "({d} more memory item{s} not shown here; those a message is about come with it{s}.)\n", .{ shown.left_out, if (shown.left_out == 1) " is" else "s are", if (r.allows(.recall)) ", and recall finds them" else "" });
@@ -4124,7 +4124,7 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
     if (shown.tail.len > 0) {
         try out.appendSlice(arena, "\nFrom your memory, for this message:\n");
         if (shown.items.len == lessons) try out.appendSlice(arena, memory_care_line);
-        for (shown.tail) |it| try out.print(arena, "- {s}{s}\n", .{ it.body, try memory.suffix(arena, it) });
+        for (shown.tail) |it| try out.print(arena, "- {s}{s}\n", .{ it.body, try memory.suffix(arena, it, r.zone) });
     }
     // its open promises: with the message too (which is past its time
     // changes with the clock)
@@ -6101,7 +6101,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
                 defer r.lock.unlock(r.io);
                 // in place of an item: that one says the new text, the old is gone
                 if (replaces.len > 0) {
-                    const got = (r.mem.correctAs(a, replaces, arg, now_s, changed) catch |e| break :blk tools.Output{ .text = memoryWhy(e), .is_error = true }) orelse
+                    const got = (r.mem.correctAs(a, replaces, arg, now_s, changed, r.zone) catch |e| break :blk tools.Output{ .text = memoryWhy(e), .is_error = true }) orelse
                         break :blk tools.Output{ .text = "no memory item with that id or that exact text: recall finds an item and gives its id", .is_error = true };
                     const it = r.mem.find(got.id).?;
                     if (std.mem.eql(u8, it.body, got.was)) break :said try std.fmt.allocPrint(a, "{s} says that already", .{got.id});

@@ -277,13 +277,13 @@ pub const Shown = struct {
 };
 
 /// An item as a prompt or `recall` shows it after its text: the day its
-/// text was written, a mark when the run that saved it had read text the
-/// owner did not type, and what it said before (the newest, with
-/// `[memory] history`).
-pub fn suffix(a: std.mem.Allocator, it: *const Item) ![]const u8 {
+/// text was written (the owner's), a mark when the run that saved it had
+/// read text the owner did not type, and what it said before (the newest,
+/// with `[memory] history`).
+pub fn suffix(a: std.mem.Allocator, it: *const Item, zone: zones.Zone) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var tb: [20]u8 = undefined;
-    try out.print(a, " [saved {s}{s}]", .{ util.isoTime(&tb, it.writtenAt())[0..10], if (it.fromOutside()) ", from text the owner did not type" else "" });
+    try out.print(a, " [saved {s}{s}]", .{ zone.stamp(&tb, it.writtenAt())[0..10], if (it.fromOutside()) ", from text the owner did not type" else "" });
     var was = std.mem.tokenizeScalar(u8, it.was, '\n');
     if (was.next()) |l| if (l.len > 11) try out.print(a, " (until {s}: {s})", .{ l[0..10], l[11..] });
     return out.items;
@@ -585,18 +585,18 @@ pub const Store = struct {
     /// made from the items); touched now. Null: no such item. What it
     /// said before is in `arena`.
     pub fn correct(s: *Store, arena: std.mem.Allocator, key: []const u8, body_in: []const u8, now_s: i64) !?Corrected {
-        return s.correctAs(arena, key, body_in, now_s, false);
+        return s.correctAs(arena, key, body_in, now_s, false, .{});
     }
 
     /// `correct`; with `changed` the fact was true and is no longer: what
-    /// the item said stays in it as a dated `was:` line (the newest
-    /// `max_was`, each cut to `max_was_text`), out of the prompt's pick
-    /// and the word index. Without it the old text was wrong, and is gone
+    /// the item said stays in it as a `was:` line dated with the owner's
+    /// day (the newest `max_was`, each cut to `max_was_text`), out of the
+    /// prompt's pick and the word index. Without it the old text was wrong, and is gone
     /// with every `was:` line (they may say the same wrong thing).
     /// Another item that already says the new text, byte for byte (the
     /// model saved it first, then saw it updates this one), is dropped:
     /// one item says it.
-    pub fn correctAs(s: *Store, arena: std.mem.Allocator, key: []const u8, body_in: []const u8, now_s: i64, changed: bool) !?Corrected {
+    pub fn correctAs(s: *Store, arena: std.mem.Allocator, key: []const u8, body_in: []const u8, now_s: i64, changed: bool, zone: zones.Zone) !?Corrected {
         const it = s.findBy(key) orelse return null;
         const body = try s.cleaned(arena, body_in);
         if (body.len == 0) return error.EmptyMemory;
@@ -614,7 +614,7 @@ pub const Store = struct {
             var w: std.ArrayList(u8) = .empty;
             var tb: [20]u8 = undefined;
             const line = try oneLine(arena, was, max_was_text);
-            try w.print(arena, "{s} {s}\n", .{ util.isoTime(&tb, now_s)[0..10], line });
+            try w.print(arena, "{s} {s}\n", .{ zone.stamp(&tb, now_s)[0..10], line });
             var lines = std.mem.tokenizeScalar(u8, old_was, '\n');
             var n: usize = 1;
             while (lines.next()) |l| : (n += 1) {
@@ -1521,15 +1521,15 @@ test "a_fact_that_changed_keeps_what_it_said_with_the_day_and_a_wrong_one_does_n
     defer f.deinit();
     const a = f.arena.allocator();
     const it = try f.addAt("Lives at Dluga 5 in Gdansk", now - 30 * day);
-    _ = (try f.store.correctAs(a, it.id, "Lives at Polna 8 in Sopot", now, true)).?;
+    _ = (try f.store.correctAs(a, it.id, "Lives at Polna 8 in Sopot", now, true, .{})).?;
     try t.expectEqualStrings("2026-12-01 Lives at Dluga 5 in Gdansk\n", it.was);
     try t.expectEqual(now, it.writtenAt());
     try t.expect(std.mem.indexOf(u8, try f.file("20261101-0001.md"), "written: 2026-12-01T00:00:00Z\nwas: 2026-12-01 Lives at Dluga 5 in Gdansk\n---\nLives at Polna 8 in Sopot\n") != null);
-    try t.expectEqualStrings(" [saved 2026-12-01] (until 2026-12-01: Lives at Dluga 5 in Gdansk)", try suffix(a, it));
+    try t.expectEqualStrings(" [saved 2026-12-01] (until 2026-12-01: Lives at Dluga 5 in Gdansk)", try suffix(a, it, .{}));
     // the newest three are kept
-    _ = (try f.store.correctAs(a, it.id, "Lives at Lipowa 1 in Gdynia", now + day, true)).?;
-    _ = (try f.store.correctAs(a, it.id, "Lives at Krotka 2 in Hel", now + 2 * day, true)).?;
-    _ = (try f.store.correctAs(a, it.id, "Lives at Morska 3 in Puck", now + 3 * day, true)).?;
+    _ = (try f.store.correctAs(a, it.id, "Lives at Lipowa 1 in Gdynia", now + day, true, .{})).?;
+    _ = (try f.store.correctAs(a, it.id, "Lives at Krotka 2 in Hel", now + 2 * day, true, .{})).?;
+    _ = (try f.store.correctAs(a, it.id, "Lives at Morska 3 in Puck", now + 3 * day, true, .{})).?;
     try t.expectEqualStrings("2026-12-04 Lives at Krotka 2 in Hel\n2026-12-03 Lives at Lipowa 1 in Gdynia\n2026-12-02 Lives at Polna 8 in Sopot\n", it.was);
     // read back
     var again = try Store.load(t.allocator, t.io, f.store.dir);
@@ -1540,6 +1540,21 @@ test "a_fact_that_changed_keeps_what_it_said_with_the_day_and_a_wrong_one_does_n
     try t.expectEqualStrings("", it.was);
     try t.expect(std.mem.indexOf(u8, try f.file("20261101-0001.md"), "was:") == null);
     try t.expect(std.mem.indexOf(u8, try f.file("20261101-0001.md"), "Hel") == null);
+}
+
+test "the_day_an_item_changed_is_the_owners" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const it = try f.addAt("Lives at Dluga 5 in Gdansk", now - 30 * day);
+    // half past midnight there, half past ten the evening before in UTC
+    const east: zones.Zone = .{ .fixed = 120 };
+    _ = (try f.store.correctAs(a, it.id, "Lives at Polna 8 in Sopot", now - 90 * 60, true, east)).?;
+    const shown = (try f.store.show(a, it.id, east)).?;
+    try t.expect(std.mem.indexOf(u8, shown, "Written 2026-12-01") != null);
+    try t.expect(std.mem.indexOf(u8, shown, "Until 2026-12-01 it said: Lives at Dluga 5 in Gdansk") != null);
+    try t.expectEqualStrings(" [saved 2026-12-01] (until 2026-12-01: Lives at Dluga 5 in Gdansk)", try suffix(a, it, east));
 }
 
 test "the_items_near_a_new_one_are_found_and_replacing_one_with_its_text_leaves_one_item" {

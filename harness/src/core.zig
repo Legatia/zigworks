@@ -17001,8 +17001,10 @@ pub const Core = struct {
         var lines = std.mem.splitScalar(u8, j, '\n');
         while (lines.next()) |line| {
             const v = jv.parse(a, line) orelse continue;
+            // (the journal's stamps are UTC)
             const at = jv.str(jv.get(v, "at")) orelse "";
-            try out.print(a, "{s} {s}", .{ if (at.len >= 16) at[11..16] else at, jv.str(jv.get(v, "event")) orelse "" });
+            var sb: [20]u8 = undefined;
+            try out.print(a, "{s} {s}", .{ if (util.parseIso(at)) |secs| localStamp(&sb, secs, c.zone())[11..16] else at, jv.str(jv.get(v, "event")) orelse "" });
             const step = jv.str(jv.get(v, "step")) orelse "";
             if (step.len > 0) try out.print(a, " {s} ({d})", .{ step, jv.int(jv.get(v, "try")) orelse 0 });
             if (jv.boolean(jv.get(v, "ok"))) |ok| try out.appendSlice(a, if (ok) ": ok" else ": failed");
@@ -20503,7 +20505,7 @@ pub const Core = struct {
             for (c.tasks) |tk| if (std.mem.eql(u8, tk.agent, d.name)) try used.append(a, try std.fmt.allocPrint(a, "schedule {s}", .{tk.name}));
             if (used.items.len > 0) try out.print(a, "answers in {s}", .{try std.mem.join(a, ", ", used.items)}) else try out.appendSlice(a, "not picked anywhere");
             if (d.saved.len > 0)
-                try out.print(a, "; saved by {s}", .{d.saved})
+                try out.print(a, "; saved by {s}", .{try savedText(a, d.saved, c.zone())})
             else
                 try out.appendSlice(a, if (d.builtin) "; built in" else "; written by hand");
             const v = c.defs.versions(d.name);
@@ -25920,6 +25922,16 @@ fn localStamp(buf: *[20]u8, secs: i64, z: zones.Zone) []const u8 {
     _ = util.isoTime(buf, z.local(secs));
     buf[10] = ' ';
     return buf[0..16];
+}
+
+/// "agent:main 2026-12-22T13:03:00Z (item 57)", as a helper's file has it,
+/// with the owner's time.
+fn savedText(a: std.mem.Allocator, saved: []const u8, z: zones.Zone) ![]const u8 {
+    const sp = std.mem.indexOfScalar(u8, saved, ' ') orelse return saved;
+    const end = std.mem.indexOfScalarPos(u8, saved, sp + 1, ' ') orelse saved.len;
+    const at = util.parseIso(saved[sp + 1 .. end]) orelse return saved;
+    var buf: [20]u8 = undefined;
+    return std.fmt.allocPrint(a, "{s} {s}{s}", .{ saved[0..sp], localStamp(&buf, at, z), saved[end..] });
 }
 
 /// A text's first line (an item's title).
@@ -56944,6 +56956,21 @@ test "commands_say_times_in_the_owners_form" {
             return error.TestUnexpectedResult;
         };
     }
+    // a workflow's steps by the clock its start is told by, and who saved
+    // a helper when
+    const at: i64 = 1798236300; // 2026-12-26 00:05 there, the day before in UTC
+    f.core.fixed_now = at;
+    try setWorkflow(&f, "nap", "workflow nap\nabout Waits, then says so.\nstep rest\nwait 1h\nstep tell\nsay rested\n");
+    try t.expectEqualStrings("Started nap#1.", try f.core.command(a, "/workflow start nap"));
+    runWorkflows(&f);
+    const shown = try f.core.command(a, "/workflow nap#1");
+    try expectHas(shown, "started 2026-12-26 00:05");
+    try expectHas(shown, "\n00:05 start rest (1)");
+    try expectNot(shown, "22:05");
+    try f.core.defs.save("researcher", "---\nname: researcher\ndescription: Searches.\nsaved: agent:main 2026-12-25T22:05:00Z\n---\nSearch.\n");
+    try expectHas(try f.core.command(a, "/agents"), "; saved by agent:main 2026-12-26 00:05\n");
+    try f.core.defs.save("researcher", "---\nname: researcher\ndescription: Searches.\nsaved: agent:main 2026-12-25T22:05:00Z (item 57)\n---\nSearch.\n");
+    try expectHas(try f.core.command(a, "/agents"), "; saved by agent:main 2026-12-26 00:05 (item 57)");
 }
 
 test "a_refused_task_or_topic_says_what_is_wrong_in_the_words_typed" {
