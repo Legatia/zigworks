@@ -537,6 +537,9 @@ under `harness-vVERSION`.
   the page then, and the next letters went nowhere.
 - "Sending this denies the open question." stays in sight over the message
   field in a low window too. Another note there could push it out of view.
+- A title or name written from right to left keeps its first words where the
+  line is cut: on the small avatar's card, and in the line of a live session.
+  It kept its last ones.
 - The button for the avatar's size stays where it was pressed when the page
   is scrolled.
 - An avatar that loads during a live session has the pose of a harness at

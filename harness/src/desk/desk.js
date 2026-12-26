@@ -1113,6 +1113,7 @@ function renderCard() {
     two = S.data && S.data.next ? "Next: " + S.data.next : "";
   }
   put($("line1"), one, names);
+  $("line1").classList.toggle("rtl", names.some((n) => one.includes(n) && bidi.side(n) === "rtl"));
   $("line1").title = bidi.line(one, "label", names);
   $("line1").hidden = !one;
   put($("line2"), two, names);
@@ -1323,7 +1324,7 @@ function fitLive(top, l) {
   how.textContent = liveHow({ ...l, paused: true });
   dot.textContent = " · ";
   how.parentNode.hidden = false;
-  const name = $("liveApp").parentNode, words = document.createRange();
+  const name = $("liveApp"), words = document.createRange();
   words.selectNodeContents(name);
   for (const give of LIVE_GIVES) {
     if (words.getBoundingClientRect().width <= name.getBoundingClientRect().width + 0.1) break;
