@@ -5963,10 +5963,10 @@ pub const Core = struct {
         const conv = c.convAt(&buf, chat, thread);
         const got = c.undoRun(a, conv, rid, true) catch |e| return c.sayIn(conv, std.fmt.allocPrint(a, "Not undone: {s}.", .{@errorName(e)}) catch "Not undone.");
         if (!got.done) return c.sayIn(conv, got.text);
-        if (!c.alone) if (c.desk_history.withButton(a, conv, data) catch null) |f| c.deskUndone(a, f, got.text);
+        c.undoneThere(a, got, .{ .chat = chat, .msg = message_id });
         const place: Place = .{ .name = conv, .chat = chat, .thread = thread };
         if (c.chan) |ch| {
-            if (text.len > 0) if (ch.edit) |edit| {
+            if (text.len > 0 and got.did != .before) if (ch.edit) |edit| {
                 const new = undo_mod.edited(a, text, got.text, message_max) catch text;
                 return edit(ch.ctx, place, message_id, new);
             };
@@ -5992,12 +5992,12 @@ pub const Core = struct {
 
     const max_undos = 64;
 
-    /// Notes message `id` at `place`, sent with the Undo `data` (one in a
-    /// conversation the desk shows).
+    /// Notes message `id` at `place`, sent with the Undo `data`; its text
+    /// too in a conversation the desk shows, where the button is pressed
+    /// for it.
     fn undoShown(c: *Core, place: Place, id: i64, data: []const u8, text: []const u8) void {
-        if (!c.deskShows(place.name)) return;
         const d = c.gpa.dupe(u8, data) catch return;
-        const x = c.gpa.dupe(u8, text) catch return c.gpa.free(d);
+        const x = c.gpa.dupe(u8, if (c.deskShows(place.name)) text else "") catch return c.gpa.free(d);
         var u: UndoShown = .{ .chat = place.chat, .thread = place.thread, .msg = id, .data = d, .text = x };
         c.undos_mutex.lockUncancelable(c.io);
         defer c.undos_mutex.unlock(c.io);
@@ -6011,42 +6011,61 @@ pub const Core = struct {
     /// The owner pressed a run's Undo (`data`) under the desk's message
     /// `found`: undone, its outcome stands there and under the channel's
     /// message; refused for now, it is said to the press and the button
-    /// stays.
+    /// stays; undone before, it is said to the press and the button goes.
     fn deskUndo(c: *Core, a: std.mem.Allocator, found: deskwin.History.Found, data: []const u8) !appserver.Answer {
         const key = if (c.log.key) |*k| k else return deskSaid(a, "That button is out of date.");
         const rid = undo_mod.check(key, data) orelse return deskSaid(a, "That button is out of date.");
         const got = c.undoRun(a, found.conv, rid, true) catch |e| return deskSaid(a, try std.fmt.allocPrint(a, "Not undone: {s}.", .{@errorName(e)}));
         if (!got.done) return deskSaid(a, got.text);
-        c.deskUndone(a, found, got.text);
-        if (!c.alone) c.undoneThere(a, found.conv, data, got.text);
-        return .{ .body = "{\"ok\":true}" };
+        c.undoneThere(a, got, null);
+        return if (got.did == .before) deskSaid(a, got.text) else .{ .body = "{\"ok\":true}" };
     }
 
-    /// The outcome of an undo in the desk's message `found`, in place of
-    /// its buttons.
-    fn deskUndone(c: *Core, a: std.mem.Allocator, found: deskwin.History.Found, said: []const u8) void {
-        const new = undo_mod.edited(a, found.msg.text, said, deskwin.History.max_text) catch return;
-        c.deskEdited(.{ .id = found.msg.id }, new);
-    }
-
-    /// The same in the channel's messages with that button.
-    fn undoneThere(c: *Core, a: std.mem.Allocator, conv: []const u8, data: []const u8, said: []const u8) void {
-        const ch = c.chan orelse return;
-        while (true) {
-            var u = blk: {
-                c.undos_mutex.lockUncancelable(c.io);
-                defer c.undos_mutex.unlock(c.io);
-                for (c.undos.items, 0..) |u, i| if (std.mem.eql(u8, u.data, data)) break :blk c.undos.orderedRemove(i);
-                return;
-            };
+    /// An undo in the messages that had its button: the button goes and
+    /// the outcome stands there. Only the button goes where the outcome is
+    /// said elsewhere: undone before (its first press says so in them), or
+    /// undone by the command. `pressed`: the one its press sees to.
+    fn undoneThere(c: *Core, a: std.mem.Allocator, got: UndoSaid, pressed: ?struct { chat: i64, msg: i64 }) void {
+        const said: ?[]const u8 = if (got.did == .before or !got.pressed) null else got.text;
+        for (got.desk) |f| c.deskEdited(.{ .id = f.msg.id }, if (said) |x| undo_mod.edited(a, f.msg.text, x, deskwin.History.max_text) catch null else null);
+        for (got.there) |*u| {
             defer u.deinit(c.gpa);
-            const place: Place = .{ .name = conv, .chat = u.chat, .thread = u.thread };
-            if (ch.edit) |edit| edit(ch.ctx, place, u.msg, undo_mod.edited(a, u.text, said, message_max) catch u.text) else ch.clear(ch.ctx, place, u.msg);
+            const ch = c.chan orelse continue;
+            if (pressed) |p| if (p.chat == u.chat and p.msg == u.msg) continue;
+            var buf: [conversations.max_name]u8 = undefined;
+            const place: Place = .{ .name = c.convAt(&buf, u.chat, u.thread), .chat = u.chat, .thread = u.thread };
+            if (said) |x| if (u.text.len > 0) if (ch.edit) |edit| {
+                edit(ch.ctx, place, u.msg, undo_mod.edited(a, u.text, x, message_max) catch u.text);
+                continue;
+            };
+            ch.clear(ch.ctx, place, u.msg);
         }
     }
 
     /// What an undo said; `done` false: refused for now (a run is going).
-    const UndoSaid = struct { text: []const u8, done: bool = true };
+    /// `desk`, `there`: the messages that have its button, the desk's and
+    /// (taken from `undos`: whoever has them edits them) the channel's.
+    const UndoSaid = struct {
+        text: []const u8,
+        done: bool = true,
+        pressed: bool = false,
+        did: undo_mod.Did = .nothing,
+        desk: []const deskwin.History.Found = &.{},
+        there: []UndoShown = &.{},
+    };
+
+    /// Takes the messages noted with the Undo `data` from `undos`.
+    fn takeUndos(c: *Core, a: std.mem.Allocator, data: []const u8) []UndoShown {
+        c.undos_mutex.lockUncancelable(c.io);
+        defer c.undos_mutex.unlock(c.io);
+        var out: std.ArrayList(UndoShown) = .empty;
+        out.ensureTotalCapacity(a, c.undos.items.len) catch return &.{};
+        var i: usize = 0;
+        while (i < c.undos.items.len) {
+            if (std.mem.eql(u8, c.undos.items[i].data, data)) out.appendAssumeCapacity(c.undos.orderedRemove(i)) else i += 1;
+        }
+        return out.items;
+    }
 
     /// Takes back run `rid_in`'s changes, or (null) those of the newest
     /// run of `conv` with changes; refused while a run is going, as
@@ -6064,14 +6083,26 @@ pub const Core = struct {
         const res = try c.snaps.undo(a, rid, c.workspace, c.folderRoles());
         if (res.folders.len > 0) _ = c.snaps.prune(a, c.folderRoles()) catch {};
         // a group reads the outcome too: counts and folders, not file names
-        return .{ .text = try undo_mod.outcomeFor(a, rid, res, pressed, c.isShared(conv)) };
+        var said: UndoSaid = .{ .text = try undo_mod.outcomeFor(a, rid, res, pressed, c.isShared(conv)), .pressed = pressed, .did = undo_mod.did(res) };
+        // (looked up here, where one undo goes at a time: of two presses at
+        // once the first says its outcome in all of them. /undo that undid
+        // nothing leaves the button)
+        if (pressed or said.did != .nothing) if (c.log.key) |*key| {
+            var buf: [48]u8 = undefined;
+            const data = undo_mod.data(&buf, key, rid);
+            said.desk = c.desk_history.withButton(a, data) catch &.{};
+            said.there = c.takeUndos(a, data);
+        };
+        return said;
     }
 
     /// `/undo [RUN]`: takes back run RUN's changes, or those of the newest
     /// run with changes in this conversation.
     fn undoCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
         const rid: ?u64 = if (rest.len == 0) null else std.fmt.parseInt(u64, rest, 10) catch return "Use /undo, or /undo RUN with a run's number (its message's Undo, or /undo RUN in the terminal, names it).";
-        return (try c.undoRun(a, conv, rid, false)).text;
+        const got = try c.undoRun(a, conv, rid, false);
+        c.undoneThere(a, got, null);
+        return got.text;
     }
 
     // ---- the inbox ----
@@ -56861,6 +56892,69 @@ test "a_runs_undo_is_on_the_desk_with_telegram_too" {
     try t.expect(isIn(&f, notes, "c.md"));
     try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, c, 0));
     try t.expect(!isIn(&f, notes, "c.md"));
+}
+test "undo_pressed_on_the_desk_and_in_telegram_at_once_says_its_outcome_once" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const press = struct {
+        fn go(c: *Core, u: UndoButton) void {
+            c.handleCallbackText(42, 42, 0, u.msg, u.data, "Wrote a.\n\nChanged 1 file in notes/.");
+        }
+    }.go;
+    for (0..6) |i| {
+        const path = try std.fmt.allocPrint(a, "n{d}", .{i});
+        try f.e.script(@intCast(2 * i + 1), try writesNote(&f, path));
+        try f.e.script(@intCast(2 * i + 2), model.textReply("Wrote a."));
+        f.core.chatTurn("write a");
+        const u = try undoButtonOf(&f, "Wrote a.");
+        const id = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+        const other = try std.Thread.spawn(.{}, press, .{ f.core, u });
+        _ = try pressDesk(&f, id, 0);
+        other.join();
+        try t.expect(!isIn(&f, notes, try std.fmt.allocPrint(a, "{s}.md", .{path})));
+        const undid = try std.fmt.allocPrint(a, "Undid run {d}: removed notes/{s}.md.", .{ u.rid, path });
+        const h = deskCall(&f, .GET, "history", "conv=main", "").body;
+        try t.expectEqual(1, std.mem.count(u8, h, try std.fmt.allocPrint(a, "\"text\":\"Wrote a.\\n\\nChanged 1 file in notes/.\\n\\n{s}", .{undid})));
+        try t.expect(std.mem.indexOf(u8, h, "\"buttons\"") == null);
+        try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: Wrote a.\n\nChanged 1 file in notes/.\n\n{s}", .{ u.msg, undid })));
+        // (the later one: said to its press alone, under neither message)
+        try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg})));
+        // ("text" and what is read aloud)
+        try t.expectEqual(2, std.mem.count(u8, h, undid));
+    }
+}
+test "undo_as_a_command_takes_the_runs_button_everywhere" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Wrote a."));
+    f.core.chatTurn("write a");
+    const u = try undoButtonOf(&f, "Wrote a.");
+    _ = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    // refused, or nothing undone: it stays
+    f.core.busy.store(true, .release);
+    try t.expect(std.mem.startsWith(u8, try f.core.commandIn(a, "main", "/undo"), "Not now: "));
+    f.core.busy.store(false, .release);
+    try expectHas(deskCall(&f, .GET, "history", "conv=main", "").body, "\"buttons\":[\"Undo\"]");
+    try t.expectEqual(0, std.mem.count(i64, f.rec.cleared.items, &.{u.msg}));
+    // sent in another conversation, by the run's number
+    try t.expect(std.mem.startsWith(u8, try f.core.commandIn(a, "elsewhere", try std.fmt.allocPrint(a, "/undo {d}", .{u.rid})), "Undid run "));
+    try t.expect(!isIn(&f, notes, "a.md"));
+    const h = deskCall(&f, .GET, "history", "conv=main", "").body;
+    try t.expect(std.mem.indexOf(u8, h, "\"buttons\"") == null);
+    try expectHas(h, "Wrote a.\\n\\nChanged 1 file in notes/.\"");
+    try t.expectEqual(1, std.mem.count(i64, f.rec.cleared.items, &.{u.msg}));
+    try t.expectEqual(0, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg})));
+    // a press that was on its way: said to it, and nothing is edited
+    f.core.handleCallbackText(42, 42, 0, u.msg, u.data, "Wrote a.\n\nChanged 1 file in notes/.");
+    try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{u.rid})));
+    try t.expectEqual(0, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg})));
 }
 test "until_an_owner_is_paired_a_runs_undo_is_on_the_desk" {
     var f: Fix = undefined;

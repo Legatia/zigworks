@@ -364,20 +364,16 @@ pub const History = struct {
         return null;
     }
 
-    /// `conv`'s newest message with a button of data `data`, copied into
-    /// `a`.
-    pub fn withButton(h: *History, a: std.mem.Allocator, conv: []const u8, data: []const u8) !?Found {
+    /// The messages that have the button `data`, whatever their conversation.
+    pub fn withButton(h: *History, a: std.mem.Allocator, data: []const u8) ![]const Found {
         h.mutex.lockUncancelable(h.io);
         defer h.mutex.unlock(h.io);
-        for (h.convs.items) |c| if (std.mem.eql(u8, c.name, conv)) {
-            var i = c.msgs.items.len;
-            while (i > 0) {
-                i -= 1;
-                const m = c.msgs.items[i];
-                for (m.buttons) |b| if (std.mem.eql(u8, b[1], data)) return .{ .conv = try a.dupe(u8, c.name), .msg = try copyMsg(a, m) };
-            }
+        var out: std.ArrayList(Found) = .empty;
+        for (h.convs.items) |c| for (c.msgs.items) |m| for (m.buttons) |b| if (std.mem.eql(u8, b[1], data)) {
+            try out.append(a, .{ .conv = try a.dupe(u8, c.name), .msg = try copyMsg(a, m) });
+            break;
         };
-        return null;
+        return out.items;
     }
 
     /// A message by its id, the one the channel knows as `chan` (not 0),

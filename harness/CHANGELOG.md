@@ -248,6 +248,9 @@ under `harness-vVERSION`.
 - With Telegram on, "Changed 1 file in notes/." has its Undo on the desk
   too, and the outcome stands in both. Undo pressed on the desk while a run
   goes says so beside the button, which can be pressed again; it stayed off.
+- Undo pressed twice at once, on the desk and in Telegram, leaves the first
+  press's outcome in both messages; "undone already" was written under it.
+  After `/undo` the run's button is gone too.
 - The floating window you close stays closed when harness can't save that;
   the desk says "Not changed" instead of nothing.
 - In the setup pages the reason beside a field goes once you change that

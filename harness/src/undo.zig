@@ -155,6 +155,15 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
     return out.items;
 }
 
+/// Whether an undo put anything back: now, or (`before`) all of it that
+/// can be was as before the run already.
+pub const Did = enum { now, before, nothing };
+
+pub fn did(res: snapshots.Undone) Did {
+    for (res.folders) |uf| if (uf.undone.len > 0) return .now;
+    return if (res.already > 0) .before else .nothing;
+}
+
 fn refusedAny(res: snapshots.Undone) bool {
     for (res.folders) |uf| if (uf.refused != null) return true;
     return false;
