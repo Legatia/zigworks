@@ -180,9 +180,17 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
 fn cutWhy(a: std.mem.Allocator, why: snapshots.Cut.Why) ![]const u8 {
     return switch (why) {
         .stopped => "harness stopped before it kept what the run changed",
-        .refused => |w| std.fmt.allocPrint(a, "no snapshot was taken after the run ({s})", .{w}),
+        .refused => |w| std.fmt.allocPrint(a, "no snapshot was taken after the run ({s})", .{refusal(w)}),
+        .no_before => |w| std.fmt.allocPrint(a, "no snapshot was taken before the run ({s})", .{refusal(w)}),
         .unknown => "no snapshot was taken after the run",
     };
+}
+
+/// Why a snapshot was refused or failed, as the log has it, in words.
+fn refusal(why: []const u8) []const u8 {
+    if (std.mem.eql(u8, why, "NoSpaceLeft")) return "the disk is full";
+    if (std.mem.eql(u8, why, "LinkOnTheWay")) return "it is a symbolic link";
+    return why;
 }
 
 /// The reason all of `cut` have; null: not one for all.
@@ -361,6 +369,12 @@ test "what_an_undo_says" {
     try t.expectEqualStrings("Can't be undone: harness stopped before it kept what the run changed.", try outcome(x, 41, .{ .found = true, .cut = &one }, true));
     one[0].why = .{ .refused = "over 20000 files" };
     try t.expectEqualStrings("Can't be undone: no snapshot was taken after the run (over 20000 files).", try outcome(x, 41, .{ .found = true, .cut = &one }, true));
+    // an error of the system's by what it is
+    one[0].why = .{ .refused = "NoSpaceLeft" };
+    try t.expectEqualStrings("Can't be undone: no snapshot was taken after the run (the disk is full).", try outcome(x, 41, .{ .found = true, .cut = &one }, true));
+    one[0].why = .{ .refused = "LinkOnTheWay" };
+    try t.expectEqualStrings("Can't be undone: no snapshot was taken after the run (it is a symbolic link).", try outcome(x, 41, .{ .found = true, .cut = &one }, true));
+    one[0].why = .{ .refused = "over 20000 files" };
     var two = [_]snapshots.Cut{ .{ .name = "/", .before = 3, .why = .stopped, .way = "2026-12-22 14:03" }, .{ .name = "notes", .before = 12, .why = .stopped, .way = "2026-12-22 14:05" } };
     try t.expectEqualStrings(
         \\Can't be undone: harness stopped before it kept what the run changed.

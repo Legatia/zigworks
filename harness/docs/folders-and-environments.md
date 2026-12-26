@@ -153,7 +153,8 @@ snapshots were pruned ("Too old to undo: its snapshots were pruned."). A run
 without an "after" can't be undone, since what it changed isn't known: "Can't
 be undone: harness stopped before it kept what the run changed.", or "no
 snapshot was taken after the run", with the reason the log has ("over 20000
-files"). Where files had changed when harness started again, the answer names
+files"). Nor can one without a "before" ("no snapshot was taken before the
+run"). Where files had changed when harness started again, the answer names
 the `/restore FOLDER ID` that puts the whole folder back as its "before" has
 it, and that one's time: everything changed there since goes back too, yours
 and later runs' as well, and files made since are deleted. Where none had, the

@@ -143,6 +143,11 @@ under `harness-vVERSION`.
 - `/restore` keeps the files in a folder that `skip` left out when the
   snapshot was taken, also where `skip` doesn't name it any more, and says how
   many: "2 files the snapshot had left out stay." It deleted them.
+- A run that no snapshot could be taken before says so: "Can't be undone: no
+  snapshot was taken before the run (over 20000 files)."; after a kill the
+  desk's chat says where it may have changed files. `/undo` said "too old, or
+  it changed no folder that keeps snapshots", the chat nothing. A full disk is
+  called that, where the words had "NoSpaceLeft".
 - A conversation that begins in Telegram or another channel is listed on an
   open desk at once, with its dot. It came with the next reload.
 - "Waiting on you in House: ..." in Main says how it was answered on the

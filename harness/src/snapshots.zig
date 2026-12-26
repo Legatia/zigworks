@@ -170,10 +170,11 @@ pub const UndoFolder = struct {
     refused: ?[]const u8 = null,
 };
 
-/// A folder with a run's "before" snapshot and no "after".
+/// A folder a run wrote in with no "after" snapshot of it, or not even a
+/// "before".
 pub const Cut = struct {
     name: []const u8,
-    /// The "before": restoring it puts the whole folder back.
+    /// The "before": restoring it puts the whole folder back. 0: none.
     before: u64 = 0,
     /// When it was taken.
     time: i64 = 0,
@@ -183,14 +184,15 @@ pub const Cut = struct {
     way: ?[]const u8 = null,
 
     /// Why there is no "after"; the log knows it, not the store: harness
-    /// stopped before, or it was refused or failed (and why).
-    pub const Why = union(enum) { unknown, stopped, refused: []const u8 };
+    /// stopped before, or it was refused or failed (and why), or the
+    /// "before" was.
+    pub const Why = union(enum) { unknown, stopped, refused: []const u8, no_before: []const u8 };
 };
 
 /// A folder a run that was cut off may have changed files in.
 pub const Maybe = struct {
     name: []const u8,
-    /// The run's "before" there.
+    /// The run's "before" there; 0: none was taken.
     before: u64,
     /// Its `/restore` is named: files had changed, and no later snapshot's
     /// work goes back with them.
