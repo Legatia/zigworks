@@ -55798,7 +55798,7 @@ test "desk_alone_harness_s_line_at_a_limit_says_what_the_run_changed_after_a_res
     const older = try withoutOwnLines(a, try logText(&f));
     try reopenAlone(&f, .{ .log = older, .inbox = "" });
     const says = try deskSays(&f, "main");
-    try t.expectEqualStrings("you: M1\nharness: Stopped at the step limit (1). Say continue to go on.\n", says[0 .. std.mem.indexOf(u8, says, "harness: The log ends before the last line") orelse says.len]);
+    try t.expectEqualStrings("you: M1\nharness: Stopped at the step limit (1). Say continue to go on.\n", says[0 .. std.mem.indexOf(u8, says, "harness: Lines of the log are missing before") orelse says.len]);
 }
 
 /// The runs of the log's posts, in their order.
