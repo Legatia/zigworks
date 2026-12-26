@@ -21780,7 +21780,11 @@ pub const Core = struct {
             const seq = std.fmt.parseInt(u64, line[head.len..comma], 10) catch continue;
             if (seq <= after) continue;
             last = @max(last, seq);
-            if (std.mem.indexOfScalar(u64, again, seq) == null) try picked.append(a, line);
+            if (std.mem.indexOfScalar(u64, again, seq) != null) continue;
+            // its words are in the line it waited in, left out while its
+            // turn was to come
+            if (neverRan(a, line)) |was| if (was <= after) if (try lineAt(a, text, was)) |words| try picked.append(a, words);
+            try picked.append(a, line);
         }
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "{\"lines\":[");
@@ -21793,6 +21797,22 @@ pub const Core = struct {
         try c.clockJson(a, &out);
         try out.append(a, '}');
         return out.items;
+    }
+
+    /// The seq of the line a message waited in, when the log's `line` says
+    /// that its turn never ran.
+    fn neverRan(a: std.mem.Allocator, line: []const u8) ?u64 {
+        if (std.mem.indexOf(u8, line, "\"event\":\"dropped\"") == null and std.mem.indexOf(u8, line, "\"event\":\"turn failed\"") == null) return null;
+        const seq = jv.int(jv.get(jv.parse(a, line) orelse return null, "queued")) orelse return null;
+        return if (seq > 0) @intCast(seq) else null;
+    }
+
+    /// Line `seq` of the log's `text`.
+    fn lineAt(a: std.mem.Allocator, text: []const u8, seq: u64) !?[]const u8 {
+        const head = try std.fmt.allocPrint(a, "{{\"seq\":{d},", .{seq});
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |line| if (std.mem.startsWith(u8, line, head)) return std.mem.trimEnd(u8, line, "\r");
+        return null;
     }
 
     /// `api/files?path=P`: a folder's entries, a text file (up to 1 MiB)
@@ -55368,6 +55388,34 @@ test "a_message_edited_while_it_is_answered_is_kept_over_the_stop_too" {
     try t.expectEqual(1, std.mem.count(u8, appCall(&f, "log", .GET, "log", "", "").body, "\"text\":\"find houses\""));
     try reopenAlone(&f, .{ .log = log[0..end], .inbox = "" });
     try expectOrder(try deskHistory(&f, "main"), &.{ "\"from\":\"you\",\"text\":\"find flats\"", "\"from\":\"you\",\"text\":\"find houses\"", "\"text\":\"Not answered: harness stopped.\"" });
+}
+
+test "desk_alone_an_open_log_page_gets_a_waiting_message_that_never_ran" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.script(1, "{\"delay_ms\":4000," ++ (comptime model.textReply("Late."))[1..]);
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    try waitAsked(&f, 1);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M2\"}");
+    // the page asks for what came after the last line it has
+    const m2 = "\"text\":\"M2\"";
+    var got = appCall(&f, "log", .GET, "log", "", "").body;
+    try t.expect(std.mem.indexOf(u8, got, m2) == null);
+    var last = jv.int(jv.get(jv.parse(a, got).?, "last")).?;
+    _ = f.core.stopAll();
+    try waitLog(&f, "\"event\":\"dropped\",\"queued\"");
+    var all: std.ArrayList(u8) = .empty;
+    for (0..2) |_| {
+        got = appCall(&f, "log", .GET, "log", try std.fmt.allocPrint(a, "after={d}", .{last}), "").body;
+        try all.appendSlice(a, got);
+        last = jv.int(jv.get(jv.parse(a, got).?, "last")).?;
+    }
+    // once, before the line that says it was dropped
+    try expectOrder(all.items, &.{ m2, "\"event\":\"dropped\",\"queued\"" });
+    try t.expectEqual(1, std.mem.count(u8, all.items, m2));
 }
 
 /// Waits for the model's `n`th request.

@@ -82,6 +82,8 @@ under `harness-vVERSION`.
   harness stops before it answers it again. It was gone.
 - A waiting message you changed keeps its place in the desk's chat after a
   restart. It stood behind those sent after it.
+- The Log page, left open, shows the words of a waiting message that was
+  dropped. They came only when you opened the page again.
 - The report of a job for later is no longer shown as your message in the
   desk's chat after a restart.
 - A helper's task no longer stands in the desk's chat as your message after a
