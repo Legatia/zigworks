@@ -2397,7 +2397,9 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     }
     // a list that comes late takes the keyboard from no other part of the window
     try expectHas(log_js, "if (document.hasFocus()) title.focus(");
-    try expectHas(log_js, "if (!early(e)) openRun(r.rid, \"press\");");
+    try expectHas(log_js, "if (!early(e)) press(r.rid);");
+    // a run that opens by itself moves the buttons: they wait too
+    try expectHas(log_js, "if (again) hold(true);");
     // the half second is of other rows than before; what is no row waits only where the page was moved
     try expectHas(log_js, "if (rows !== rowsWere) hold(false);");
     // it counts from the first frame that shows them (a hidden window draws none), and anew where the window was hidden
@@ -2420,7 +2422,7 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
         try expectHas(js, "!e.matches(\":focus-visible\")) return;");
     }
     for ([_][]const u8{ log_js, files_js }) |js| try expectHas(js, "e.scrollIntoView({ block: \"nearest\" });\n    if (win.scrollY !== y) hold(true);");
-    try expectHas(log_js, "    go(b || filter);");
+    try expectHas(log_js, "    else go(b || filter);");
     try expectHas(files_js, "if (!document.hasFocus()) return;");
     // what is open is read again, but not a path that is refused: each such call is a line of the log
     try expectHas(files_js, "if (here === null || waits || barred || rereads === asked || document.hidden) return;");
@@ -2436,8 +2438,13 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     // "Show less" stays under the pointer, and the head of what it folds in view
     try expectHas(inbox_js, "win.scrollBy(0, topOf(more) - at);");
     try expectHas(log_js, "folded(b, top, m.li.firstElementChild);");
-    // Back or Forward to what the page shows lets go of a run asked for meanwhile
-    try expectHas(log_js, "        asked += 1;\n        opening = 0;\n        busy(false);\n        trouble.run = \"\";\n        tell();");
+    // Back or Forward to what the page shows lets go of a run asked for meanwhile, and so does the reader who goes elsewhere
+    try expectHas(log_js, "  function forget() {\n    asked += 1;\n    opening = 0;\n    trouble.run = \"\";\n    tell();\n    busy(false);\n  }");
+    try t.expectEqual(3, std.mem.count(u8, log_js, "forget()"));
+    try expectHas(log_js, "filter.addEventListener(\"input\", function () {\n    letGo();");
+    try expectHas(log_js, "    if (!on) letGo();\n    openRun(rid, on ? \"back\" : \"press\");");
+    // the page put back to where it was left holds what moved with it
+    try expectHas(log_js, "    if (win.scrollY !== y) hold(true);\n    return true;");
     try expectHas(log_js, "folded(runsMore, top, runsTitle);");
     // only a row that was in view is held in its place; with none, the answered one is shown where it went
     try expectHas(inbox_js, "return a.seen && made[a.id] && made[a.id].li.parentNode === a.ul;");
