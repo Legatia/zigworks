@@ -172,9 +172,12 @@ under `harness-vVERSION`.
 - A conversation's run is called by the first words of its message in the
   log's page, in `harness log runs` and on the desk's card, where every one
   was "chat"; a private conversation's is "Private message", and a case's
-  is called by the case ("Case 2: Lost parcel"). A character that nobody sees or that turns text round is written as its code there. `harness
-  log runs`, the desk and the floating window put a message's words in
-  quotation marks, and no other title.
+  is called by the case ("Case 2: Lost parcel"). A character that nobody
+  sees or that turns text round is written as its code there. `harness log
+  runs`, the desk and the floating window put a message's words in quotation
+  marks, and no other title.
+- A case calls the agent by the name you gave it: "Next: Bertie's: no step
+  left". It said Alfie whatever the name was. `who agent` gives it a step.
 - `/bedtime`, `/evening` and the answers to `/setup` are answered at once
   while a run goes on, in one sentence: "Bedtime 23:30 is written; it applies
   after /reload, when nothing is running." The answer took 20 seconds, and

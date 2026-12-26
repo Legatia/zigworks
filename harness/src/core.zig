@@ -10499,6 +10499,16 @@ pub const Core = struct {
         return persona_mod.reminder(c.persona.p);
     }
 
+    /// What the agent is called in harness's own sentences: its name, or
+    /// "the agent" when it has none. (The personas there were are kept, so
+    /// the name stays readable.)
+    fn agentName(c: *Core) []const u8 {
+        c.persona_mutex.lockUncancelable(c.io);
+        defer c.persona_mutex.unlock(c.io);
+        const name = c.persona.name();
+        return if (name.len > 0) name else "the agent";
+    }
+
     fn freePersona(c: *Core) void {
         for (c.persona_old.items) |*x| x.deinit();
         c.persona_old.deinit(c.gpa);
@@ -14570,6 +14580,7 @@ pub const Core = struct {
         return .{
             .now = c.now(),
             .zone = c.zone(),
+            .agent = c.agentName(),
             .workspace = c.workspace,
             .guests = guests.items,
             .fetch = .{ .ctx = c, .get = caseFetch },
@@ -51229,7 +51240,7 @@ const Topics = struct {
         // answer; the rest come next (their own lock, outside the errands')
         var tasks: []const card_mod.Task = &.{};
         if (eql(u8, subject, "errands")) {
-            const cl = cases_mod.cardLines(&c.case_book, a);
+            const cl = cases_mod.cardLines(&c.case_book, a, c.agentName());
             tasks = cl.tasks;
             try next.appendSlice(a, cl.next);
         } else if (eql(u8, subject, "house")) {
@@ -56305,6 +56316,32 @@ test "a_cases_run_is_called_by_the_case" {
     const lines = appCall(&f, "log", .GET, "log", "", "").body;
     try expectHas(lines, "\"run\":\"Case 1: Lost parcel\"");
     try expectNot(lines, "\"run\":\"(harness");
+}
+
+test "a_case_calls_the_agent_by_its_own_name" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try f.core.command(a, "/case new Lost parcel");
+    try expectHas(try f.core.command(a, "/cases"), "next: Alfie's: no step left");
+    try util.writeReplace(t.io, f.core.paths.persona, "---\npersonality: alfie\nname: Bertie\n---\n");
+    try expectHas(try reloadWhenIdle(f.core), "Settings reloaded.");
+    try expectHas(try f.core.command(a, "/cases"), "next: Bertie's: no step left");
+    try expectHas(try f.core.command(a, "/case 1"), "Next: Bertie's: no step left");
+    // by its own name, by the old one and by what it is
+    try expectNot(try f.core.command(a, "/case 1 step Find the receipt; who bertie"), "Use /cases");
+    try expectNot(try f.core.command(a, "/case 1 step Write to them; who alfie"), "Use /cases");
+    try expectNot(try f.core.command(a, "/case 1 step Send it; who agent"), "Use /cases");
+    const shown = try f.core.command(a, "/case 1");
+    try expectHas(shown, "1. Find the receipt (Bertie");
+    try expectHas(shown, "2. Write to them (Bertie");
+    try expectHas(shown, "3. Send it (Bertie");
+    for ([_][]const u8{ "/case 1", "/cases", "/case", "/case 1 nonsense", "/case 1 step X; who nobody", "/overview" }) |cmd| {
+        const said = try f.core.command(a, cmd);
+        try expectNot(said, "Alfie");
+        try expectNot(said, "alfie");
+    }
 }
 
 /// The id of the desk's last message in `conv` with buttons (5 s).
