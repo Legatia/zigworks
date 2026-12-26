@@ -164,8 +164,8 @@ under `harness-vVERSION`.
   couldn't be undone for it. Undo leaves such a file as it is too. A database
   goes back with its `-wal` file, or both stay.
 - An undo's line in the log says too how many files were undone already, have no
-  copy kept or could not be put back, and why a folder was not undone. A number
-  that is 0 isn't in it.
+  copy kept or could not be put back, how many folders were not undone and
+  why. A number that is 0 isn't in it.
 - A run that no snapshot could be taken before says so: "Can't be undone: no
   snapshot was taken before the run (over 20000 files)."; after a kill the
   desk's chat says where it may have changed files. `/undo` said "too old
@@ -311,6 +311,12 @@ under `harness-vVERSION`.
 - `/setup home` sent twice asks once: the first question is withdrawn. The
   answer to the butler's manner says that `/persona` shows `persona.md`; it
   sent the whole file.
+- A mailbox signed in to through Google or Microsoft works after `/setup
+  mail` too: mail.ini was written without `auth = xoauth2`.
+- Yes under a suggestion from your habits switches on the time it shows. When
+  a newer suggestion had come, it switched on another one.
+- Words you deny a reply with in a private conversation stay there. "The answer
+  was not posted" repeated them in the conversation the reply was asked in.
 - A message with no address for the model says how it is set, and that the
   provider is chosen in Settings, System, as the notice at start does.
 - An item a workflow asks is "started by the workflow “boiler”", without its
