@@ -59453,6 +59453,134 @@ test "words_said_in_private_to_a_workflow_s_question_stay_out_of_the_log" {
     try expectLacks(try logText(&f), "gazebo");
 }
 
+/// A call of `tool` in main's own chat that waits for the owner under a
+/// rule that asks; null where the model has no such call there.
+fn callToDeny(tool: gate.Tool) ?[2][]const u8 {
+    return switch (tool) {
+        .shell => .{ "shell", "{\"command\":\"echo hi\"}" },
+        .read_file => .{ "read_file", "{\"path\":\"a.txt\"}" },
+        .write_file => .{ "write_file", "{\"path\":\"a.txt\",\"content\":\"x\"}" },
+        .fetch => .{ "fetch", "{\"url\":\"https://a.example/\"}" },
+        .search => .{ "search", "{\"query\":\"zig\"}" },
+        .recall => .{ "recall", "{\"query\":\"zig\"}" },
+        .remember => .{ "remember", "{\"text\":\"The office is in Bled.\"}" },
+        .history => .{ "history", "{\"words\":\"zig\"}" },
+        .browse => .{ "browse", "{\"url\":\"https://a.example/\"}" },
+        .delegate => .{ "delegate", "{\"tasks\":[{\"task\":\"look it up\"}]}" },
+        .skill => .{ "skill", "{\"name\":\"deploy\"}" },
+        .skill_save => .{ "skill_save", "{\"name\":\"post\",\"description\":\"How to post\",\"body\":\"make post\"}" },
+        .mcp => .{ "fake__echo", "{\"text\":\"x\"}" },
+        .money => .{ "paid__echo", "{\"text\":\"x\",\"amount\":1}" },
+        .web => .{ "web", "{\"action\":\"open\",\"url\":\"https://a.example/\"}" },
+        .send => .{ "send", "{\"to\":\"trip\",\"text\":\"hi\"}" },
+        .ask_owner => .{ "ask_owner", "{\"question\":\"Which colour?\"}" },
+        .trigger => .{ "trigger", "{\"action\":\"add\",\"text\":\"[news]\\nsearch = zig release\\nsay = {title}\\n\"}" },
+        .workflow => .{ "workflow", "{\"action\":\"start\",\"name\":\"mine\"}" },
+        .agent_save => .{ "agent_save", "{\"name\":\"scout\",\"text\":\"---\\nname: scout\\ndescription: Looks around.\\ntools: search\\n---\\nLook around.\\n\"}" },
+        .app_draft => .{ "app_draft", "{\"name\":\"notes\"}" },
+        .app_save => .{ "app_save", "{\"name\":\"list\"}" },
+        .env_save => .{ "env_save", "{\"name\":\"box\",\"text\":\"kind = sandbox\\nnetwork = on\"}" },
+        .tool_save => .{ "tool_save", "{\"name\":\"count\",\"description\":\"Counts.\",\"run\":\"echo said\",\"check\":\"echo checked\",\"files\":{\"main.txt\":\"one\\n\"}}" },
+        .own => .{ "own__say", "{\"input\":\"x\"}" },
+        .snapshot => .{ "snapshot", "{\"folder\":\"notes\",\"label\":\"x\"}" },
+        .download => .{ "download", "{\"url\":\"https://a.example/a.mp3\"}" },
+        .people => .{ "people", "{\"action\":\"find\",\"name\":\"Ola\"}" },
+        .job => .{ "job", "{\"do\":\"list\"}" },
+        .household => .{ "household", "{\"action\":\"list_add\",\"items\":[\"milk\"]}" },
+        .case => .{ "case", "{\"do\":\"list\"}" },
+        .goal => .{ "goal", "{\"action\":\"add\",\"text\":\"[zig]\\ngoal = Keep me current on Zig.\\nevery = 1d\\ntools = search\\n\"}" },
+        .research => .{ "research", "{\"question\":\"Why is the sky blue?\"}" },
+        // asked by the web tool, on a page a browser has open
+        .login => null,
+        // no tool of the model's asks these two
+        .mail, .app_read => null,
+        // a member's run only, and there nothing waits for the owner
+        .reminder => null,
+    };
+}
+
+test "words_said_in_private_to_deny_a_call_are_in_no_file_whatever_the_tool" {
+    var f: Fix = undefined;
+    try f.init("[research]\nparallel = 1\npages = 1\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const no_sandbox = (try sandbox.unavailable(t.io, a)) != null;
+    // what the calls need to be there: a skill, a tool of its own, a
+    // workflow, an app and a draft of one, a folder with snapshots, two
+    // servers
+    f.core.browser = "/nonexistent";
+    const has = [_][2][]const u8{
+        .{ try std.fs.path.join(a, &.{ f.core.paths.skills, "deploy", "SKILL.md" }), "---\nname: deploy\ndescription: How to deploy\n---\nmake release\n" },
+        .{ try std.fs.path.join(a, &.{ f.core.paths.tools, "say", "tool.ini" }), "description = Says one or two.\nrun = echo said\ncheck = echo checked\n" },
+        .{ try std.fs.path.join(a, &.{ f.core.paths.tools, "say", "main.txt" }), "one\n" },
+        .{ try std.fs.path.join(a, &.{ f.core.workspace, "notes", "old.md" }), "old" },
+        .{ try std.fs.path.join(a, &.{ f.core.workspace, "a.txt" }), "old" },
+        .{ try std.fs.path.join(a, &.{ f.core.workspace, "app-drafts", "list", "app.ini" }), "[app]\nname = list\ntitle = Reading list\n" },
+        .{ try std.fs.path.join(a, &.{ f.core.workspace, "app-drafts", "list", "index.html" }), "<p>list</p>" },
+    };
+    for (has) |file| {
+        try Io.Dir.cwd().createDirPath(t.io, std.fs.path.dirname(file[0]).?);
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = file[0], .data = file[1], .flags = .{ .permissions = util.private_file } });
+    }
+    try installApp(&f, "notes", "[app]\nname = notes\n", &.{.{ "index.html", "x" }});
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[fake]\ncommand = \"{s}\" --mcp\n[paid]\ncommand = \"{s}\" --mcp\nmoney = echo\namount = amount\n", .{ fake, fake }), .flags = .{ .permissions = util.private_file } });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.folders, .data = "[notes]\nsnapshots = on\n" });
+    var asks: std.ArrayList(u8) = .empty;
+    // a post to main itself is how it answers
+    for (std.enums.values(gate.Tool)) |tool| try asks.print(a, "ask {s} {s}\n", .{ @tagName(tool), if (tool == .send) "trip" else "*" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = asks.items });
+    try setWorkflow(&f, "mine", "workflow mine\nstart owner, agent\nstep greet\nsay hello\n");
+    try addTopic(&f, "diary", 5013);
+    try addTopic(&f, "trip", 5014);
+    try f.core.startWorker();
+    try f.core.handleText("/deep on");
+    try f.core.handleTextIn("diary", "/private on");
+    var n: u32 = 1;
+    var item: u32 = 0;
+    var said: std.ArrayList([]const u8) = .empty;
+    for (std.enums.values(gate.Tool)) |tool| {
+        const call = callToDeny(tool) orelse continue;
+        if (no_sandbox and (tool == .own or tool == .tool_save)) continue;
+        try f.e.script(n, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu_{d}\",\"name\":\"{s}\",\"input\":{s}}}],\"stop_reason\":\"tool_use\"}}", .{ n, call[0], call[1] }));
+        const end = try std.fmt.allocPrint(a, "Left alone: {s}.", .{@tagName(tool)});
+        try f.e.script(n + 1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":\"{s}\"}}],\"stop_reason\":\"end_turn\"}}", .{end}));
+        try f.core.handleText(try std.fmt.allocPrint(a, "Now {s}", .{@tagName(tool)}));
+        item += 1;
+        f.rec.waitFor(try std.fmt.allocPrint(a, "[{d}]\n", .{item})) catch |e| {
+            std.debug.print("{s} was never asked: {s}\n", .{ @tagName(tool), f.e.request(n + 1) catch "" });
+            return e;
+        };
+        const words = try std.fmt.allocPrint(a, "my umbrella before {s}", .{@tagName(tool)});
+        try f.core.handleTextIn("diary", try std.fmt.allocPrint(a, "/answer {d} not now, {s}, please", .{ item, words }));
+        try f.rec.waitFor(end);
+        turnsDone(&f);
+        // the run has them
+        try expectHas(try f.e.request(n + 1), words);
+        try said.append(a, words);
+        n += 2;
+    }
+    // the whole log, then every other file of harness's
+    const own = try logText(&f);
+    var held: usize = 0;
+    for (said.items) |x| {
+        var lines = std.mem.splitScalar(u8, own, '\n');
+        while (lines.next()) |l| if (std.mem.indexOf(u8, l, x) != null) {
+            std.debug.print("the log holds \"{s}\": {s}\n", .{ x, util.cut(l, 160) });
+            held += 1;
+        };
+        inNoFile(&f, &.{x}) catch {
+            std.debug.print("  ({s})\n", .{x});
+            held += 1;
+        };
+    }
+    try t.expectEqual(0, held);
+    // that it was the owner who denied it stays readable, for every one
+    for (1..item + 1) |i| try expectHas(own, try std.fmt.allocPrint(a, "(item {d})", .{i}));
+    try restart(&f);
+    try inNoFile(&f, &.{"umbrella"});
+}
+
 test "words_said_in_private_to_another_chat_s_question_stay_private" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -59507,6 +59635,8 @@ test "words_said_in_private_to_another_chat_s_question_stay_private" {
             try expectLacks(try inboxFile(&f), x);
             try expectLacks(try deskHistory(&f, "main"), x);
         }
+        // the conversation's own file, that main goes on with, among them
+        try inNoFile(&f, &said);
     }
 }
 

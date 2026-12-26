@@ -27,6 +27,9 @@ A message that answered a question has no turn of its own: it is a line
 finds it with that run. In a private conversation the gate's line says that
 the owner denied the call, without their words, and `answered in words` has
 their size and hash, also when the question was asked before `/private on`.
+Said in a private conversation about another conversation's call, those words
+are in no line either: every field that would hold them (`why`, a tool line's
+`output`) ends at "denied by the owner (item N)".
 Words that harness took for neither, as several questions waited, are a line
 of kind `chat`, `words not taken` (`conversation`, `text`, `via`, and `said`,
 what harness said to them; in a private conversation sizes and hashes).
@@ -84,7 +87,8 @@ agent step's: its definition's). The lines of a workflow whose `to` is
 private are private too. A private run's lines, and a post into a private
 conversation, keep sizes and keyed hashes of what was said, while their
 labels (`run`, `conversation`, `by`, `agent`, `to`, `event`, `tool`,
-`decision`, `why`, `instance`, `step`) stay readable. Snapshots are `files` lines: `snapshot` (folder, id, why
+`decision`, `why`, `instance`, `step`) stay readable; `why` holds none of
+your words there. Snapshots are `files` lines: `snapshot` (folder, id, why
 it was taken, label, files, changed, bytes stored, and the run's rid,
 definition and who started it), `snapshot skipped` (folder, why, when
 and the run's rid; both have the run's `conversation`, and a helper's the

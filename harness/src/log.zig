@@ -5,6 +5,7 @@
 const std = @import("std");
 const util = @import("util.zig");
 const scrub = @import("scrub.zig");
+const askshow = @import("askshow.zig");
 const Io = std.Io;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
@@ -29,6 +30,9 @@ pub const Log = struct {
     /// The instance's key for the hashes of private lines (`useKey`), so
     /// a guessable text cannot be confirmed from the log alone.
     key: ?[32]u8 = null,
+    /// The items the owner answered in words in a private conversation
+    /// (`saidInPrivate`).
+    private_items: std.ArrayList(u64) = .empty,
 
     /// Opens (or creates) the log, drops a last line cut off by a crash and
     /// notes that it did.
@@ -65,6 +69,7 @@ pub const Log = struct {
 
     pub fn close(l: *Log) void {
         if (l.scrubber) |*sc| sc.deinit();
+        l.private_items.deinit(l.gpa);
         l.file.close(l.io);
     }
 
@@ -122,6 +127,22 @@ pub const Log = struct {
         l.scrubber = sc;
     }
 
+    /// The words that deny `item`'s call (`askshow.ownerWords`) were said in
+    /// a private conversation: from now on no line has them, whichever field
+    /// or tool they come back in.
+    pub fn saidInPrivate(l: *Log, item: u64) !void {
+        l.mutex.lockUncancelable(l.io);
+        defer l.mutex.unlock(l.io);
+        if (std.mem.indexOfScalar(u64, l.private_items.items, item) == null) try l.private_items.append(l.gpa, item);
+    }
+
+    /// `text` as a line would have it: up to such words.
+    pub fn withoutPrivate(l: *Log, text: []const u8) []const u8 {
+        l.mutex.lockUncancelable(l.io);
+        defer l.mutex.unlock(l.io);
+        return askshow.withoutWordsFor(text, l.private_items.items);
+    }
+
     /// Whether some line near the end of the log hashes to `h`: the log
     /// only grew since `h` was its last line.
     pub fn contains(l: *Log, h: *const [64]u8) !bool {
@@ -151,7 +172,8 @@ pub const Log = struct {
     /// and optionals. When `private`, string fields other than the labels
     /// (`tool`, `decision`, `why`, `run`, `conversation`, `by`, `agent`,
     /// `to`, `event`, `instance`, `step`) are stored as their size and
-    /// keyed hash only.
+    /// keyed hash only, and `why` has none of the owner's words
+    /// (`askshow.withoutWords`).
     pub fn write(l: *Log, kind: Kind, private: bool, fields: anytype) !void {
         _ = try l.writeSeq(kind, private, fields);
     }
@@ -180,7 +202,7 @@ pub const Log = struct {
         try line.print(gpa, "{{\"seq\":{d},\"time\":\"{s}\",\"kind\":\"{s}\"", .{ seq, util.isoTime(&tbuf, util.nowSeconds(l.io)), @tagName(kind) });
         const T = @TypeOf(fields);
         const info = @typeInfo(T).@"struct";
-        const ctx: Ctx = .{ .private = private, .scrubber = if (l.scrubber) |*x| x else null, .key = if (l.key) |*k| k else null };
+        const ctx: Ctx = .{ .private = private, .scrubber = if (l.scrubber) |*x| x else null, .key = if (l.key) |*k| k else null, .private_items = l.private_items.items };
         if (tag) |tg| {
             try line.print(gpa, ",\"rid\":{d}", .{if (tg.rid == 0) seq else tg.rid});
             if (tg.conversation) |cv| {
@@ -263,7 +285,7 @@ pub const Tag = struct {
 };
 
 /// How a line's fields are written.
-const Ctx = struct { private: bool, scrubber: ?*scrub.Scrubber, key: ?*const [32]u8 };
+const Ctx = struct { private: bool, scrubber: ?*scrub.Scrubber, key: ?*const [32]u8, private_items: []const u64 };
 
 fn value(line: *std.ArrayList(u8), gpa: std.mem.Allocator, comptime name: []const u8, v: anytype, ctx: Ctx) !void {
     const V = @TypeOf(v);
@@ -284,7 +306,9 @@ fn value(line: *std.ArrayList(u8), gpa: std.mem.Allocator, comptime name: []cons
         }
         return line.append(gpa, ']');
     }
-    const raw: []const u8 = v;
+    // nor do words the owner said in private
+    const said = askshow.withoutWordsFor(v, ctx.private_items);
+    const raw: []const u8 = if (ctx.private and comptime std.mem.eql(u8, name, "why")) askshow.withoutWords(said) else said;
     // a value the owner typed or a tool read never reaches the file
     const masked: ?[]u8 = if (ctx.scrubber) |x| try x.scrubAlloc(gpa, raw) else null;
     defer if (masked) |m| gpa.free(m);

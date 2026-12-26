@@ -111,8 +111,9 @@ under `harness-vVERSION`.
   words sent after `/private on` are private whatever question they answer.
   So are the words with which you answer another conversation's question from a
   private one (`/answer 3 ...`): only the run that asked gets them. They were
-  in `state/inbox` and in the log's lines of the question, the denied call and
-  a workflow's step.
+  in `state/inbox`, in the log's lines of the question, the denied call and
+  a workflow's step, and in the file of the conversation that asked
+  (`state/contexts`), which says now only that you denied the call or answered.
 - Words you sent while several questions waited stay in the desk's chat after
   a restart, with harness's "Several questions wait here (1, 2): ...". They
   were gone.

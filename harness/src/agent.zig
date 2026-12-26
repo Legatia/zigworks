@@ -991,7 +991,7 @@ pub const Conversation = struct {
                         try out.appendSlice(a, "{\"result\":");
                         try util.jsonString(out, a, x.id);
                         try out.print(a, ",\"is_error\":{s},\"content\":", .{if (x.is_error) "true" else "false"});
-                        try util.jsonString(out, a, try sc.scrubAlloc(a, x.content));
+                        try util.jsonString(out, a, try sc.scrubAlloc(a, x.kept orelse x.content));
                     },
                     .thinking => unreachable,
                 }
@@ -1230,7 +1230,7 @@ fn keep(tn: *Conversation.Turn, m: model.Message) !void {
         blocks[i] = switch (b) {
             .text => |s| .{ .text = try a.dupe(u8, s) },
             .tool_use => |u| .{ .tool_use = .{ .id = try a.dupe(u8, u.id), .name = try a.dupe(u8, u.name), .input_json = try a.dupe(u8, u.input_json) } },
-            .tool_result => |r| .{ .tool_result = .{ .id = try a.dupe(u8, r.id), .content = try a.dupe(u8, r.content), .is_error = r.is_error, .media = try keepMedia(a, r.media) } },
+            .tool_result => |r| .{ .tool_result = .{ .id = try a.dupe(u8, r.id), .content = try a.dupe(u8, r.content), .is_error = r.is_error, .media = try keepMedia(a, r.media), .kept = if (r.kept) |x| try a.dupe(u8, x) else null } },
             .thinking => |raw| .{ .thinking = try a.dupe(u8, raw) },
         };
         tn.bytes += switch (b) {
@@ -1293,7 +1293,8 @@ fn resultBlock(r: *const Run, a: std.mem.Allocator, tn: *const Conversation.Turn
             media = &.{};
         }
     }
-    return .{ .tool_result = .{ .id = id, .content = content, .is_error = out.is_error, .media = media } };
+    const kept = out.kept orelse r.log.withoutPrivate(content);
+    return .{ .tool_result = .{ .id = id, .content = content, .is_error = out.is_error, .media = media, .kept = if (kept.ptr == content.ptr and kept.len == content.len) null else kept } };
 }
 
 pub const Run = struct {
@@ -4194,9 +4195,13 @@ fn typedText(r: *Run, a: std.mem.Allocator, text: []const u8) ![]const u8 {
 }
 
 /// The owner's answer to a question, its words as `typedText` gives them.
+/// Every answer the owner gives a run comes through here, so words said in
+/// a private conversation are made known to the log here, not where a
+/// refused call is written down.
 fn typedReply(r: *Run, a: std.mem.Allocator, got: Reply) !Reply {
     // a button's label is harness's own, and `full` says why there was no place
     if (got.text.len == 0 or got.answer == .full) return got;
+    if (got.private) try r.log.saidInPrivate(got.item);
     var out = got;
     out.text = try typedText(r, a, got.text);
     return out;
@@ -5687,7 +5692,7 @@ fn callTool(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []const
     const out = try callToolRaw(r, a, name, input_json);
     // the model's API refuses a request that is not UTF-8, and with it every
     // later one that carries this turn: a tool's bytes are made valid here
-    return .{ .text = try util.validUtf8(a, out.text), .is_error = out.is_error, .images = out.images, .media = out.media, .outside = out.outside };
+    return .{ .text = try util.validUtf8(a, out.text), .is_error = out.is_error, .images = out.images, .media = out.media, .outside = out.outside, .kept = out.kept };
 }
 
 fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []const u8) !tools.Output {
@@ -6559,8 +6564,7 @@ fn runElsewhere(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const enviro
 
 /// A gate line of a call, with where it starts and its environment when
 /// it has them.
-fn gateLine(r: *Run, name: []const u8, decision: []const u8, why_said: []const u8, arg: []const u8, dir: []const u8, env: []const u8) !void {
-    const why = if (r.isPrivate()) askshow.withoutWords(why_said) else why_said;
+fn gateLine(r: *Run, name: []const u8, decision: []const u8, why: []const u8, arg: []const u8, dir: []const u8, env: []const u8) !void {
     if (env.len > 0 and dir.len > 0)
         try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = decision, .why = why, .arg = arg, .dir = dir, .env = env })
     else if (env.len > 0)
@@ -7311,7 +7315,10 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
         };
     };
     try r.logRun(.tool, r.isPrivate() or said_private, .{ .tool = "ask_owner", .arg = question, .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
-    return out;
+    if (!said_private or out.is_error) return out;
+    var res = out;
+    res.kept = "answered in a private conversation: the words aren't kept";
+    return res;
 }
 
 /// A `send` refused before the gate: logged, and the model told why.
@@ -7932,7 +7939,6 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         .fee => |id| fee_case = id,
     };
     var item_seen: u64 = 0;
-    var said_private = false;
     // what the gate line says when that is not the action (a question waiting in the inbox)
     var logged: ?@TypeOf(action) = null;
     // a command in a copy runs so only when nobody was asked: one the
@@ -8010,7 +8016,6 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         if (extra.item) |p| p.* = got.item;
         if (extra.asked) |p| p.* = true;
         item_seen = got.item;
-        said_private = got.private;
         var ans = got.answer;
         // money, setup calls and posts others read are never granted for a
         // day, whatever came back
@@ -8075,7 +8080,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         if (action == .allow) if (wrote) |wr| r.written.?.clearWhich(wr.upto, null, which);
     }
     if (extra.by_standing) |p| p.* = d.standing and action == .allow and item_seen == 0;
-    try gateLine(r, name, @tagName(logged orelse action), if (said_private) askshow.withoutWords(why) else why, arg, dir, env_logged);
+    try gateLine(r, name, @tagName(logged orelse action), why, arg, dir, env_logged);
     if (action == .allow and fee_case != 0 and !r.dryRun()) if (r.cdesk) |cd| cd.feePaid(cd.ctx, a, arg, item_seen, r.last_gate);
     return if (action == .allow) null else why;
 }
@@ -9772,8 +9777,11 @@ const Fix = struct {
     conv: Conversation,
     asked: u32 = 0,
     answer: Answer = .once,
-    /// What the owner writes with it.
+    /// What the owner writes with it, where: in a private conversation, and
+    /// the item it answers.
     words: []const u8,
+    in_private: bool = false,
+    item: u64 = 0,
     pool: Pool = .{},
     ask_ms: u32 = 0,
     last_allow_day: bool = false,
@@ -9806,6 +9814,8 @@ const Fix = struct {
         f.asked = 0;
         f.answer = .once;
         f.words = "";
+        f.in_private = false;
+        f.item = 0;
         f.pool = .{};
         f.ask_ms = 0;
         f.last_allow_day = false;
@@ -9856,7 +9866,7 @@ const Fix = struct {
             f.asked += 1;
         }
         _ = f.in_flight.fetchSub(1, .acq_rel);
-        return .{ .answer = f.answer, .text = f.words };
+        return .{ .answer = f.answer, .text = f.words, .item = f.item, .private = f.in_private };
     }
 
     fn deinit(f: *Fix) void {
@@ -10708,6 +10718,70 @@ test "a_redirect_to_another_host_is_asked_like_a_fetch" {
     const req2 = try f.e.request(2);
     try t.expect(std.mem.indexOf(u8, req2, "was not followed: denied by the owner") != null);
     try t.expect(std.mem.indexOf(u8, req2, "Far away") == null);
+}
+
+test "a_redirect_denied_in_private_words_leaves_them_in_no_line" {
+    var f: Fix = undefined;
+    try f.init("allow fetch http://127.0.0.1:*\n");
+    defer f.deinit();
+    f.run.start_marks = &.{"page elsewhere.example"};
+    const a = f.e.arena.allocator();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/a.redirect", .data = try std.fmt.allocPrint(a, "302 http://localhost:{d}/page/far.html", .{f.e.server.port}) });
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"fetch\",\"input\":{{\"url\":\"http://127.0.0.1:{d}/page/a\"}}}}],\"stop_reason\":\"tool_use\"}}", .{f.e.server.port}));
+    try f.e.script(2, model.textReply("Could not follow it."));
+    f.answer = .deny;
+    f.words = "not now, my umbrella first";
+    f.in_private = true;
+    f.item = 7;
+    const r = try f.say("read it");
+    defer freeResult(&f.run, r);
+    try t.expectEqual(1, f.asked);
+    // the run has them; the log has that the owner denied it
+    try expectIn(try f.e.request(2), "my umbrella first");
+    const lines = try f.logText();
+    try t.expect(std.mem.indexOf(u8, lines, "umbrella") == null);
+    try expectIn(lines, "was not followed: denied by the owner (item 7)");
+}
+
+test "why_in_a_private_run_s_lines_has_none_of_the_owner_s_words" {
+    var f: Fix = undefined;
+    try f.init("ask send *\nask shell *\ndeny fetch *\n");
+    defer f.deinit();
+    f.run.private = true;
+    f.run.outbox = NullOutbox.outbox();
+    const calls = [_][]const u8{
+        model.toolReply("tu_1", "send", "{\"to\":\"trip\",\"text\":\"hello\"}"),
+        model.toolReply("tu_1", "shell", "{\"command\":\"uname\"}"),
+        model.toolReply("tu_1", "fetch", "{\"url\":\"http://127.0.0.1:1/x\"}"),
+    };
+    // said in the conversation itself, which is private: the item is no
+    // other conversation's
+    f.words = "not now, my umbrella first";
+    f.item = 7;
+    f.answer = .deny;
+    for (calls, 0..) |c, i| {
+        const n: u32 = @intCast(i);
+        try f.e.script(2 * n + 1, c);
+        try f.e.script(2 * n + 2, model.textReply("Left."));
+        freeResult(&f.run, try f.say("do it"));
+    }
+    try t.expectEqual(2, f.asked);
+    try expectIn(try f.e.request(2), "my umbrella first");
+    try expectIn(try f.e.request(4), "my umbrella first");
+    // nobody answers
+    f.words = "";
+    f.answer = .timeout;
+    try f.e.script(7, calls[1]);
+    try f.e.script(8, model.textReply("Left."));
+    freeResult(&f.run, try f.say("do it"));
+    const lines = try f.logText();
+    try t.expect(std.mem.indexOf(u8, lines, "umbrella") == null);
+    // the rest of why stays readable
+    try expectIn(lines, "\"tool\":\"send\",\"decision\":\"deny\",\"why\":\"denied by the owner (item 7)\"");
+    try expectIn(lines, "\"delivered\":false,\"why\":\"denied by the owner (item 7)\"");
+    try expectIn(lines, "\"tool\":\"shell\",\"decision\":\"deny\",\"why\":\"denied by the owner (item 7)\"");
+    try expectIn(lines, "\"why\":\"no answer from the owner in time (item 7)\"");
+    try expectIn(lines, "\"why\":\"rule on line 3\"");
 }
 
 test "a_download_marks_the_conversation_and_its_redirect_is_decided_as_a_download" {
