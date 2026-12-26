@@ -497,8 +497,6 @@ under `harness-vVERSION`.
   not to have reached it.
 - The small window reads harness's state again 4 seconds after a read that
   failed; it could take 25.
-- In "Name" and "Addresses you as" the limit is said at the first letter
-  that doesn't go in, also in a field that was full already.
 - Connectors with a number in their title are in the order of the numbers.
 - In a very small window the first lines of "Your own words" in Settings, and
   what is typed there, stay below the tabs, and the lower edge of an "i"
@@ -559,6 +557,24 @@ under `harness-vVERSION`.
 - The page "Apps" fits its header again when you change the browser's text
   spacing, and an open list over an app never gives the page scroll bars.
 - In the Log no dividing line stands under "No line matches."
+- Changes of Settings that weren't saved: the line under the chat names one
+  that is still open and how many more there are, until none is left. It
+  went on naming one that was saved since, or none at all.
+- A refusal counts as seen only when it was in view for a second with
+  nothing over it, and what harness was away for keeps its "Not saved." until
+  then.
+- Escape in Settings keeps a value harness refused, as Close does.
+- A change that couldn't be undone keeps its own words; the reason stands in
+  the line of its number and time.
+- No field of Settings cuts what is typed or pasted. Over 40 letters the
+  limit stands under "Name" and "Addresses you as", and harness's answer
+  comes with the refusal. A very long text pasted into "Your own words" no
+  longer holds the page up for seconds.
+- A photo refused after "Your own portrait" was folded opens it.
+- When replies are switched off elsewhere, the keyboard's focus stays in the
+  Voice tab as Model and Voice go.
+- System shows the workspace folder, and says when the provider in use has no
+  address set.
 
 ### Times
 

@@ -800,6 +800,8 @@ html.modal.gutter { scrollbar-gutter: stable; }
 /* a field the keyboard comes to shows with the room under it; the words with their buttons */
 .setting > input, .setting > select { scroll-margin-bottom: var(--said); }
 .dlg textarea { scroll-margin-bottom: 64px; }
+/* (a pasted book: see oneWay) */
+#whoWords.long { unicode-bidi: isolate; }
 .outcome.ok, .outcome.todo { font: 600 12px/18px var(--display); letter-spacing: 0.04em; color: var(--cyan); }
 .outcome.todo { color: var(--magenta); }
 /* (on a field's edge the tag's ground is the dialog's above the line and the field's under it) */
@@ -902,15 +904,14 @@ label.block { display: block; margin: 2px 0 6px; }
 .conn-how { margin: 6px 0 0; font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
 /* A change's row: its number and time over what happened, Undo at its right.
    It is as tall with Undo as without. What Undo asks is a tag on the row's
-   corner, over the button; what came of it is said in the facts line, and
-   harness's sentence when it refused stands in the change's place, cut at
-   the row's height with "Show all": no row moves. */
+   corner, over the button; what came of it is said in the facts line. Where
+   harness's sentence when it refused needs more than the row's height, it is
+   one line of its own there, cut, with "Show all": no row moves. */
 #chgList li { position: relative; }
 /* (the script keeps the place when the list is read again: see drawList) */
 #paneChanges { overflow-anchor: none; }
 /* (its height is held from there on: see undoSaid) */
 #chgList li.refused:not(.whole) { display: flex; flex-direction: column; justify-content: center; padding-block: 0; }
-#chgList li.refused:not(.whole) .chg-what { display: none; }
 /* undone, its words have the button's room too, as in the list drawn next;
    the facts line stays where it was, and where that makes a line more than
    before it takes the row's own 10 px above and below, not another row's place */
@@ -920,19 +921,19 @@ label.block { display: block; margin: 2px 0 6px; }
 #chgList li.undone .conn-head { flex: none; }
 #chgList li.undone button { position: absolute; visibility: hidden; }
 #chgList .conn-head { flex-wrap: nowrap; align-items: center; min-height: 44px; }
-#chgList .outcome { margin: 0; font-size: 13px; line-height: 18px; overflow: hidden; }
-#chgList .outcome.cut { padding-right: 70px; }
-#chgList .refused.whole .outcome { padding-right: 0; }
-#chgList .more { position: absolute; right: 0; bottom: -3px; height: 24px; min-height: 24px; padding: 0; }
-#chgList .whole .more { position: static; align-self: flex-start; }
-/* (a row with no room beside the words: under them, in the last of their lines) */
-#chgList .cut.under { padding-right: 0; }
-#chgList .cut.under + .more { position: static; align-self: flex-start; margin: -3px 0; }
+#chgList .outcome { margin: 0; font-size: 13px; }
+#chgList .outcome.cut { display: block; padding-right: 66px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#chgList .cut .part { display: inline; }
+#chgList .more { height: 24px; min-height: 24px; padding: 0; }
+#chgList .cut + .more { position: absolute; right: 0; bottom: -3px; }
+/* (a line too short for both: under Undo) */
+#chgList .tight .chg-meta { position: static; }
+#chgList .tight .outcome.cut { padding-right: 0; }
+#chgList .tight .cut + .more { right: 12px; bottom: auto; top: calc(50% + 23px); }
 #chgList .came { color: var(--soft); }
-#chgList .refused .came { color: var(--bad); }
 #chgFail, #connNote { margin: 0 0 10px; }
-.chg-text { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.chg-meta { font-size: 13px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chg-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.chg-meta { position: relative; font-size: 13px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
 /* the focus goes there when Undo went: its ring stands off the words */
 .chg-meta:focus-visible { outline-offset: 2px; }
 /* (the line breaks between its parts; inside a date or a time only where the

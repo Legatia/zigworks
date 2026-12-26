@@ -246,13 +246,25 @@ is open again.
   JPEG or PNG, up to 10 MB, with the line "This is me, someone who agreed,
   or a made-up character." ticked first, and stays in `avatars/NAME/`).
   A one-line field is saved when you leave it or press Enter; Escape
-  drops the edit and saves nothing. Your own words are several lines, so
+  drops the edit and saves nothing. One harness refused stays in its
+  field, with Escape as with Close. No field cuts what is typed or
+  pasted: over 40 letters the limit is said under the name and how it
+  addresses you, and harness's own answer comes with the refusal. Your
+  own words are several lines, so
   they have **Save words**, and Settings stays open over words that are
   not saved until you save or discard them; closed while they are being
   saved, it closes once harness has taken them. After a reload of the
   page they stand there again, not saved. A change harness refused
-  is said at its setting, or under the chat when Settings is closed; a
-  sentence too long for the room there is cut, with "Show all". A
+  is said at its setting; a
+  sentence too long for the room there is cut, with "Show all". Until it
+  was in view for a second, with nothing over it, its tab is marked, and
+  with Settings closed the line under the chat names one such change and
+  how many more there are ("Not saved: … 1 more in Settings."); it follows
+  as they are read or saved, until none is left. If harness was only
+  away, "Not saved." (or a change's "Not undone") stays without the
+  reason: at a field until it is saved, elsewhere until you have seen it
+  since harness is back, or tried again. A photo refused after "Your own
+  portrait" was folded opens it. A
   personality's portrait is a change of its own, asked for once harness
   has taken the personality (by the next desk in the tab, when the page
   was left before that): refused, that is said under Portrait, and the
@@ -277,7 +289,9 @@ is open again.
   confirms, from half a second after the question ("Press again to
   undo."; Escape lets it go). The row says "Undoing…" until harness has
   answered, also in a list opened again meanwhile, and then what came of
-  it (when it was undone, or why harness did nothing). The row keeps
+  it, in the line of number and time: when it was undone, or "Not undone"
+  and why, cut to one line with "Show all" where the row has no room for
+  all of it. The change's own words stand. The row keeps
   its height then, so no other row moves; undone, its words have the
   button's room, and a narrow window breaks the line of number and times
   between them, inside one only where it doesn't fit whole. A day of
@@ -289,11 +303,16 @@ is open again.
 - **System:** the provider and the three models (the agent's, the
   helpers', memory's), written to `[model]` in `config.ini` and in use at
   once; while something runs, harness applies them by itself when it ends.
-  Quiet hours, as `/quiet` sets them (empty is off); the version and the data folder. A provider
+  Quiet hours, as `/quiet` sets them (empty is off); the version, the
+  data folder and the workspace folder. A provider
   whose key isn't stored or whose address isn't set says so (`key` and
   `address` of its line in `GET /desk/api/state`); keys go in with
   `harness secret add`.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
+
+When the control with the keyboard's focus goes (Model and Voice, once
+harness says that replies aren't read aloud), the focus goes to the one
+above it in the same tab. A field with an edit that isn't saved stays.
 
 An option chosen with the arrow keys (the theme, a personality, a
 portrait, or a provider in its list) is saved 0.6 s after the last arrow,
