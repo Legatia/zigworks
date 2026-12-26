@@ -480,7 +480,32 @@ function hold(r, shown) {
 }
 function dim(r) {
   r.classList.add("settling");
-  clearTimeout(r.settleTimer);
+  if (r.settling) r.settling();
+}
+/**
+ * `done` half a second from now: by a timer, or by the first frame after it
+ * where that comes sooner (a busy browser's timers come late, and answers that
+ * can be pressed again would still look held). Returns what calls it off.
+ */
+function halfSecond(done) {
+  const from = Date.now();
+  let timer = 0;
+  let frame = 0;
+  const off = () => {
+    clearTimeout(timer);
+    cancelAnimationFrame(frame);
+  };
+  const end = () => {
+    off();
+    done();
+  };
+  const look = () => {
+    if (Date.now() - from >= 500) end();
+    else frame = requestAnimationFrame(look);
+  };
+  timer = setTimeout(end, 500);
+  frame = requestAnimationFrame(look);
+  return off;
 }
 const unshown = new Set();
 function fromShown(r) {
@@ -493,8 +518,8 @@ function nowShown() {
   unshown.clear();
   for (const r of rows) {
     for (const at of ["settledAt", "movedAt", "rolledAt"]) if (r[at] === Infinity) r[at] = now;
-    clearTimeout(r.settleTimer);
-    r.settleTimer = setTimeout(() => r.classList.remove("settling"), 500);
+    if (r.settling) r.settling();
+    r.settling = halfSecond(() => r.classList.remove("settling"));
   }
 }
 // (a window hidden before the half second is over: it counts anew when the
@@ -1916,8 +1941,10 @@ function itemBox(it, inChat, shut) {
 // from that (`up`), and whether "Show all" has been pressed for it (`asked`);
 // and which way the text was moved past the eye since it was last looked at
 // (`rose`, `sank`: passed). The parts are those of the text as it wrapped then
-// (`size`: its width and height). Each list counts for
-// itself (`other`: the one `box` isn't in): the first line seen in one and the
+// (`size`: its width and height); wrapped otherwise, they are found again by
+// its letters: how many lie before the first one not seen on the way down
+// (`next`), and before the first one seen on the way up (`past`). Each list
+// counts for itself (`other`: the one `box` isn't in): the first line seen in one and the
 // last in the other is no text read. What was read in one is read in both.
 const read = new Map();
 function seenOf(box, other) {
@@ -2006,6 +2033,70 @@ function ends(d) {
   }) : []);
 }
 
+/** Every letter of the text `d`, in order: which of its `nodes` (`n`) it stands in, and where in that (`at`). */
+function lettersOf(d) {
+  if (d.letters) return d.letters;
+  const walk = document.createTreeWalker(d, NodeFilter.SHOW_TEXT);
+  const all = { nodes: [], n: [], at: [] };
+  while (walk.nextNode()) {
+    let at = 0;
+    for (const c of walk.currentNode.data) {
+      if (!BLANK.test(c)) {
+        all.n.push(all.nodes.length);
+        all.at.push(at);
+      }
+      at += c.length;
+    }
+    all.nodes.push(walk.currentNode);
+  }
+  return (d.letters = all);
+}
+/** For the text `d` as it is wrapped now: from where to where the line of its letter `i` goes, in pixels from its top. */
+function lineOf(d) {
+  const { nodes, n, at } = lettersOf(d);
+  const top = d.getBoundingClientRect().top;
+  const line = parseFloat(getComputedStyle(d).lineHeight);
+  const g = document.createRange();
+  return (i) => {
+    const t = nodes[n[i]];
+    g.setStart(t, at[i]);
+    g.setEnd(t, at[i] + String.fromCodePoint(t.data.codePointAt(at[i])).length);
+    const q = g.getBoundingClientRect();
+    const mid = (q.top + q.bottom) / 2 - top;
+    return [mid - line / 2, mid + line / 2];
+  };
+}
+/** Notes by its letters how far the text `d` was read (`m`): a line that wasn't in view whole wasn't. */
+function noteLetters(m, d) {
+  const count = lettersOf(d).at.length;
+  const line = lineOf(d);
+  const high = d.getBoundingClientRect().height;
+  const first = (is) => {
+    let lo = 0;
+    for (let hi = count; lo < hi; ) {
+      const i = (lo + hi) >> 1;
+      if (is(line(i))) hi = i;
+      else lo = i + 1;
+    }
+    return lo;
+  };
+  m.next = m.to ? first(([, till]) => till > m.to * high + 1.5) : 0;
+  m.past = m.end ? first(([from]) => from >= m.up * high - 0.01) : count;
+}
+/** The text `d` is wrapped otherwise than when that was noted: the same letters are read, and a line of which one wasn't is still to be read. */
+function wrapAnew(m, d) {
+  const count = lettersOf(d).at.length;
+  if (!count) return void Object.assign(m, { to: 0, end: false, up: 1 });
+  const line = lineOf(d);
+  const high = d.getBoundingClientRect().height;
+  if (m.to) m.to = m.next >= count ? 1 : line(m.next)[0] > line(0)[0] + 1 ? line(m.next)[0] / high : 0;
+  if (m.end) {
+    const till = m.past ? line(m.past - 1)[1] : 0;
+    if (till > line(count - 1)[0] + 1) [m.end, m.up] = [false, 1];
+    else m.up = till / high;
+  }
+}
+
 /** Where the first and the last line with words of the text `d` begin on screen; one with no words at all is its own line. */
 function linesOf(d) {
   const r = d.getBoundingClientRect();
@@ -2061,26 +2152,35 @@ function inSight(box, b) {
 // Lines are noted as seen (seenOf) once a frame, never in the middle of a
 // drawing: where they stand when everything of it is done, and still stand
 // once it is on screen, twice in a row (a frame that the next one replaces at
-// once is no sight). Not while the page glides: nobody reads what flies by.
+// once is no sight). Not while the page glides: nobody reads what flies by. Nor
+// while it finds its place again in a window of another size (toSpot).
 let looking = false;
 // what was in view of each box with the last look, and with the one before it
 let looked = new Map();
 let before = looked;
+// (`toJudge`: the last look wasn't judged yet. A busy browser hands that
+// message out late: then the next frame has it judged, or what was in view
+// for a few frames would be lost)
+let toJudge = false;
 const onScreen = new MessageChannel();
-onScreen.port1.onmessage = judge;
+onScreen.port1.onmessage = () => { if (toJudge) judge(); };
 function lookOver() {
   if (looking || document.hidden) return;
   looking = true;
   requestAnimationFrame(() => {
     looking = false;
+    if (toJudge) judge();
     moved();
     before = looked;
-    looked = new Map(openItems().map((box) => [box, isRead(box) || gliding() ? [] : inView(box)]));
+    looked = new Map(openItems().map((box) => [box, isRead(box) || gliding() || performance.now() < spotEnd ? [] : inView(box)]));
+    toJudge = true;
     onScreen.port2.postMessage(0);
+    requestAnimationFrame(() => { if (toJudge) judge(); });
   });
 }
 const otherSize = (a, b) => a.size.some((n, i) => Math.abs(n - b.size[i]) >= 1);
 function judge() {
+  toJudge = false;
   if (document.hidden) return;
   const boxes = [...looked.keys()].filter((box) => box.isConnected && !box.classList.contains("gone"));
   const now = boxes.map((box) => (looked.get(box).length ? inView(box) : []));
@@ -2097,17 +2197,20 @@ function judge() {
       let had = (before.get(box) || [])[i];
       if (!had || otherSize(had, v)) had = { from: 1, to: 0 };
       if (otherSize(was, v)) return void (more = true);
-      // (wrapped otherwise than when its parts were noted: begun anew)
-      if (m.size && otherSize(m, v)) Object.assign(m, { to: 0, end: false, up: 1 });
+      // (wrapped otherwise than when its parts were noted; what isn't where it was then was moved by the browser)
+      const d = texts(box)[i];
+      const other = !!m.size && otherSize(m, v);
+      if (other) wrapAnew(m, d);
       m.size = v.size;
+      const noted = [m.to, m.end, m.up].join();
       const [from, till] = [Math.max(v.from, was.from), Math.min(v.to, was.to)];
       // (lines the page itself or the browser moved past the eye, down the text or up it: it is begun anew)
-      if (m.end && till < m.up) m.end = !seen.sank;
+      if (m.end && till < m.up) m.end = !seen.sank && !other;
       else if (m.end && v.line && was.line) {
         if (had.line && had.to >= m.up) m.up = Math.min(m.up, Math.max(from, had.from));
         if (from < m.up - 0.001) more = true;
       }
-      if (m.to && m.to < v.last && from > m.to) m.to = seen.rose ? 0 : m.to;
+      if (m.to && m.to < v.last && from > m.to) m.to = seen.rose || other ? 0 : m.to;
       else {
         const k = m.to ? "line" : "first";
         const to = v[k] && was[k] ? till : 0;
@@ -2120,6 +2223,7 @@ function judge() {
         if (had.end) [m.end, m.up] = [true, Math.max(from, had.from)];
         else more = true;
       }
+      if (other || noted !== [m.to, m.end, m.up].join()) noteLetters(m, d);
     });
     if (looked.get(box).length) seen.rose = seen.sank = false;
   });
@@ -6246,15 +6350,15 @@ function undoButton(c, what) {
   b.setAttribute("aria-describedby", what.id);
   let armed = false;
   let askedAt = 0;
-  let dim = 0;
+  let dim = null;
   const off = () => ask(false);
   const ask = (on, going) => {
     armed = on;
     b.classList.toggle("armed", on);
     askedAt = performance.now();
-    clearTimeout(dim);
+    if (dim) dim();
     b.classList.toggle("settling", on);
-    if (on) dim = setTimeout(() => b.classList.remove("settling"), 500);
+    if (on) dim = halfSecond(() => b.classList.remove("settling"));
     const tag = b.closest("li") && b.closest("li").querySelector(".ask");
     if (tag) {
       put(tag, on ? "Press again to undo." : going ? "Undoing…" : "");
@@ -7457,7 +7561,10 @@ function toSpot() {
     toSpot();
     runs = performance.now() < spotEnd;
     if (runs) requestAnimationFrame(next);
-    else spotSize = windowSize();
+    else {
+      spotSize = windowSize();
+      lookOver();
+    }
   };
   addEventListener("resize", () => {
     if (spotSize === windowSize() && !runs) return;

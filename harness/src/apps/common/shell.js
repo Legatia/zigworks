@@ -26,7 +26,7 @@
   var moved = 0;
   // when the browser last scrolled the list by itself, and what had the focus then (see shown)
   var rolled = { at: 0, to: null };
-  var movedTimer = 0;
+  var movedTimer = null;
   // the list has been drawn once
   var drawn = false;
   // how many of harness's urgent alerts nobody is on yet (they may have no item)
@@ -240,11 +240,33 @@
   function dim() {
     bar.classList.add("settling");
     fromShown(function (at) {
-      clearTimeout(movedTimer);
-      if (at !== Infinity) movedTimer = setTimeout(function () {
+      if (movedTimer) movedTimer();
+      movedTimer = at === Infinity ? null : halfSecond(function () {
         bar.classList.remove("settling");
-      }, 500);
+      });
     });
+  }
+  // `done` half a second from now: by a timer, or by the first frame after it
+  // where that comes sooner (a busy browser's timers come late, and answers
+  // that can be pressed again would still look held). Returns what calls it
+  // off.
+  function halfSecond(done) {
+    var from = Date.now();
+    var frame = 0;
+    var timer = setTimeout(end, 500);
+    function off() {
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+    }
+    function end() {
+      off();
+      done();
+    }
+    frame = requestAnimationFrame(function look() {
+      if (Date.now() - from >= 500) end();
+      else frame = requestAnimationFrame(look);
+    });
+    return off;
   }
   // The half second of every hold counts from the first frame that shows what
   // it is for, and has no end until then (Infinity): in a hidden window, or
@@ -463,10 +485,10 @@
     b.row.classList.add("held");
     fromShown(function (at) {
       b.since = at;
-      clearTimeout(b.timer);
-      if (at !== Infinity) b.timer = setTimeout(function () {
+      if (b.timer) b.timer();
+      b.timer = at === Infinity ? null : halfSecond(function () {
         b.row.classList.remove("held");
-      }, 500);
+      });
     });
   }
 

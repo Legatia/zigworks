@@ -3795,23 +3795,30 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // (in the part of the window that is seen, zoomed in too)
     try expectHas(js, "top: Math.max(r.top, v.top), foot: Math.min(rest, v.foot), left: Math.max(r.left, v.left), right: Math.min(r.right, v.right),");
     // (never in the middle of a drawing: with the frame, and again once it is on screen)
-    try expectHas(js, "onScreen.port1.onmessage = judge;");
+    try expectHas(js, "onScreen.port1.onmessage = () => { if (toJudge) judge(); };");
+    // (a look whose message is late is judged with the next frame, before another is taken)
+    try expectHas(js, "    onScreen.port2.postMessage(0);\n    requestAnimationFrame(() => { if (toJudge) judge(); });");
+    try expectHas(js, "    looking = false;\n    if (toJudge) judge();\n    moved();\n    before = looked;");
     const over = std.mem.indexOf(u8, js, "function lookOver() {").?;
-    try t.expect(std.mem.indexOfPos(u8, js, over, "  requestAnimationFrame(() => {").? < std.mem.indexOfPos(u8, js, over, "isRead(box) || gliding() ? [] : inView(box)").?);
+    try t.expect(std.mem.indexOfPos(u8, js, over, "  requestAnimationFrame(() => {").? < std.mem.indexOfPos(u8, js, over, "isRead(box) || gliding() || performance.now() < spotEnd ? [] : inView(box)").?);
     try expectHas(js, "if (had.end) [m.end, m.up] = [true, Math.max(from, had.from)];");
     // (lines the page itself moved past are none that were seen: by any change
     // of its own but the owner's step through the text, by the browser's scroll
     // to a field or to what Tab goes to, and while the page glides)
-    try expectHas(js, "if (m.to && m.to < v.last && from > m.to) m.to = seen.rose ? 0 : m.to;");
+    try expectHas(js, "if (m.to && m.to < v.last && from > m.to) m.to = seen.rose || other ? 0 : m.to;");
     // (nor does an end seen first stand for the lines above it that the page
     // moved past: what is in view joins it only upward, line by line)
-    try expectHas(js, "if (m.end && till < m.up) m.end = !seen.sank;");
+    try expectHas(js, "if (m.end && till < m.up) m.end = !seen.sank && !other;");
     try expectHas(js, "if (had.line && had.to >= m.up) m.up = Math.min(m.up, Math.max(from, had.from));");
     try expectHas(js, "  if (own) change();\n  else passing(change);\n");
     try t.expectEqual(1, std.mem.count(u8, js, "}, true, true);"));
     try expectHas(js, "if (box && (shoved || showing || gliding())) passed(seenOf(box), was.get(r).seen.y - now.seen.y);");
     try expectHas(js, "  if (up > 2) seen.rose = true;\n  if (up < -2) seen.sank = true;\n");
-    try expectHas(js, "isRead(box) || gliding() ? [] : inView(box)");
+    try expectHas(js, "isRead(box) || gliding() || performance.now() < spotEnd ? [] : inView(box)");
+    // wrapped otherwise, what was read is found again by its letters, and what
+    // the browser moved past the eye by that isn't read
+    try expectHas(js, "      if (other) wrapAnew(m, d);\n      m.size = v.size;");
+    try expectHas(js, "if (other || noted !== [m.to, m.end, m.up].join()) noteLetters(m, d);");
     try expectHas(js, "if (looked.get(box).length) seen.rose = seen.sank = false;");
     try expectHas(js, "if (keyed || reducedMotion) passing(() => at.scrollIntoView({ block: \"center\" }));");
     // (the first and the last line are those with words: blank ones, and characters that show nothing, are none)

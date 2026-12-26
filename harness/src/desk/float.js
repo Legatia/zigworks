@@ -260,7 +260,15 @@ function nowShown() {
   if (movedAt === Infinity) movedAt = now;
   if (drawnAt !== Infinity) return;
   drawnAt = now;
-  settleTimer = setTimeout(() => $("need").classList.remove("settling"), 500);
+  const over = () => $("need").classList.remove("settling");
+  settleTimer = setTimeout(over, 500);
+  // (a busy browser's timers come late: the first frame after it will do)
+  const look = () => {
+    if (drawnAt !== now) return;
+    if (fresh()) requestAnimationFrame(look);
+    else over();
+  };
+  requestAnimationFrame(look);
 }
 // (a window hidden before the half second is over: it counts anew when the
 // window is seen again)
