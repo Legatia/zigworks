@@ -128,9 +128,10 @@ answer that isn't there after a minute is given up, and asked for again.
 **What Log says of a line.** Its event and what it is about, then its other
 fields by their names in the log: an item by its number, title and answer, a
 model call by its model, a command as typed, a message with what stood in
-front of it ("[check]"). Of a message that was sent it says the text, its
-files, whom it went to and why it did not go; its other fields (how it was cut
-and handed over) are left out. A reply that is not whole says "cut at the
+front of it ("[check]"). Of a message that was sent it says the text,
+harness's own lines behind it (each on a line of its own once the text is
+opened with "Show all"), its files, whom it went to and why it did not go; its
+other fields (how it was cut and handed over) are left out. A reply that is not whole says "cut at the
 model's output limit". No line is left out. The run of a schedule is
 "Schedule: NAME", of a goal "Goal: NAME", of a trigger "Trigger: NAME"; one
 you started by hand says "started by you". A run's title stands in quotation

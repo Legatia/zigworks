@@ -353,6 +353,11 @@
     return typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?(\.\d+)?Z$/.test(v) ? when(v, false, true) : text(v);
   }
 
+  // harness's own lines behind the text of a message, both in words
+  function behind(l) {
+    return l.kind === "send" && !!l.after && text(l.after) === l.after && !!l.text && text(l.text) === l.text;
+  }
+
   // A line of an event: what happened and to what ("Schedule done: check",
   // "Item 3 answered: Call Anna"), then all else the log has of it, by the
   // log's names. Each part goes to `add`; the names in them come back.
@@ -433,9 +438,12 @@
       // (what stood in front of it, "[check]")
       if (left.tag != null) head += ": " + take("tag");
       of = take("text");
+      // (harness's own lines behind it, one below the other; what is private has two sizes)
+      if (!of) of = take("after");
+      else if (behind(l)) of += "\n" + take("after");
       sentence = true;
       // (how a message was cut and handed over says nothing of it)
-      left = { why: left.why, files: left.files, to: left.to === "main" ? null : left.to };
+      left = { after: left.after, why: left.why, files: left.files, to: left.to === "main" ? null : left.to };
     } else {
       if (l.kind === "inbox") {
         // (its key where the answer's own words are not in the log)
@@ -545,6 +553,7 @@
     b.type = "button";
     function show(all) {
       m.what.classList.toggle("clamp", !all);
+      if (behind(m.d.l)) m.what.classList.toggle("whole", all);
       b.textContent = all ? "Show less" : "Show all";
       b.setAttribute("aria-expanded", String(all));
     }

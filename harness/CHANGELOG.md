@@ -473,6 +473,9 @@ under `harness-vVERSION`.
   "Running" in a Log that was left open.
 - In the Log a run's title stands in quotation marks where it is the words of
   your own message, as it does on the desk.
+- Harness's own lines behind a message (what a schedule skipped, a limit, a
+  reply that was cut) are in the Log's line of it, also when the message is
+  long, and the filter finds them.
 - Back or Forward to a run while harness isn't answering opens it by itself
   once harness is back, unless you have typed in the filter or pressed
   something else since.

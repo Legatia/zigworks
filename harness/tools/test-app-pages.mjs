@@ -2740,6 +2740,13 @@ await check('log/app.js: every line says what it is about, by the names the desk
     // (what stood in front of a message; its text keeps its own direction)
     [{ kind: 'send', rid: 19, run: 'task quotes', event: 'sent', tag: '[quotes]', text: 'All is well.', bytes: 12, to: 'main', final: true }, 'Sent: [quotes] All is well. | Send · Run 19 · task quotes'],
     [{ kind: 'send', event: 'sent', tag: '[quotes]', text: { bytes: 44 }, to: 'main' }, 'Sent: [quotes] Private, 44 bytes | Send'],
+    // (harness's own lines behind a message: a line of their own, in a row's one line a blank)
+    [{ kind: 'send', event: 'sent', tag: '[quotes]', text: 'All is well.', after: 'Skipped: 2 mails.\nThe reply was cut at the output limit.', to: 'main' }, 'Sent: [quotes] All is well.\nSkipped: 2 mails.\nThe reply was cut at the output limit. | Send'],
+    [{ kind: 'send', event: 'refused', text: 'All is well.', after: 'Skipped: 3 mails.', to: 'main', why: 'no answer in time' }, 'Not sent: All is well.\nSkipped: 3 mails · why: no answer in time | Send'],
+    [{ kind: 'send', event: 'sent', text: 'All is well.', after: null, to: 'main' }, 'Sent: All is well. | Send'],
+    [{ kind: 'send', event: 'sent', after: 'Skipped: 4 mails.', to: 'main' }, 'Sent: Skipped: 4 mails. | Send'],
+    [{ kind: 'send', event: 'sent', text: '', after: 'Skipped: 5 mails.', to: 'main' }, 'Sent: Skipped: 5 mails. | Send'],
+    [{ kind: 'send', event: 'sent', text: { bytes: 44 }, after: { bytes: 40 }, to: 'main' }, 'Sent: Private, 44 bytes · after: Private, 40 bytes | Send'],
     [{ kind: 'inbox', event: 'answered', item: 3, title: title, answer: 'denied with your reason', key: 'text', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: denied with your reason · via: bar | Inbox'],
     [{ kind: 'config', event: 'ending' }, 'Harness stopping | Config'],
     [{ kind: 'config', event: 'goal added', name: 'garden', by: 'owner', agent: 'main', sha256: 'd6' }, 'Goal added: garden | Config · by you'],
@@ -2761,7 +2768,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
@@ -2769,6 +2776,20 @@ await check('log/app.js: every line says what it is about, by the names the desk
   q.press(q.runs()[0]);
   await q.settle();
   eq(plain(q.el('title').textContent), 'Run 9: Schedule: check', 'the title:');
+});
+
+await check("log/app.js: a long message opened out has harness's own lines on lines of their own, folded in one with its text", async () => {
+  const long = 'All is well. '.repeat(60).trim();
+  const p = await log({ lines: [L(1, { kind: 'send', event: 'sent', rid: 1, run: 'chat', by: 'owner', text: long, after: 'Skipped: 2 mails.' }), L(2, { kind: 'send', event: 'sent', rid: 1, run: 'chat', by: 'owner', text: long })] });
+  const broken = () => p.rows().map((li) => li.children[0].classList.contains('whole')).join(' ');
+  const link = (i) => p.rows()[i].children.find((x) => x.tagName === 'BUTTON');
+  eq(p.rows()[1].children[0].textContent.endsWith('well.\nSkipped: 2 mails.'), true, 'its words:');
+  eq(broken(), 'false false', 'folded:');
+  p.press(link(0));
+  p.press(link(1));
+  eq(link(0).textContent + ' ' + link(1).textContent + ' ' + broken(), 'Show less Show less false true', 'opened, and one without such lines as before:');
+  p.press(link(1));
+  eq(broken(), 'false false', 'folded again:');
 });
 
 await check("log/app.js: a run's title stands in quotation marks where it is the words of the owner's own message, and nowhere else", async () => {

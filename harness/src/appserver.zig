@@ -1971,6 +1971,7 @@ test "the_built_in_apps_say_what_failed_in_its_colour_and_what_hides_text_as_its
         // a changed log, or a check that was not made, is not in the grey of one that is as it was
         try expectHas(css, "#verified.bad { color: var(--bad); }");
         try expectHas(css, "ul.lines li.bad > .what { color: var(--bad); }");
+        try expectHas(css, "ul.lines .whole { white-space: pre-line; }");
         // a character that hides or reorders text looks as on the review page; code has no ligatures
         try expectHas(css, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
         try expectHas(css, "code, pre, pre.body, pre.draft, .text, .what { font-variant-ligatures: none; }");
@@ -2036,6 +2037,10 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     try expectHas(log_js, "say(el(\"div\", \"what\"), d.what, l.arg == null && l.output == null ? \"\" : \"code\", d.of)");
     try expectHas(log_js, "say(el(\"div\", \"meta\"), d.meta, \"label\", d.names)");
     try expectHas(log_js, "put(el(\"span\", \"name\"), titled(r) || \"Run \" + r.rid)");
+    // harness's own lines behind a message, `after`: on lines of their own once it is opened
+    try expectHas(log_js, "      if (!of) of = take(\"after\");\n      else if (behind(l)) of += \"\\n\" + take(\"after\");\n");
+    try expectHas(log_js, "      left = { after: left.after, why: left.why,");
+    try expectHas(log_js, "if (behind(m.d.l)) m.what.classList.toggle(\"whole\", all);");
     try expectHas(log_js, "say(title, \"Run \" + rid + (label ? \": \" + label : \"\"), \"label\", [named(of.label, of.by)]);");
     // (in quotation marks where it is the words of the owner's own message)
     try expectHas(log_js, "    var name = named(r.label, r.by);\n    return name && r.said === true ? \"“\" + name + \"”\" : name;\n");
