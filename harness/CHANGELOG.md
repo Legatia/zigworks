@@ -103,6 +103,9 @@ under `harness-vVERSION`.
   second `/setup home` or `/setup calendar` was still being read, it wrote
   that one's file, which you hadn't seen. Turn on of a routine whose times or
   devices changed since it was offered writes nothing and offers it again.
+- Of two `/setup home` (or `/setup calendar`) sent one after the other, the
+  first ends with "A newer /setup home took its place." It could finish last and
+  ask about its address in place of the second's.
 - A message that answered an open question (it denies the call, the agent
   goes on with your words) stays in the desk's chat after a restart, and
   `/history` finds it. It was gone. In a private conversation its words were

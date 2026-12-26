@@ -1645,6 +1645,10 @@ pub const Core = struct {
     checkout_settle_ms: i64 = 30_000,
     /// One step of the butler's setup at a time.
     setup_mutex: Io.Mutex = .init,
+    /// How many steps of `/setup home` and of `/setup calendar` have begun
+    /// (under setup_mutex): one that let go of the lock sees by it that a
+    /// newer one took its place (`sayMeanwhile`).
+    setup_begun: struct { home: u64 = 0, calendar: u64 = 0 } = .{},
     /// A sign-in `/connect` started: one at a time, on a thread of its own,
     /// ended at close.
     signin_thread: ?std.Thread = null,
@@ -2105,6 +2109,7 @@ pub const Core = struct {
         c.checkout_opened_ms = 0;
         c.checkout_settle_ms = 30_000;
         c.setup_mutex = .init;
+        c.setup_begun = .{};
         c.signin_thread = null;
         c.signin_busy = .init(false);
         c.signin_stop = .init(false);
@@ -3046,7 +3051,8 @@ pub const Core = struct {
     threadlocal var held: ?*Held = null;
 
     /// Says `text` in `conv` before a step of setup that takes a while; the
-    /// setup lock is let go for it.
+    /// setup lock is let go for it. A step in whose place a newer one of its
+    /// kind has begun by then (`setup_begun`) writes, closes and asks nothing.
     fn sayMeanwhile(c: *Core, conv: []const u8, text: []const u8) void {
         c.sayIn(conv, text);
         const h = held orelse return;
@@ -19728,7 +19734,10 @@ pub const Core = struct {
         const prog = c.findProgram(a, "calmcp", c.cfg.butler.calmcp) orelse
             return std.fmt.allocPrint(a, "calmcp isn't {s}: put it there (it comes with harness), or set [butler] calmcp = its path in config.ini and /reload; then /setup calendar again.", .{if (c.cfg.butler.calmcp.len > 0) "where [butler] calmcp says" else "next to harness or on PATH"});
         const env: [2][]const u8 = .{ if (google) "CALDAV_TOKEN" else "CALDAV_PASSWORD", secret };
+        c.setup_begun.calendar += 1;
+        const nth = c.setup_begun.calendar;
         c.sayMeanwhile(conv, try std.fmt.allocPrint(a, "Reading {s} …", .{first}));
+        if (c.setup_begun.calendar != nth) return "A newer /setup calendar took its place.";
         const found = c.runProgram(a, &.{ prog, "discover", first, user }, env, 90);
         if (!found.ok) {
             const why = calmcpWords(found.err);
@@ -19774,6 +19783,7 @@ pub const Core = struct {
         if (text.len == 0) return "There is no calendar file yet: /setup calendar ADDRESS USER first.";
         const e = try diary_mod.setChange(a, text, name, change);
         if (e.refused) return e.said;
+        c.setup_begun.calendar += 1;
         c.sayIn(conv, e.said);
         const prog = c.findProgram(a, "calmcp", c.cfg.butler.calmcp) orelse return "calmcp isn't next to harness or on PATH any more.";
         const secret = c.secretValue(a, "caldav") orelse return "The calendar's password isn't stored any more: harness secret add caldav, in a terminal.";
@@ -20108,7 +20118,10 @@ pub const Core = struct {
         const prog = c.findProgram(a, "homemcp", c.cfg.butler.homemcp) orelse
             return std.fmt.allocPrint(a, "homemcp isn't {s}: put it there (it comes with harness), or set [butler] homemcp = its path in config.ini and /reload; then /setup home again.", .{if (c.cfg.butler.homemcp.len > 0) "where [butler] homemcp says" else "next to harness or on PATH"});
         const secret: ?[2][]const u8 = if (token) |tk| .{ "HA_TOKEN", tk } else null;
+        c.setup_begun.home += 1;
+        const nth = c.setup_begun.home;
         c.sayMeanwhile(conv, try std.fmt.allocPrint(a, "Reading {s} …", .{url}));
+        if (c.setup_begun.home != nth) return "A newer /setup home took its place.";
         const found = c.runProgram(a, &.{ prog, "discover", url }, secret, 60);
         if (!found.ok) {
             const why = programWords(found.err);
@@ -20198,6 +20211,7 @@ pub const Core = struct {
         if (text.len == 0) return "There is no home file yet: /setup home first.";
         const e = try butler.editHome(a, text, op, name);
         if (e.refused) return e.said;
+        c.setup_begun.home += 1;
         c.sayIn(conv, e.said);
         const prog = c.findProgram(a, "homemcp", c.cfg.butler.homemcp) orelse return "homemcp isn't next to harness or on PATH any more.";
         const token: ?[]const u8 = c.secretValue(a, "ha");
@@ -39165,6 +39179,80 @@ test "a_reload_while_a_setup_step_says_it_reads_leaves_it_its_program" {
     try f.core.store.?.put(t.io, "caldav", fake_cal_t.test_secret);
     try reloadedWhileReading(&f, "/setup calendar https://caldav.example.com owner");
     try t.expect(openRunId(&f, "setup calendar") != null);
+}
+
+/// Setup step `text` hangs in Telegram on "Reading ADDRESS"; `newer` runs
+/// meanwhile and answers `said`, and the step goes on.
+fn newerWhileReading(f: *Fix, text: []const u8, newer: []const u8, said: []const u8) !void {
+    const a = f.e.arena.allocator();
+    var words = std.mem.tokenizeScalar(u8, text, ' ');
+    const address = while (words.next()) |w| {
+        if (std.mem.indexOf(u8, w, "://") != null) break w;
+    } else return error.NoAddress;
+    var hang: Recorder.Hang = .{ .text = try std.fmt.allocPrint(a, "Reading {s} ", .{address}) };
+    f.rec.hang = &hang;
+    defer f.rec.hang = null;
+    var w: Writing = .{ .f = f, .text = text };
+    const th = try std.Thread.spawn(.{}, Writing.run, .{&w});
+    const got = blk: {
+        defer hang.letGo();
+        hang.waitHanging() catch |e| break :blk e;
+        break :blk f.core.command(a, newer);
+    };
+    th.join();
+    outDone(f);
+    try expectHas(try got, said);
+}
+
+test "a_setup_step_that_said_it_reads_ends_when_a_newer_one_has_begun" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // a shell script plays the program
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const p = try SlowProgram.init(&f, "http://127.0.0.1:8123");
+    try withSetup(&f, true, false, p.path);
+    const pending = try std.fs.path.join(a, &.{ f.core.paths.state, "setup", "home.ini" });
+    const over = "A newer /setup home took its place.";
+    // another address: its question and its file stand, and the older step
+    // writes, closes and asks nothing
+    try newerWhileReading(&f, "/setup home http://127.0.0.1:8123", "/setup home http://127.0.0.2:8123", "");
+    try f.rec.waitFor(over);
+    try t.expectEqual(1, f.rec.count("BUTTONS I found 7 devices"));
+    const second = openRunId(&f, "setup home") orelse return error.NoSuchItem;
+    try expectHas(fileText(&f, pending), "\nurl = http://127.0.0.2:8123\n");
+    // a change of the file shown
+    try newerWhileReading(&f, "/setup home http://127.0.0.1:8123", "/setup home allow garden switch", "");
+    try t.expectEqual(2, f.rec.count(over));
+    const third = openRunId(&f, "setup home") orelse return error.NoSuchItem;
+    try t.expect(third != second);
+    try expectHas(fileText(&f, pending), "\nurl = http://127.0.0.2:8123\n");
+    // one that can't begin is none: the step goes on
+    try newerWhileReading(&f, "/setup home http://127.0.0.1:8123", "/setup home leave mars", "mars");
+    try t.expectEqual(2, f.rec.count(over));
+    try t.expect(openRunId(&f, "setup home").? != third);
+    try expectHas(fileText(&f, pending), "\nurl = http://127.0.0.1:8123\n");
+    try newerWhileReading(&f, "/setup home http://127.0.0.1:8123", "/setup home 127.0.0.3", "is not an address");
+    try t.expectEqual(2, f.rec.count(over));
+    // nor is a step of another kind
+    const cal = try SlowProgram.init(&f, "https://caldav.example.com");
+    try withCalendarProgram(&f, cal.path);
+    try f.core.store.?.put(t.io, "caldav", fake_cal_t.test_secret);
+    try newerWhileReading(&f, "/setup calendar https://caldav.example.com owner", "/setup home allow garden switch", "");
+    const cals = openRunId(&f, "setup calendar") orelse return error.NoSuchItem;
+    // the calendar's
+    const cal_over = "A newer /setup calendar took its place.";
+    try t.expectEqual(0, f.rec.count(cal_over));
+    try newerWhileReading(&f, "/setup calendar https://caldav.example.com owner", "/setup calendar https://dav.example.org owner", "");
+    try t.expectEqual(1, f.rec.count(cal_over));
+    const cal_pending = try std.fs.path.join(a, &.{ f.core.paths.state, "setup", "calendar.ini" });
+    try expectHas(fileText(&f, cal_pending), "\nurl = https://dav.example.org\n");
+    const newer = openRunId(&f, "setup calendar") orelse return error.NoSuchItem;
+    try t.expect(newer != cals);
+    try newerWhileReading(&f, "/setup calendar https://caldav.example.com owner", "/setup calendar change work", "");
+    try t.expectEqual(2, f.rec.count(cal_over));
+    try expectHas(fileText(&f, cal_pending), "\nurl = https://dav.example.org\n");
+    try expectHas(fileText(&f, cal_pending), "\nchange = yes");
 }
 
 /// The question of setup step `run` is open, and a newer one of the step

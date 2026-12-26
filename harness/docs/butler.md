@@ -40,7 +40,9 @@ couldn't place, now a light or a plug; a lock, valve, alarm or opener
 stays asked), then shows the message again. A sensor is never switched.
 An answer writes only what its own message showed: a newer `/setup home`
 closes the older message, and an answer to that one writes nothing. The
-car, the calendar and the mailboxes alike.
+car, the calendar and the mailboxes alike. A `/setup home` still being read
+when a newer one (or a change of its file) begins ends with "A newer /setup
+home took its place."; the calendar's alike.
 
 **`/setup car CLIENT_ID VEHICLE_ID USER_ID`**, after `harness secret add
 smartcar` (the Smartcar application's client secret), shows car.ini: start
