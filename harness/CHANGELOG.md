@@ -520,6 +520,13 @@ under `harness-vVERSION`.
   button you are at stays in view, or else the item or line you were
   reading; making the window as it was brings back what it showed. The page
   kept its number of pixels and showed another place.
+- What you were reading under Needs you also keeps its place when you had
+  pressed Send, Settings or another button before. The page went to that
+  button or to its top.
+- A page or a side panel you hadn't scrolled is at its top again once the
+  window is as high as before: after a phone's keyboard, or a low window. It
+  stayed where the low window had put it, with the live session, the avatar
+  or "Needs you" out of view.
 - When the window is made narrow while you are at an answer or at the field
   of a question in the chat, the keyboard goes with the words to the same
   one under Needs you, and back when it is wide again. It was at the top of

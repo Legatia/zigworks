@@ -3688,7 +3688,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // every row a change made or moved is held, one that comes on again with
     // the link and one an opened or folded text moved too
     try expectHas(js, "  steady(change, otherwise, true);\n}");
-    try expectHas(js, "  heldRows(() => stay(change, otherwise, first), S.drawn);\n}");
+    try expectHas(js, "    stay(change, otherwise, first);\n    if (still) rest.far = sideView().far;\n  }, S.drawn);\n}");
     // (also one something else moved: looked for once a frame, and at the press itself)
     try expectHas(js, "  // (what has moved since the last drawing too)\n  moved();\n  if (presses.some((x) => x.on !== b)) return true;");
     // what the browser scrolls by itself, to the caret or to what the Tab key comes to, is held as any other move; only

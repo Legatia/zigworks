@@ -632,7 +632,12 @@ function sideSet(by) {
  * The rows of answers it moves are held (heldRows).
  */
 function steady(change, otherwise, first) {
-  heldRows(() => stay(change, otherwise, first), S.drawn);
+  heldRows(() => {
+    // (what a low window alone has scrolled still belongs where it was left)
+    const still = !gliding() && stepped(sideView());
+    stay(change, otherwise, first);
+    if (still) rest.far = sideView().far;
+  }, S.drawn);
 }
 function stay(change, otherwise, first) {
   const held = gliding() ? [] : anchors().map((e) => [e, e.getBoundingClientRect().top]);
@@ -7592,7 +7597,10 @@ document.addEventListener("visibilitychange", () => {
 
 // Where the owner is in the page: what has the focus, if it is in view, else
 // what stands at the top of what is scrolled (`e`), with how far down that is
-// (`at`), or how much of it has gone over the top (`gone`). When the window
+// (`at`), or how much of it has gone over the top (`gone`). That is the place
+// as well when the side panel was the last thing scrolled or touched
+// (`handInSide`) and what has the focus is outside it: a press on Settings or
+// in the message field made before is not where one reads. When the window
 // changes its size (a phone turned, an edge dragged, one column for two) the
 // page is laid out anew, and what scrolls keeps only its number of pixels:
 // that comes back here, as near as the window has room. It holds through a
@@ -7624,14 +7632,36 @@ function sideView() {
   const r = side.getBoundingClientRect();
   return { by: side, top: r.top, from: r.top + 8, to: Math.min(r.bottom, innerHeight) - 28, far: side.scrollTop };
 }
+// Where the owner left what scrolls, the top like any other place: `by` as in
+// sideView, `home` the place, `high` the window it was left in, and `far`
+// where the page or a letter has put it since, to keep what has the focus in
+// view in a low window (a phone's keyboard). It belongs at `home` still, until
+// the owner scrolls or asks for what is shown.
+let rest = null;
+let stepAt = 0;
+const resting = (v) => !!rest && rest.by === v.by && Math.abs(v.far - rest.far) < 2;
+const stepped = (v) => resting(v) && rest.far > rest.home;
+function noteRest() {
+  const v = sideView();
+  if (resting(v)) return;
+  if (v.far > 0 && rest && rest.far > rest.home && rest.by === v.by && !gliding() && performance.now() - stepAt < 300) rest.far = v.far;
+  else rest = { by: v.by, home: v.far, high: innerHeight, far: v.far };
+}
+/** Whether the place is what was read in the side panel, not `a`, which has the focus. */
+function reading(a) {
+  const v = sideView();
+  return handInSide && v.far > 0 && !stepped(v) && !document.querySelector(".side").contains(a) && !document.querySelector("dialog[open]");
+}
+/** Whether it is `a`. */
+const holds = (a) => !!a && a !== document.body && !a.matches(".item, #log, [role=tabpanel], dialog") && midSeen(a) && !reading(a);
 function spotNow() {
   const side = document.querySelector(".side");
   const a = document.activeElement;
   const v = sideView();
-  if (a && a !== document.body && !a.matches(".item, #log, [role=tabpanel], dialog") && midSeen(a)) {
+  if (holds(a)) {
     // (what is held at the top of its item stands for the item)
     const e = side.contains(a) && a.closest(".title-foot") ? a.closest(".item") : a;
-    return { a, e, at: side.contains(a) && v.far > 0 ? topOf(e) - v.top : null, gone: 0, top: topOf(e) };
+    return { a, e, at: side.contains(a) && v.far > 0 && !stepped(v) ? topOf(e) - v.top : null, gone: 0, top: topOf(e) };
   }
   if (v.far <= 0 || document.querySelector("dialog[open]")) return null;
   const parts = [...(v.by ? [] : document.querySelectorAll(".stage, .chat")), ...side.querySelectorAll(".item, h2, .fold li")];
@@ -7645,35 +7675,47 @@ function noteSpot() {
   if (performance.now() < spotEnd || (spotSize && spotSize !== windowSize())) return;
   spotSize = windowSize();
   if (!oneColumn.matches) sideAt = document.querySelector(".side").scrollTop;
+  noteRest();
   const a = document.activeElement;
-  if (spot && spot.e.isConnected && Math.abs(topOf(spot.e) - spot.top) < 2 && (spot.a ? spot.a === a : !midSeen(a))) return;
+  if (spot && spot.e.isConnected && Math.abs(topOf(spot.e) - spot.top) < 2 && (spot.a ? spot.a === a && !reading(a) : !holds(a))) return;
   spot = spotNow();
 }
 function toSpot() {
-  const s = spot;
-  if (!s || !s.e.isConnected || !s.e.getClientRects().length || (globalThis.visualViewport && visualViewport.scale > 1.01)) return;
+  if (globalThis.visualViewport && visualViewport.scale > 1.01) return;
   // (beside the chat the side panel was scrolled by itself: in one column it is what is read only if it was the last that was touched)
-  if (!s.a && s.two && oneColumn.matches && !handInSide) return;
+  const s = spot && spot.e.isConnected && spot.e.getClientRects().length && !(!spot.a && spot.two && oneColumn.matches && !handInSide) ? spot : null;
+  const { by: box, far } = sideView();
+  const free = !s || s.at === null;
+  if (rest && (rest.by !== box || far > rest.far + 2)) rest = null;
+  if (!rest && free) rest = { by: box, home: far, high: innerHeight, far };
+  const up = free && rest.far > rest.home;
+  if (!s && !up) return;
   heldRows(() => {
-    const v = sideView();
-    const by = (d) => { if (Math.abs(d) >= 1) v.by ? (v.by.scrollTop += d) : window.scrollBy(0, d); };
-    if (s.at !== null && document.querySelector(".side").contains(s.e)) {
-      const r = s.e.getBoundingClientRect();
-      const to = s.gone ? v.top - s.gone * r.height : v.top + s.at;
-      by(r.top - (s.a ? Math.max(v.from, Math.min(to, v.to - r.height)) : to));
-    } else if (s.at !== null && !v.by) by(topOf(s.e) + s.gone * s.e.offsetHeight - (s.gone ? 0 : s.at));
-    if (s.a && document.activeElement === s.a) {
-      const f = frameOf(s.a);
-      if (f.offsetHeight + 16 <= innerHeight) {
-        roomUnder(f);
-        f.scrollIntoView({ block: "nearest" });
-        const r = f.getBoundingClientRect();
-        // (its ring too)
-        if (!f.closest("dialog")) window.scrollBy(0, r.top < 8 ? r.top - 8 : Math.max(0, r.bottom + 8 - innerHeight));
-      }
-    }
+    if (up) box ? (box.scrollTop = rest.home) : window.scrollTo(0, rest.home);
+    // (as high as it was left, it shows what it did, to the edge)
+    if (s && !(free && innerHeight >= rest.high && midSeen(s.a))) spotBack(s);
+    if (free) rest.far = sideView().far;
   }, S.drawn);
-  s.top = topOf(s.e);
+  if (s) s.top = topOf(s.e);
+}
+function spotBack(s) {
+  const v = sideView();
+  const by = (d) => { if (Math.abs(d) >= 1) v.by ? (v.by.scrollTop += d) : window.scrollBy(0, d); };
+  if (s.at !== null && document.querySelector(".side").contains(s.e)) {
+    const r = s.e.getBoundingClientRect();
+    const to = s.gone ? v.top - s.gone * r.height : v.top + s.at;
+    by(r.top - (s.a ? Math.max(v.from, Math.min(to, v.to - r.height)) : to));
+  } else if (s.at !== null && !v.by) by(topOf(s.e) + s.gone * s.e.offsetHeight - (s.gone ? 0 : s.at));
+  if (s.a && document.activeElement === s.a) {
+    const f = frameOf(s.a);
+    if (f.offsetHeight + 16 <= innerHeight) {
+      roomUnder(f);
+      f.scrollIntoView({ block: "nearest" });
+      const r = f.getBoundingClientRect();
+      // (its ring too)
+      if (!f.closest("dialog")) window.scrollBy(0, r.top < 8 ? r.top - 8 : Math.max(0, r.bottom + 8 - innerHeight));
+    }
+  }
 }
 {
   let runs = false;
@@ -7697,11 +7739,17 @@ function toSpot() {
   // the owner's own hand on it, meanwhile: theirs holds
   for (const on of ["wheel", "touchmove", "pointerdown", "keydown"]) addEventListener(on, (e) => {
     if (e.target !== document.body && e.target.closest) handInSide = !!e.target.closest(".side");
+    if (e.key === "Tab") stepAt = performance.now();
     if (performance.now() >= spotEnd) return;
     spotEnd = 0;
     spotSize = windowSize();
     spot = null;
   }, { capture: true, passive: true });
+  // (words can come without a key: a phone's, dictated, pasted)
+  addEventListener("input", (e) => {
+    handInSide = !!e.target.closest(".side");
+    stepAt = performance.now();
+  }, true);
   for (const on of ["focusin", "input", "scroll"]) addEventListener(on, noteSpot, true);
 }
 
