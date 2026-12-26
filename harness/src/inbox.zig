@@ -154,6 +154,9 @@ pub const Item = struct {
     early: ?Early = null,
     /// An answer is being acted on (a grant written, a post sent).
     settling: bool = false,
+    /// Its post is on its way again, asked for on the desk: it needs nobody
+    /// meanwhile (`settling` too).
+    sending: bool = false,
 
     pub fn offers(it: *const Item, key: []const u8) bool {
         for (it.choices) |ch| if (std.mem.eql(u8, ch.key, key)) return true;
@@ -403,6 +406,7 @@ pub const Box = struct {
             .via = ans.via,
         };
         it.settling = false;
+        it.sending = false;
         it.showing = false;
         it.early = null;
         if (std.mem.eql(u8, it.waiter, "harness")) b.hide(it);

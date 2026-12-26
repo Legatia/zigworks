@@ -83,7 +83,9 @@ under `harness-vVERSION`.
   "The answer was not delivered to Telegram." So does its card under Needs
   you. `/inbox` typed on the desk had no answer there at all until Telegram
   had taken it. Dropped, it says so at once; it did after a restart. A
-  channel that hangs holds up no other, no urgent alert and no stop.
+  channel that hangs holds up no other, no urgent alert and no stop. "Send
+  again" on the desk says "Sending to Telegram."; `/overview`, `/card` and
+  what `/setup` asks stand there at once too.
 - A question Telegram didn't take is answered on the desk, where it says "Not
   delivered to Telegram.": with a desk page open the run waits for you. It
   went on without an answer at once, also when you had just answered it on
