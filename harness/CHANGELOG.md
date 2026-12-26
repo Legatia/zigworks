@@ -96,7 +96,9 @@ under `harness-vVERSION`.
 - A message that answered an open question (it denies the call, the agent
   goes on with your words) stays in the desk's chat after a restart, and
   `/history` finds it. It was gone. In a private conversation its words were
-  in the log, in the line of the denied call; they are not any more.
+  in the log, in the line of the denied call; they are not any more. Nor are
+  they in `state/inbox`, whose file had them until the run read them, and
+  words sent after `/private on` are private whatever question they answer.
 - "You in Telegram" and "You in the terminal" over a message on the desk
   stay after a restart; they became "You".
 - An answer that got through later, sent again by harness or with "Send

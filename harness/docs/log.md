@@ -23,7 +23,8 @@ A message of yours that didn't come from the desk has `via` (`telegram`,
 A message that answered a question has no turn of its own: it is a line
 `answered in words` (`item`, `text`) of the run that asked, and `/history`
 finds it with that run. In a private conversation the gate's line says that
-the owner denied the call, without their words.
+the owner denied the call, without their words, and `answered in words` has
+their size and hash, also when the question was asked before `/private on`.
 A turn's last line has its `answer`, `steps` and, where the model did not
 end it itself, `ended_by` (`limit_s`: the time limit it reached, in
 seconds). A turn that ends in an error has a last line `failed` (`why`) in

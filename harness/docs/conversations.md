@@ -667,7 +667,9 @@ where the owner gave it (`telegram`, `whatsapp`, `imessage`, `terminal`,
 question nobody was on, answered by harness: see Emergencies). Texts are masked as in the log (a
 stored secret shows as `[secret:NAME]`, in the message too); a private
 conversation's item keeps its texts while open, then only their sizes and
-keyed hashes (`{"bytes":N,"hmac":"…"}`). `state/inbox` is rewritten whole
+keyed hashes (`{"bytes":N,"hmac":"…"}`; a workflow's step reads its answer
+there first). Words that answer an item after `/private on` make it private,
+though it was asked before. `state/inbox` is rewritten whole
 before anyone acts on a change; its first line keeps the next number.
 Harness 0.3's `state/approvals` gives the first number and is then
 removed.

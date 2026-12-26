@@ -6694,6 +6694,9 @@ pub const Core = struct {
         // the message as it was shown, before a private item's texts go
         const body = lastShown(a, it) catch "";
         const kept = inbox_mod.closedOnDesk(a, it) catch "";
+        // asked before `/private on`, answered after it: words said in a
+        // private conversation are private, whatever they answer
+        if (ans.text != null and status == .answered and c.convPrivate(it.conversation)) it.private = true;
         c.inbox.close(it, status, ans);
         c.saveInbox();
         c.logClosed(it);
@@ -55150,6 +55153,22 @@ test "the_run_view_has_label_helpers_and_start" {
     try t.expectEqual(@as(usize, 0), std.mem.count(u8, done, "\"running\":true"));
 }
 
+/// No file of the data folder holds any of `words`.
+fn inNoFile(f: *Fix, words: []const []const u8) !void {
+    const a = f.e.arena.allocator();
+    var d = try Io.Dir.cwd().openDir(t.io, f.home, .{ .iterate = true });
+    defer d.close(t.io);
+    var w = try d.walk(a);
+    defer w.deinit();
+    while (try w.next(t.io)) |e| if (e.kind == .file) {
+        const text = d.readFileAlloc(t.io, e.path, a, .limited(64 << 20)) catch continue;
+        for (words) |x| if (std.mem.indexOf(u8, text, x) != null) {
+            std.debug.print("{s} holds the private words\n", .{e.path});
+            return error.TestUnexpectedResult;
+        };
+    };
+}
+
 test "private_desk_history_stays_in_memory" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -55167,19 +55186,7 @@ test "private_desk_history_stays_in_memory" {
     const h = try waitDesk(&f, "history", "conv=diary", "a private reply");
     try expectHas(h, "my private thoughts xyzzy");
     try expectHas(h, "\"private\":true,\"note\":\"Earlier messages aren't kept for private conversations.\"");
-    // no file of the data folder holds its words
-    const a = f.e.arena.allocator();
-    var d = try Io.Dir.cwd().openDir(t.io, f.home, .{ .iterate = true });
-    defer d.close(t.io);
-    var w = try d.walk(a);
-    defer w.deinit();
-    while (try w.next(t.io)) |e| if (e.kind == .file) {
-        const text = d.readFileAlloc(t.io, e.path, a, .limited(64 << 20)) catch continue;
-        if (std.mem.indexOf(u8, text, "xyzzy") != null or std.mem.indexOf(u8, text, "a private reply") != null) {
-            std.debug.print("{s} holds the private words\n", .{e.path});
-            return error.TestUnexpectedResult;
-        }
-    };
+    try inNoFile(&f, &.{ "xyzzy", "a private reply" });
     // after a restart: the private one empty, main filled from the log
     try restart(&f);
     const again = deskCall(&f, .GET, "history", "conv=diary", "").body;
@@ -57954,6 +57961,52 @@ test "desk_alone_words_that_answer_a_question_stay_in_the_chat" {
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"Leave my umbrella alone\"}");
     _ = try waitDesk(&f, "history", "conv=main", "Fine.");
     try expectLacks(try logText(&f), "umbrella");
+}
+
+/// The open item that asks `title`.
+fn openItemId(f: *Fix, title: []const u8) ?u64 {
+    f.core.inbox.mutex.lockUncancelable(t.io);
+    defer f.core.inbox.mutex.unlock(t.io);
+    for (f.core.inbox.items.items) |it| if (it.status == .open and std.mem.eql(u8, it.title, title)) return it.id;
+    return null;
+}
+
+test "desk_alone_words_that_answer_a_question_after_private_on_are_private" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"uname\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(3, model.toolReply("tu_3", "ask_owner", "{\"question\":\"And which size?\"}"));
+    try f.e.script(4, model.textReply("Noted."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"What is this machine called?\"}");
+    _ = try waitDesk(&f, "state", "", "{\"key\":\"once\"");
+    // asked while it wasn't private: what is said to it now is
+    try f.core.handleTextIn("main", "/private on");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"No, my umbrella first\"}");
+    // a question's words, on the desk as a message and in its own field
+    _ = try waitDesk(&f, "state", "", "Which colour?");
+    const first = openItemId(&f, "Which colour?") orelse return error.TestUnexpectedResult;
+    try expectHas(deskCall(&f, .POST, "answer", "", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"text\",\"text\":\"as my gazebo\"}}", .{first})).body, "\"took\":\"taken\"");
+    _ = try waitDesk(&f, "state", "", "And which size?");
+    const next = openItemId(&f, "And which size?") orelse return error.TestUnexpectedResult;
+    try f.core.handleTextIn("main", try std.fmt.allocPrint(a, "/answer {d} as my trombone", .{next}));
+    _ = try waitDesk(&f, "history", "conv=main", "Noted.");
+    // the run had them
+    try expectHas(try f.e.request(2), "No, my umbrella first");
+    try expectHas(try f.e.request(3), "as my gazebo");
+    try expectHas(try f.e.request(4), "as my trombone");
+    turnsDone(&f);
+    const said = [_][]const u8{ "umbrella", "gazebo", "trombone" };
+    try inNoFile(&f, &said);
+    // nor does the chat show them later
+    try f.core.handleTextIn("main", "/private off");
+    try reopenAlone(&f, null);
+    const h = try deskHistory(&f, "main");
+    try expectHas(h, "What is this machine called?");
+    for (said) |x| try expectLacks(h, x);
 }
 
 test "desk_says_where_the_owner_wrote_after_a_restart_too" {
