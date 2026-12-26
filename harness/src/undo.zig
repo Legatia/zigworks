@@ -252,7 +252,7 @@ pub fn maybe(a: std.mem.Allocator, list: []const snapshots.Maybe) ![]const u8 {
         if (i > 0) try out.append(a, '\n');
         try out.appendSlice(a, "It may have changed files in ");
         try folderNames(&out, a, &.{x.name});
-        try out.append(a, '.');
+        try out.appendSlice(a, if (x.missing) ", which isn't there now." else ".");
         if (!x.way) continue;
         try out.append(a, ' ');
         try wayBack(&out, a, x.name, x.before, "");
@@ -473,6 +473,7 @@ test "what_a_run_that_was_cut_off_may_have_changed" {
     defer arena.deinit();
     const x = arena.allocator();
     try t.expectEqualStrings("It may have changed files in notes/.", try maybe(x, &.{.{ .name = "notes", .before = 12, .way = false }}));
+    try t.expectEqualStrings("It may have changed files in notes/, which isn't there now.", try maybe(x, &.{.{ .name = "notes", .before = 12, .way = false, .missing = true }}));
     try t.expectEqualStrings("It may have changed files in notes/. /restore notes 12 puts the whole folder back as it was before the run. Everything changed there since goes back too; files made since are deleted.", try maybe(x, &.{.{ .name = "notes", .before = 12, .way = true }}));
     try t.expectEqualStrings(
         \\It may have changed files in the workspace. /restore / 3 puts the whole workspace back as it was before the run.

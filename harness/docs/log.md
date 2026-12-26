@@ -95,7 +95,8 @@ and the run's rid; both have the run's `conversation`, and a helper's the
 `parent`, the run it worked for),
 `restore` (folder, id, the id that undoes it, files written and
 deleted), `undo` (run, folders, files put back, files left), `cut off` (at the
-first start after harness was killed: the run it cut off, the folder, the
+first start after harness was killed, or the first that finds files in the
+folder: the run it cut off, the folder, the
 run's "before" there, whether the files `differ` from it, are the `same`, or
 are `unknown`, and whether its `/restore` was named) and `prune`
 (snapshots and objects deleted). Each line carries the

@@ -6493,31 +6493,31 @@ pub const Core = struct {
     /// at all, as the first start after it saw (`RunSnaps`). One the run
     /// left as it was, or that the owner put back since (counted in
     /// `already`), is no matter of the undo's; the way back is named where
-    /// files had changed.
+    /// files had changed, or the folder is empty.
     fn cutLeft(c: *Core, a: std.mem.Allocator, log: *const Kept, rid: u64, cut: []const snapshots_mod.Cut, already: *usize) ![]snapshots_mod.Cut {
         const snaps = &log.snaps;
         var left: std.ArrayList(snapshots_mod.Cut) = .empty;
         for (cut) |x| {
             const id = std.math.cast(i64, x.before) orelse continue;
+            const d = snaps.judged(@intCast(rid), x.name);
+            if (if (d) |v| v.files == .same else snaps.unchangedNext(x.name, id)) continue;
             if (snaps.putBack(x.name, id)) {
                 already.* += 1;
                 continue;
             }
+            const is = if (d == null) snaps.stands(x.name, x.before) else null;
+            if (is == .same) continue;
             var y = x;
-            const d = snaps.judged(@intCast(rid), x.name);
-            if (if (d) |v| v.files == .same else snaps.unchangedNext(x.name, id)) continue;
-            if (d) |v| {
-                if (v.files == .differ) {
-                    var tb: [20]u8 = undefined;
-                    y.way = try a.dupe(u8, localStamp(&tb, x.time, c.zone()));
-                }
+            if (if (d) |v| v.files == .differ else is == .empty) {
+                var tb: [20]u8 = undefined;
+                y.way = try a.dupe(u8, localStamp(&tb, x.time, c.zone()));
             }
             try left.append(a, y);
         }
         for (snaps.missed.items) |m| {
             if (m.rid != rid) continue;
             if (snaps.passed(m)) {
-                if (snaps.putBack(m.folder, m.last)) already.* += 1;
+                if (!snaps.unchangedNext(m.folder, m.last)) already.* += 1;
                 continue;
             }
             try left.append(a, .{ .name = m.folder, .why = .{ .no_before = m.why } });
@@ -23752,8 +23752,10 @@ pub const Core = struct {
         /// what was there.
         const Restored = struct { folder: []const u8, id: i64, first: i64 };
         /// How `folder` was at the first start after run `rid` was cut off,
-        /// beside its "before". `way`: that was the folder's last snapshot,
-        /// so putting it back took no other work back.
+        /// beside its "before"; or, where it was missing or empty then, at
+        /// the first that found files in it, which never tells whose the
+        /// changes are (`unknown`). `way`: that was the folder's last
+        /// snapshot, so putting it back took no other work back.
         const Judged = struct { rid: i64, folder: []const u8, files: Files, way: bool };
         const Files = enum { differ, same, unknown };
         const Skipped = struct { rid: i64, folder: []const u8 };
@@ -23852,24 +23854,41 @@ pub const Core = struct {
             return false;
         }
 
-        /// At harness's start: the runs its last end cut off, judged.
+        /// At harness's start: the runs its last end cut off, judged. A
+        /// folder that is missing or empty (a volume that isn't there yet,
+        /// or the run's own doing) tells nothing: the next start looks
+        /// again. What an earlier start couldn't judge, a later one judges
+        /// while the folder has no snapshot since.
         fn judge(u: *RunSnaps) void {
             const c = u.c;
-            for (u.list.items[u.old..]) |b| {
+            for (u.list.items, 0..) |b, i| {
                 if (b.when != .before or u.ended(b) or u.judged(b.rid, b.folder) != null) continue;
                 const id = std.math.cast(u64, b.id) orelse continue;
-                const same: ?bool = c.snaps.isAs(u.a, b.folder, id, c.workspace, c.folderRoles()) catch null;
-                const d: Judged = .{ .rid = b.rid, .folder = b.folder, .files = if (same) |x| if (x) .same else .differ else .unknown, .way = !(same orelse true) and c.snaps.isLast(u.a, b.folder, id) };
+                const first = i >= u.old;
+                if (!first and (u.putBack(b.folder, b.id) or u.unchangedNext(b.folder, b.id) or !c.snaps.isLast(u.a, b.folder, id))) continue;
+                const files: Files = if (u.stands(b.folder, id)) |is| switch (is) {
+                    .missing, .empty => continue,
+                    .same => .same,
+                    .differ => if (first) .differ else .unknown,
+                } else .unknown;
+                const d: Judged = .{ .rid = b.rid, .folder = b.folder, .files = files, .way = files == .differ and c.snaps.isLast(u.a, b.folder, id) };
                 u.verdicts.append(u.a, d) catch return;
                 c.log.write(.files, false, .{ .event = "cut off", .run = d.rid, .folder = d.folder, .before = b.id, .files = d.files, .way = d.way }) catch {};
             }
         }
 
+        /// How `folder` stands now beside its snapshot `id`; null: can't be
+        /// told (too big, a link).
+        fn stands(u: *const RunSnaps, folder: []const u8, id: u64) ?snapshots_mod.Stands {
+            return u.c.snaps.stands(u.a, folder, id, u.c.workspace, u.c.folderRoles()) catch null;
+        }
+
         /// Where run `rid`, cut off, may have changed files that nothing
         /// says. Its way back is named while the folder has no snapshot
-        /// since. A run no start judged (its log is of before) has none, and
-        /// is left out where the folder's next snapshot found nothing
-        /// changed; so is one whose "before" was refused or failed.
+        /// since. A run no start judged has one only while its folder is
+        /// empty (nothing there can be lost by it), and is left out where
+        /// the folder's next snapshot found nothing changed; so is one whose
+        /// "before" was refused or failed.
         fn maybe(u: *const RunSnaps, rid: i64) []const snapshots_mod.Maybe {
             var out: std.ArrayList(snapshots_mod.Maybe) = .empty;
             for (u.list.items) |b| {
@@ -23877,7 +23896,10 @@ pub const Core = struct {
                 const id = std.math.cast(u64, b.id) orelse continue;
                 const d = u.judged(rid, b.folder);
                 if (if (d) |x| x.files == .same else u.unchangedNext(b.folder, b.id)) continue;
-                out.append(u.a, .{ .name = b.folder, .before = id, .way = d != null and d.?.way and u.c.snaps.isLast(u.a, b.folder, id) }) catch return &.{};
+                const last = u.c.snaps.isLast(u.a, b.folder, id);
+                const is = if (d == null and last) u.stands(b.folder, id) else null;
+                if (is == .same) continue;
+                out.append(u.a, .{ .name = b.folder, .before = id, .way = last and (if (d) |x| x.way else is == .empty), .missing = is == .missing }) catch return &.{};
             }
             for (u.missed.items) |m| {
                 if (m.rid == rid and !u.passed(m)) out.append(u.a, .{ .name = m.folder, .before = 0, .way = false }) catch return &.{};
@@ -57798,10 +57820,10 @@ test "desk_alone_a_trigger_s_stopped_run_says_what_it_changed" {
     try t.expectEqualStrings(after, try deskSays(&f, "main"));
 }
 
-/// The file of snapshot `id` of notes/.
-fn notesSnapshot(f: *Fix, id: u64) ![]const u8 {
+/// The file of snapshot `id` of `folder`.
+fn snapshotFile(f: *Fix, folder: []const u8, id: u64) ![]const u8 {
     const a = f.e.arena.allocator();
-    return std.fs.path.join(a, &.{ f.core.paths.snapshots, "folders", &snapshots_mod.folderKey("notes"), try std.fmt.allocPrint(a, "{d}", .{id}) });
+    return std.fs.path.join(a, &.{ f.core.paths.snapshots, "folders", &snapshots_mod.folderKey(folder), try std.fmt.allocPrint(a, "{d}", .{id}) });
 }
 
 /// The newest "before" snapshot of notes/ the log has: its run and its id.
@@ -57834,9 +57856,27 @@ fn cutText(f: *Fix, id: u64) ![]const u8 {
 /// Harness was killed while its newest run, which had written to notes/,
 /// waited for the model: no line of its end, no "after".
 fn killedNow(f: *Fix) !@TypeOf(lastBefore(f) catch unreachable) {
+    return killedThen(f, "notes", .stays);
+}
+
+/// The same, and `folder` (notes, or `/`) is as `then` says when harness
+/// starts again: all of it somewhere else, or nothing in it.
+fn killedThen(f: *Fix, folder: []const u8, then: enum { stays, goes, emptied }) !@TypeOf(lastBefore(f) catch unreachable) {
+    const a = f.e.arena.allocator();
     const log = try logText(f);
     const run = try lastBefore(f);
-    try reopenAlone(f, .{ .log = log, .inbox = "", .gone = try notesSnapshot(f, run.id + 1) });
+    const dir = if (std.mem.eql(u8, folder, "/")) f.core.workspace else try std.fs.path.join(a, &.{ f.core.workspace, folder });
+    const cwd = Io.Dir.cwd();
+    switch (then) {
+        .stays => {},
+        .goes => try cwd.rename(dir, cwd, try std.fs.path.join(a, &.{ f.home, "away" }), t.io),
+        .emptied => {
+            try cwd.deleteTree(t.io, dir);
+            // (harness makes its workspace itself)
+            if (dir.ptr != f.core.workspace.ptr) try cwd.createDirPath(t.io, dir);
+        },
+    }
+    try reopenAlone(f, .{ .log = log, .inbox = "", .gone = try snapshotFile(f, folder, run.id + 1) });
     return run;
 }
 
@@ -57845,12 +57885,18 @@ const late_reply = "{\"delay_ms\":4000," ++ (model.textReply("Late."))[1..];
 /// The owner's M`n` to main, whose run writes notes/`name` and is killed
 /// while the model is asked again.
 fn killedWriting(f: *Fix, n: usize, asked: u32, name: []const u8) !@TypeOf(lastBefore(f) catch unreachable) {
+    try writingNow(f, n, asked, name);
+    return killedNow(f);
+}
+
+/// The owner's M`n` to main, whose run has written notes/`name` and waits
+/// for the model.
+fn writingNow(f: *Fix, n: usize, asked: u32, name: []const u8) !void {
     try f.e.script(asked, try writesNote(f, name));
     try f.e.script(asked + 1, comptime late_reply);
     try f.core.startWorker();
     _ = deskCall(f, .POST, "send", "", try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"conv\":\"main\",\"text\":\"M{d}\"}}", .{n}));
     try waitAsked(f, asked + 1);
-    return killedNow(f);
 }
 
 test "desk_alone_where_a_run_cut_off_changed_files_is_judged_once_at_the_first_start" {
@@ -57892,6 +57938,140 @@ test "desk_alone_where_a_run_cut_off_changed_files_is_judged_once_at_the_first_s
     }
 }
 
+test "desk_alone_a_folder_missing_when_harness_starts_again_is_looked_at_once_it_is_back" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const away = try std.fs.path.join(a, &.{ f.home, "away" });
+    const cwd = Io.Dir.cwd();
+    try cwd.writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "a.md" }), .data = "x" });
+    // it wrote what stood there; the folder's volume isn't there yet at
+    // the next two starts, which says nothing of the run
+    try writingNow(&f, 1, 1, "a");
+    const one = try killedThen(&f, "notes", .goes);
+    const undo_one = try std.fmt.allocPrint(a, "/undo {d}", .{one.rid});
+    const stopped = "Can't be undone: harness stopped before it kept what the run changed.";
+    for (0..2) |n| {
+        if (n > 0) try reopenAlone(&f, null);
+        try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.||It may have changed files in notes/, which isn't there now.\n", try deskSays(&f, "main"));
+        try expectLacks(try logText(&f), "\"event\":\"cut off\"");
+        try t.expectEqualStrings(stopped, try f.core.command(a, undo_one));
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "Run {d} c{s}", .{ one.rid, stopped[1..] }), try f.core.command(a, "/undo"));
+    }
+    // back as it was: not a word more, whatever the owner does there later
+    try cwd.rename(away, cwd, notes, t.io);
+    const silent = "you: M1\nharness: Not answered: harness stopped.\n";
+    for (0..2) |_| {
+        try reopenAlone(&f, null);
+        try t.expectEqualStrings(silent, try deskSays(&f, "main"));
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{one.rid}), try f.core.command(a, undo_one));
+        try t.expectEqual(1, std.mem.count(u8, try logText(&f), "\"event\":\"cut off\""));
+        try cwd.writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "own.md" }), .data = "mine" });
+    }
+    // back with other files in it: whose they are nobody can tell, so no
+    // command that would take the owner's back
+    try writingNow(&f, 2, 3, "b");
+    const two = try killedThen(&f, "notes", .goes);
+    try expectHas(try deskSays(&f, "main"), "It may have changed files in notes/, which isn't there now.\n");
+    try cwd.rename(away, cwd, notes, t.io);
+    for (0..2) |_| {
+        try cwd.writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "own.md" }), .data = "mine too" });
+        try reopenAlone(&f, null);
+        try t.expectEqualStrings(silent ++ "you: M2\nharness: Not answered: harness stopped.||It may have changed files in notes/.\n", try deskSays(&f, "main"));
+        try t.expectEqualStrings(stopped, try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{two.rid})));
+        try t.expectEqual(2, std.mem.count(u8, try logText(&f), "\"event\":\"cut off\""));
+    }
+}
+
+test "desk_alone_a_folder_a_run_cut_off_emptied_has_its_way_back_while_it_is_empty" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const cwd = Io.Dir.cwd();
+    const stopped = "Can't be undone: harness stopped before it kept what the run changed.";
+    // a folder of the workspace, all of it, and an environment's home
+    // (which no run snapshots by itself today)
+    const home = try std.fs.path.join(a, &.{ f.core.snaps.env_root, "box", "home" });
+    var said: []const u8 = "";
+    var asked: u32 = 1;
+    for ([_][]const u8{ "notes", "/", "env:box" }, 1..) |folder, n| {
+        const env = std.mem.startsWith(u8, folder, "env:");
+        const all = std.mem.eql(u8, folder, "/");
+        const dir = if (env) home else if (all) try a.dupe(u8, f.core.workspace) else try std.fs.path.join(a, &.{ f.core.workspace, folder });
+        _ = try withNotes(&f, if (env) "[notes]\nsnapshots = off\n" else try std.fmt.allocPrint(a, "[{s}]\nsnapshots = on\n", .{folder}));
+        const shown = if (all) "the workspace" else try std.fmt.allocPrint(a, "{s}/", .{folder});
+        try writingNow(&f, n, asked, "a");
+        asked += 2;
+        const run = if (!env) try killedThen(&f, folder, .emptied) else blk: {
+            try cwd.createDirPath(t.io, home);
+            const kept = try std.fs.path.join(a, &.{ home, "kept" });
+            try cwd.writeFile(t.io, .{ .sub_path = kept, .data = "1" });
+            const rid = try lastRunId(&f, "chat");
+            _ = try f.core.snaps.take(a, try snapshots_mod.sourceFor(a, t.io, &f.core.snaps, f.core.workspace, null, folder), .{ .when = .before, .by = .{ .rid = rid, .conversation = "main" } });
+            try cwd.deleteFile(t.io, kept);
+            try reopenAlone(&f, .{ .log = try logText(&f), .inbox = "" });
+            break :blk try lastBefore(&f);
+        };
+        const m = try std.fmt.allocPrint(a, "{s}you: M{d}\nharness: Not answered: harness stopped.||It may have changed files in {s}.", .{ said, n, shown });
+        const whole = if (all) "workspace" else "folder";
+        const way = try std.fmt.allocPrint(a, "/restore {s} {d} puts the whole {s} back as it was before the run", .{ folder, run.id, whole });
+        const undo = try std.fmt.allocPrint(a, "/undo {d}", .{run.rid});
+        for (0..2) |i| {
+            if (i > 0) try reopenAlone(&f, null);
+            try t.expectEqualStrings(try std.fmt.allocPrint(a, "{s} {s}. Everything changed there since goes back too; files made since are deleted.\n", .{ m, way }), try deskSays(&f, "main"));
+            try expectHas(try f.core.command(a, undo), try std.fmt.allocPrint(a, "{s}\n{s} (", .{ stopped, way }));
+            try expectHas(try f.core.command(a, "/undo"), try std.fmt.allocPrint(a, "Run {d} c{s}\n{s} (", .{ run.rid, stopped[1..], way }));
+            try t.expectEqual(n - 1, std.mem.count(u8, try logText(&f), "\"event\":\"cut off\""));
+        }
+        // the owner's own files are in it: they would go
+        try cwd.createDirPath(t.io, dir);
+        try cwd.writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "own.md" }), .data = "mine" });
+        try t.expectEqualStrings(stopped, try f.core.command(a, undo));
+        said = try std.fmt.allocPrint(a, "{s}\n", .{m});
+        for (0..2) |_| {
+            try reopenAlone(&f, null);
+            try t.expectEqualStrings(said, try deskSays(&f, "main"));
+            try t.expectEqualStrings(stopped, try f.core.command(a, undo));
+            try t.expectEqual(n, std.mem.count(u8, try logText(&f), "\"event\":\"cut off\""));
+        }
+    }
+}
+
+test "desk_alone_the_way_back_of_an_emptied_folder_brings_its_files_back" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try writingNow(&f, 1, 1, "a");
+    const one = try killedThen(&f, "notes", .emptied);
+    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/restore notes {d}", .{one.id})), "wrote old.md.");
+    try t.expect(isIn(&f, notes, "old.md"));
+    for (0..2) |_| {
+        try reopenAlone(&f, null);
+        try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.\n", try deskSays(&f, "main"));
+        try t.expectEqualStrings("No run here changed files in a folder that keeps snapshots.", try f.core.command(a, "/undo"));
+    }
+}
+
+test "desk_alone_a_folder_that_was_not_there_before_a_run_isn_t_missed_after_it" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try withNotes(&f, "[archive]\nsnapshots = on\n");
+    try writingNow(&f, 1, 1, "a");
+    // (a shell command takes a "before" of every folder that keeps them)
+    _ = try f.core.snaps.take(a, (try f.core.snapSource(a, "archive")).src, .{ .when = .before, .by = .{ .rid = try lastRunId(&f, "chat"), .conversation = "main" } });
+    try reopenAlone(&f, .{ .log = try logText(&f), .inbox = "" });
+    try expectHas(try logText(&f), "\"folder\":\"archive\"");
+    try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.\n", try deskSays(&f, "main"));
+    try t.expectEqualStrings("No run here changed files in a folder that keeps snapshots.", try f.core.command(a, "/undo"));
+}
+
 test "desk_alone_a_run_cut_off_that_no_start_judged_names_no_way_back" {
     var f: Fix = undefined;
     try f.initAlone("", "");
@@ -57912,7 +58092,8 @@ test "desk_alone_a_run_cut_off_that_no_start_judged_names_no_way_back" {
     const undo = try std.fmt.allocPrint(a, "/undo {d}", .{one.rid});
     for (0..2) |_| {
         try reopenAlone(&f, .{ .log = try without(&f), .inbox = "" });
-        try t.expectEqual(null, std.mem.indexOf(u8, try logText(&f), "\"event\":\"cut off\""));
+        // (a start after the first can't tell whose the changes are)
+        try expectHas(try logText(&f), try std.fmt.allocPrint(a, "\"event\":\"cut off\",\"run\":{d},\"folder\":\"notes\",\"before\":{d},\"files\":\"unknown\"", .{ one.rid, one.id }));
         try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.||It may have changed files in notes/.\n", try deskSays(&f, "main"));
         try t.expectEqualStrings("Can't be undone: harness stopped before it kept what the run changed.", try f.core.command(a, undo));
     }
@@ -57988,6 +58169,27 @@ test "desk_alone_a_run_cut_off_that_has_no_before_says_so" {
     try reopenAlone(&f, null);
     try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.\n", try deskSays(&f, "main"));
     try t.expectEqualStrings("No run here changed files in a folder that keeps snapshots.", try f.core.command(a, "/undo"));
+}
+
+test "undo_of_a_run_that_changed_nothing_says_so_after_a_restore_too" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "a.md" }), .data = "x" });
+    try t.expectEqualStrings("Snapshot 1 of notes: 2 files, 2 changed.", try f.core.command(a, "/snapshot notes"));
+    // it wrote what stood there, and was killed; another's "before" was
+    // refused
+    const one = try killedWriting(&f, 1, 1, "a");
+    f.core.snaps.max_files = 1;
+    try writingNow(&f, 2, 3, "a");
+    const two = try lastRunId(&f, "chat");
+    try reopenAlone(&f, .{ .log = try logText(&f), .inbox = "" });
+    for ([_]u64{ one.id, 1 }) |id| {
+        try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/restore notes {d}", .{id})), "Restored notes to");
+        for ([_]u64{ one.rid, two }) |rid| try t.expectEqualStrings(try std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{rid}), try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{rid})));
+    }
 }
 
 test "undo_doesn_t_pass_over_a_run_that_was_cut_off" {

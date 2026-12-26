@@ -136,7 +136,12 @@ changed in the desk's chat after the next start; one that was going when
 harness was killed says there which folders it may have changed files in.
 Whether it did is seen once, at the first start after that, by comparing the
 folder with the run's "before", and kept in the log: what you change there
-later is never put down to that run.
+later is never put down to that run. A folder that isn't there at that start (a
+volume not mounted yet), can't be read or is empty is looked at again at the
+next. By then nobody can tell whose the changes in it are: back as it was, the
+run changed nothing; else it may have, and no `/restore` is named. While it is
+empty the `/restore` is named, since nothing of yours can be lost by it.
+A background job takes no snapshots, so `/undo` has nothing for it.
 
 Undo undoes that run's changes file by file, from its "before" and
 "after" snapshots (a helper's changes are its run's): a file as the run
