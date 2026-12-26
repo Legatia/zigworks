@@ -6416,8 +6416,8 @@ pub const Core = struct {
     const UndoSaid = struct { text: []const u8, done: bool = true };
 
     /// Takes back run `rid_in`'s changes, or (null) those of the newest
-    /// run of `conv` with changes; refused while a run is going, as
-    /// /restore is. `pressed`: from the run's Undo button.
+    /// run of `conv` with changes, unless a newer one can't be taken back
+    /// (`cutAfter`); refused while a run is going, as /restore is. `pressed`: from the run's Undo button.
     fn undoRun(c: *Core, a: std.mem.Allocator, conv: []const u8, rid_in: ?u64, pressed: bool) !UndoSaid {
         // no run may start meanwhile: the scheduler waits on
         // settings_mutex, the chat worker on queue_mutex (as for /restore)
@@ -6427,7 +6427,11 @@ pub const Core = struct {
         defer c.queue_mutex.unlock(c.io);
         if (c.busy.load(.acquire) or c.queue.items.len > 0 or c.bg_active.load(.acquire) > 0 or c.restarting.load(.acquire))
             return .{ .text = if (pressed) "Not now: a run is going. Press Undo again when nothing is running." else "Not now: a run is going. Send /undo again when nothing is running.", .done = false };
-        const rid = rid_in orelse (try c.snaps.newestRun(a, conv)) orelse return .{ .text = "No run here changed files in a folder that keeps snapshots." };
+        const rid = rid_in orelse blk: {
+            const newest = try c.snaps.newestRun(a, conv);
+            if (try c.cutAfter(a, conv, newest)) |text| return .{ .text = text };
+            break :blk newest orelse return .{ .text = "No run here changed files in a folder that keeps snapshots." };
+        };
         var res = try c.snaps.undo(a, rid, c.workspace, c.folderRoles());
         try c.readCut(a, rid, &res);
         if (res.folders.len > 0) _ = c.snaps.prune(a, c.folderRoles()) catch {};
@@ -6447,6 +6451,22 @@ pub const Core = struct {
             out.snaps.read(v, jv.str(jv.get(v, "event")) orelse continue);
         }
         return out;
+    }
+
+    /// What a plain /undo in `conv` says when a run after `newest`, its
+    /// newest with changes, may have changed files too and can't be taken
+    /// back: that one is the owner's newest, so none is passed over in
+    /// silence. Null: none is known, or its folders were put back since.
+    fn cutAfter(c: *Core, a: std.mem.Allocator, conv: []const u8, newest: ?u64) !?[]const u8 {
+        const log = c.readSnaps(a) orelse return null;
+        var last: u64 = std.math.maxInt(u64);
+        while (log.snaps.newestCut(conv, newest orelse 0, last)) |rid| : (last = rid) {
+            var already: usize = 0;
+            const cut = try c.cutLeft(a, &log, rid, try c.snaps.cutOf(a, rid), &already);
+            if (cut.len == 0) continue;
+            return try undo_mod.cannot(a, rid, cut, if (newest) |n| if (log.snaps.undone(n)) null else n else null);
+        }
+        return null;
     }
 
     /// What the log says of the folders run `rid` has no "after" in
@@ -23661,11 +23681,13 @@ pub const Core = struct {
         skipped: std.ArrayList(Skipped) = .empty,
         /// The "before"s that were: their runs' calls were made all the same.
         missed: std.ArrayList(Missed) = .empty,
+        /// The runs taken back whole since the last restore.
+        gone: std.ArrayList(u64) = .empty,
 
         /// Snapshot `id` of `folder`: run `rid`'s "before" or its "after",
         /// or another (`other`; 0: the owner's), with the files changed
         /// since the one before it.
-        const Snapped = struct { rid: i64, folder: []const u8, id: i64, when: enum { before, after, other }, files: usize };
+        const Snapped = struct { rid: i64, folder: []const u8, id: i64, when: enum { before, after, other }, files: usize, conv: []const u8 };
         /// Folder `folder` as snapshot `id` has it; `first`: the snapshot of
         /// what was there.
         const Restored = struct { folder: []const u8, id: i64, first: i64 };
@@ -23676,7 +23698,7 @@ pub const Core = struct {
         const Files = enum { differ, same, unknown };
         const Skipped = struct { rid: i64, folder: []const u8 };
         /// `last`: the folder's newest snapshot then; 0: none is known.
-        const Missed = struct { rid: i64, folder: []const u8, why: []const u8, last: i64 };
+        const Missed = struct { rid: i64, folder: []const u8, why: []const u8, last: i64, conv: []const u8 };
 
         /// The run a snapshot's line is of: a helper's "before" is the run's
         /// that delegated to it, which takes the "after".
@@ -23689,6 +23711,7 @@ pub const Core = struct {
         fn read(u: *RunSnaps, v: std.json.Value, ev: []const u8) void {
             const eql = std.mem.eql;
             if (eql(u8, ev, "start")) u.old = u.list.items.len;
+            if (eql(u8, ev, "undo") and Unanswered.num(v, "undone") > 0 and Unanswered.num(v, "left") == 0) u.gone.append(u.a, std.math.cast(u64, Unanswered.num(v, "run")) orelse return) catch {};
             const folder = jv.str(jv.get(v, "folder")) orelse return;
             if (eql(u8, ev, "snapshot")) {
                 const when = jv.str(jv.get(v, "when")) orelse return;
@@ -23699,8 +23722,10 @@ pub const Core = struct {
                     .id = Unanswered.num(v, "id"),
                     .when = if (rid > 0 and eql(u8, when, "before")) .before else if (rid > 0 and eql(u8, when, "after")) .after else .other,
                     .files = std.math.cast(usize, Unanswered.num(v, "changed")) orelse 0,
+                    .conv = jv.str(jv.get(v, "conversation")) orelse "",
                 }) catch {};
             } else if (eql(u8, ev, "restore")) {
+                u.gone.clearRetainingCapacity();
                 const got: Restored = .{ .folder = folder, .id = Unanswered.num(v, "id"), .first = Unanswered.num(v, "before_id") };
                 for (u.restores.items) |*r| if (eql(u8, r.folder, folder)) {
                     r.* = got;
@@ -23715,11 +23740,32 @@ pub const Core = struct {
                 for (u.list.items) |x| if (eql(u8, x.folder, folder)) {
                     last = x.id;
                 };
-                u.missed.append(u.a, .{ .rid = runOf(v), .folder = folder, .why = jv.str(jv.get(v, "why")) orelse "", .last = last }) catch {};
+                u.missed.append(u.a, .{ .rid = runOf(v), .folder = folder, .why = jv.str(jv.get(v, "why")) orelse "", .last = last, .conv = jv.str(jv.get(v, "conversation")) orelse "" }) catch {};
             } else if (eql(u8, ev, "cut off")) {
                 const files = std.meta.stringToEnum(Files, jv.str(jv.get(v, "files")) orelse return) orelse return;
                 u.verdicts.append(u.a, .{ .rid = Unanswered.num(v, "run"), .folder = folder, .files = files, .way = Unanswered.yes(v, "way") }) catch {};
             }
+        }
+
+        /// Whether run `rid` was taken back whole, and no restore since may
+        /// have brought its changes again.
+        fn undone(u: *const RunSnaps, rid: u64) bool {
+            return std.mem.indexOfScalar(u64, u.gone.items, rid) != null;
+        }
+
+        /// The newest run of `conv` between `first` and `last` (both not)
+        /// that has no "after" where it took a "before", or not even that.
+        fn newestCut(u: *const RunSnaps, conv: []const u8, first: u64, last: u64) ?u64 {
+            var got: ?u64 = null;
+            for (u.list.items) |b| if (b.when == .before and std.mem.eql(u8, b.conv, conv) and !u.over(b)) {
+                const rid = std.math.cast(u64, b.rid) orelse continue;
+                if (rid < last and rid > (got orelse first)) got = rid;
+            };
+            for (u.missed.items) |m| if (std.mem.eql(u8, m.conv, conv)) {
+                const rid = std.math.cast(u64, m.rid) orelse continue;
+                if (rid < last and rid > (got orelse first)) got = rid;
+            };
+            return got;
         }
 
         fn judged(u: *const RunSnaps, rid: i64, folder: []const u8) ?Judged {
@@ -33845,6 +33891,36 @@ test "undo_takes_back_the_newest_run_with_changes_here" {
     try t.expectEqualStrings("Nothing kept for run 999999: too old to undo, or it changed no folder that keeps snapshots.", try f.core.command(a, "/undo 999999"));
     try t.expectEqualStrings("No run here changed files in a folder that keeps snapshots.", try f.core.commandIn(a, "elsewhere", "/undo"));
     try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/help"), "/undo [RUN]") != null);
+}
+
+test "undo_doesn_t_pass_over_a_run_no_snapshot_was_taken_around" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const none = "No run here changed files in a folder that keeps snapshots.";
+    try t.expectEqualStrings(none, try f.core.commandIn(a, "main", "/undo"));
+    // the first has its "before" and no "after", the second not even that
+    f.core.snaps.max_files = 1;
+    for ([_][]const u8{ "after", "before" }, [_][]const u8{ "a", "b" }, 0..) |when, name, n| {
+        try f.e.script(@intCast(2 * n + 1), try writesNote(&f, name));
+        try f.e.script(@intCast(2 * n + 2), model.textReply("Did it."));
+        f.core.chatTurn("write it");
+        const run = try lastRunId(&f, "chat");
+        const says = try std.fmt.allocPrint(a, "Run {d} can't be undone: no snapshot was taken {s} the run (over 1 files).", .{ run, when });
+        try t.expectEqualStrings(says, try f.core.commandIn(a, "main", "/undo"));
+        // asked for by its number the same
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "Can't be undone: no snapshot was taken {s} the run (over 1 files).", .{when}), try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{run})));
+        try t.expectEqualStrings(none, try f.core.commandIn(a, "elsewhere", "/undo"));
+    }
+    f.core.snaps.max_files = 20_000;
+    // one after them is undone
+    try f.e.script(5, try writesNote(&f, "c"));
+    try f.e.script(6, model.textReply("Did it."));
+    f.core.chatTurn("write c");
+    try expectHas(try f.core.commandIn(a, "main", "/undo"), "removed notes/c.md.");
+    for ([_][]const u8{ "a.md", "b.md" }) |name| try t.expect(isIn(&f, notes, name));
 }
 
 test "undo_in_a_shared_conversation_names_folders_not_files" {
@@ -57518,6 +57594,76 @@ test "desk_alone_a_run_cut_off_that_has_no_before_says_so" {
     try reopenAlone(&f, null);
     try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.\n", try deskSays(&f, "main"));
     try t.expectEqualStrings("No run here changed files in a folder that keeps snapshots.", try f.core.command(a, "/undo"));
+}
+
+test "undo_doesn_t_pass_over_a_run_that_was_cut_off" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Did A."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "Did A.");
+    turnsDone(&f);
+    const one = try changedRun(&f, "main");
+    try reopenAlone(&f, null);
+    const two = try killedWriting(&f, 2, 3, "b");
+    // nothing is taken back while the newest run can't be, however often
+    // it is asked; both ways are named
+    const says = try std.fmt.allocPrint(a, "Run {d} c{s}", .{ two.rid, (try cutText(&f, two.id))[1..] });
+    const both = try std.fmt.allocPrint(a, "{s}\n/undo {d} takes back the run before it.", .{ says, one });
+    for (0..3) |n| {
+        if (n == 2) try reopenAlone(&f, null);
+        try t.expectEqualStrings(both, try f.core.commandIn(a, "main", "/undo"));
+        for ([_][]const u8{ "a.md", "b.md" }) |name| try t.expect(isIn(&f, notes, name));
+    }
+    try t.expectEqualStrings("No run here changed files in a folder that keeps snapshots.", try f.core.commandIn(a, "elsewhere", "/undo"));
+    // the run before it is taken back by its number, and named no more
+    const undid = try std.fmt.allocPrint(a, "Undid run {d}: removed notes/a.md.", .{one});
+    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{one})), undid);
+    try t.expectEqualStrings(says, try f.core.commandIn(a, "main", "/undo"));
+    // the folder put back to before it: the run before is the newest again
+    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/restore notes {d}", .{two.id})), "Restored notes");
+    try t.expect(isIn(&f, notes, "a.md") and !isIn(&f, notes, "b.md"));
+    try expectHas(try f.core.commandIn(a, "main", "/undo"), undid);
+    try t.expect(!isIn(&f, notes, "a.md"));
+}
+
+test "undo_passes_over_a_run_cut_off_that_changed_nothing_or_has_a_newer_one" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const none = "No run here changed files in a folder that keeps snapshots.";
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "a.md" }), .data = "x" });
+    // it wrote what stood there
+    _ = try killedWriting(&f, 1, 1, "a");
+    try t.expectEqualStrings(none, try f.core.command(a, "/undo"));
+    const two = try killedWriting(&f, 2, 3, "b");
+    const says = try std.fmt.allocPrint(a, "Run {d} c{s}", .{ two.rid, (try cutText(&f, two.id))[1..] });
+    try t.expectEqualStrings(says, try f.core.command(a, "/undo"));
+    // a run after it that changed files is the one to take back
+    try f.e.script(5, try writesNote(&f, "c"));
+    try f.e.script(6, model.textReply("Did C."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M3\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "Did C.");
+    turnsDone(&f);
+    const three = try changedRun(&f, "main");
+    const already = try std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{three});
+    try expectHas(try f.core.command(a, "/undo"), try std.fmt.allocPrint(a, "Undid run {d}: removed notes/c.md.", .{three}));
+    try t.expectEqualStrings(already, try f.core.command(a, "/undo"));
+    try t.expect(isIn(&f, notes, "b.md"));
+    // cut off again, and the log is gone: nothing says what it was
+    try reopenAlone(&f, null);
+    _ = try killedWriting(&f, 4, 7, "d");
+    try expectHas(try f.core.command(a, "/undo"), " can't be undone: harness stopped before it kept what the run changed.\n");
+    try reopenAlone(&f, .{ .log = "", .inbox = "" });
+    try t.expectEqualStrings(already, try f.core.command(a, "/undo"));
 }
 
 test "desk_alone_a_run_a_kill_cut_off_can_t_be_undone" {

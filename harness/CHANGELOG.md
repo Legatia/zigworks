@@ -148,6 +148,10 @@ under `harness-vVERSION`.
   desk's chat says where it may have changed files. `/undo` said "too old, or
   it changed no folder that keeps snapshots", the chat nothing. A full disk is
   called that, where the words had "NoSpaceLeft".
+- `/undo` without a number no longer passes over a run that can't be undone:
+  "Run 16 can't be undone: harness stopped before it kept what the run
+  changed.", with its `/restore`, and "/undo 14 takes back the run before
+  it." It took back that earlier run without a word of the newer one.
 - A conversation that begins in Telegram or another channel is listed on an
   open desk at once, with its dot. It came with the next reload.
 - "Waiting on you in House: ..." in Main says how it was answered on the

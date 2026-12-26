@@ -91,13 +91,7 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
     if (res.folders.len == 0 and res.cut.len > 0 and res.pruned.len == 0) if (try oneWhy(a, res.cut)) |why| {
         var out: std.ArrayList(u8) = .empty;
         try out.print(a, "Can't be undone: {s}.", .{why});
-        var n: usize = 0;
-        for (res.cut) |x| if (x.way) |at| {
-            try out.append(a, '\n');
-            try wayBack(&out, a, x.name, x.before, at);
-            n += 1;
-        };
-        if (n > 0) try out.print(a, "{s}{s}", .{ if (n > 1) "\n" else " ", way_back_takes });
+        try ways(&out, a, res.cut);
         return out.items;
     };
     if (res.folders.len == 0 and res.pruned.len > 0 and res.cut.len == 0) return "Too old to undo: its snapshots were pruned.";
@@ -159,21 +153,49 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
     } else if (failed.items.len > 0) try out.print(a, "\nNot put back: {s}.", .{failed.items});
     for (res.folders) |uf| if (uf.refused) |why| try out.print(a, "\n{s}: not undone, {s}.", .{ shown(uf.name), why });
     for (res.pruned) |p| try out.print(a, "\n{s}: too old to undo, its snapshots were pruned.", .{shown(p)});
-    var ways: usize = 0;
+    var n_ways: usize = 0;
     for (res.cut) |x| {
         try out.print(a, "\n{s}: can't be undone, {s}.", .{ shown(x.name), try cutWhy(a, x.why) });
         const at = x.way orelse continue;
         try out.append(a, ' ');
         try wayBack(&out, a, x.name, x.before, at);
-        ways += 1;
+        n_ways += 1;
     }
-    if (ways > 0) try out.print(a, "\n{s}", .{way_back_takes});
+    if (n_ways > 0) try out.print(a, "\n{s}", .{way_back_takes});
     if (restores.items.len > 0) {
         try out.append(a, '\n');
         try names(&out, a, restores.items);
         try out.appendSlice(a, if (restores.items.len == 1) " takes the undo back." else " take the undo back.");
     }
     return out.items;
+}
+
+/// The answer to a plain `/undo` where the conversation's newest run, `rid`,
+/// can't be taken back: why, its ways back, and the run before it
+/// (`before`; null: none), which nobody meant.
+pub fn cannot(a: std.mem.Allocator, rid: u64, cut: []const snapshots.Cut, before: ?u64) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(a, "Run {d} can't be undone", .{rid});
+    if (try oneWhy(a, cut)) |why| {
+        try out.print(a, ": {s}.", .{why});
+    } else {
+        try out.append(a, '.');
+        for (cut) |x| try out.print(a, "\n{s}: {s}.", .{ shown(x.name), try cutWhy(a, x.why) });
+    }
+    try ways(&out, a, cut);
+    if (before) |n| try out.print(a, "\n/undo {d} takes back the run before it.", .{n});
+    return out.items;
+}
+
+/// A line for each way back of `cut`, and what they take besides.
+fn ways(out: *std.ArrayList(u8), a: std.mem.Allocator, cut: []const snapshots.Cut) !void {
+    var n: usize = 0;
+    for (cut) |x| if (x.way) |at| {
+        try out.append(a, '\n');
+        try wayBack(out, a, x.name, x.before, at);
+        n += 1;
+    };
+    if (n > 0) try out.print(a, "{s}{s}", .{ if (n > 1) "\n" else " ", way_back_takes });
 }
 
 /// Why a run's changes in a folder are not known.
@@ -215,7 +237,7 @@ fn wayBack(out: *std.ArrayList(u8), a: std.mem.Allocator, name: []const u8, befo
 /// it may have changed files in.
 pub fn maybe(a: std.mem.Allocator, list: []const snapshots.Maybe) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    var ways: usize = 0;
+    var n: usize = 0;
     for (list, 0..) |x, i| {
         if (i > 0) try out.append(a, '\n');
         try out.appendSlice(a, "It may have changed files in ");
@@ -224,9 +246,9 @@ pub fn maybe(a: std.mem.Allocator, list: []const snapshots.Maybe) ![]const u8 {
         if (!x.way) continue;
         try out.append(a, ' ');
         try wayBack(&out, a, x.name, x.before, "");
-        ways += 1;
+        n += 1;
     }
-    if (ways > 0) try out.print(a, "{s}{s}", .{ if (list.len > 1) "\n" else " ", way_back_takes });
+    if (n > 0) try out.print(a, "{s}{s}", .{ if (list.len > 1) "\n" else " ", way_back_takes });
     return out.items;
 }
 
@@ -336,6 +358,28 @@ test "a_shared_conversation_hears_counts_not_file_names" {
         \\/restore notes 7 and /restore / 3 take the undo back.
     , try outcomeFor(x, 41, some, false, true));
     try t.expectEqualStrings("Undid run 9: removed 1 file in notes/.", try outcomeFor(x, 9, .{ .found = true, .folders = &.{.{ .name = "notes", .undone = &.{"notes/g.md"}, .removed = &.{"notes/g.md"} }} }, true, true));
+}
+
+test "a_run_that_can_t_be_undone_is_named_with_the_one_before_it" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const x = arena.allocator();
+    const one: snapshots.Cut = .{ .name = "notes", .before = 7, .why = .stopped, .way = "14:03" };
+    try t.expectEqualStrings(
+        \\Run 16 can't be undone: harness stopped before it kept what the run changed.
+        \\/restore notes 7 puts the whole folder back as it was before the run (14:03). Everything changed there since goes back too; files made since are deleted.
+        \\/undo 14 takes back the run before it.
+    , try cannot(x, 16, &.{one}, 14));
+    // it may have changed nothing there: no way back, and none before it
+    try t.expectEqualStrings("Run 16 can't be undone: harness stopped before it kept what the run changed.", try cannot(x, 16, &.{.{ .name = "notes", .before = 7, .why = .stopped }}, null));
+    // more folders, each with its reason
+    try t.expectEqualStrings(
+        \\Run 16 can't be undone.
+        \\notes: harness stopped before it kept what the run changed.
+        \\The workspace: no snapshot was taken before the run (the disk is full).
+        \\/restore notes 7 puts the whole folder back as it was before the run (14:03). Everything changed there since goes back too; files made since are deleted.
+        \\/undo 14 takes back the run before it.
+    , try cannot(x, 16, &.{ one, .{ .name = "/", .why = .{ .no_before = "NoSpaceLeft" } } }, 14));
 }
 
 test "what_an_undo_says" {

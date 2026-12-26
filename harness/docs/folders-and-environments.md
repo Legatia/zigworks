@@ -164,7 +164,12 @@ number and an HMAC of it with the log's key (`state/log-key`), so nothing
 is kept for it; a press whose HMAC doesn't match is out of date. Pressed,
 the message is edited with the outcome; while a run is going, it says so
 and the button stays. `/undo` undoes the newest run with changes in
-the conversation you send it in, `/undo RUN` that run, and `harness undo
+the conversation you send it in. When a newer run there may have changed files
+and can't be undone, nothing is taken back: "Run 16 can't be undone: harness
+stopped before it kept what the run changed.", with its `/restore`, and
+"/undo 14 takes back the run before it." That ends once its folder was put
+back to that run's "before" or an older one, or a newer run has changes.
+`/undo RUN` undoes that run, and `harness undo
 RUN` does the same from the command line (refused while `harness run`
 holds the folder, like `harness snapshot restore`).
 

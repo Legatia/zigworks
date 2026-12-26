@@ -615,6 +615,21 @@ pub const Store = struct {
         return null;
     }
 
+    /// The folders run `rid` has a "before" of and no "after"
+    /// (`Undone.cut`), nothing undone.
+    pub fn cutOf(s: *Store, arena: std.mem.Allocator, rid: u64) ![]const Cut {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        var out: std.ArrayList(Cut) = .empty;
+        for (try s.pairsLocked(arena, rid)) |p| {
+            if (p.after != null) continue;
+            const id = p.before orelse continue;
+            const h = s.header(arena, try s.folderDir(arena, p.name), id) catch continue;
+            try out.append(arena, .{ .name = p.name, .before = id, .time = h.time });
+        }
+        return out.items;
+    }
+
     /// How many files run `rid` changed in the folder `name`; null when
     /// its "before" or "after" of it is gone.
     pub fn filesChanged(s: *Store, arena: std.mem.Allocator, rid: u64, name: []const u8) !?usize {
