@@ -1172,7 +1172,7 @@
     settled(function () {
       put(b, text, bad);
     });
-    b.awayAt = text === AWAY || text === UNREACHED ? Date.now() : 0;
+    b.awayAt = text === absent() || text === AWAY || text === UNREACHED ? Date.now() : 0;
   }
 
   // harness answered a read asked for at `asked`: what a box says of its
@@ -1369,7 +1369,7 @@
     shown();
     var own = e.currentTarget === b.input && rolled.to === b.input;
     if (b.busy || b.hold || tooSoon(Math.max(moved, own ? 0 : rolled.at, b.since), e)) return;
-    if (away()) return say(b, AWAY, true);
+    if (away()) return say(b, absent(), true);
     // the field holds text: only "Send" answers
     if (typed(b) && pressed !== b.send) return say(b, WORDED, false);
     // what allows something: its text read, and the answer itself in sight, as
@@ -1786,6 +1786,7 @@
   // waking), in harness's own words where it answered with an error; gone
   // when it answers again. The items stay, their answers off meanwhile.
   function link(why, final) {
+    end(final ? why : "");
     var was = away();
     if (!lost) {
       if (!why || !header) return;
@@ -1873,23 +1874,130 @@
         return r.ok ? r.json() : null;
       })
       .then(function (d) {
-        if (newer || !d || !d.version || String(d.version) === frame.getAttribute("data-version")) return;
-        newer = el("div", "newer");
-        var said = el("div", "said");
-        said.setAttribute("role", "status");
-        var again = el("button", null, "Reload");
-        again.type = "button";
-        // (a press that began before it was there was for what lay under it)
-        again.addEventListener("click", function (e) {
-          if (!tooSoon(newerAt, e)) location.reload();
-        });
-        newer.append(said, again);
-        header.insertBefore(newer, live || toggle);
-        said.textContent = "This app has a new version.";
-        settled(fitLost);
+        if (d && d.version && String(d.version) !== frame.getAttribute("data-version")) offerReload("This app has a new version.");
       })
       // (no answer: load says so)
       .catch(function () {});
+  }
+  function offerReload(why) {
+    if (newer) return;
+    newer = el("div", "newer");
+    var said = el("div", "said");
+    said.setAttribute("role", "status");
+    var again = el("button", null, "Reload");
+    again.type = "button";
+    // (a press that began before it was there was for what lay under it)
+    again.addEventListener("click", function (e) {
+      if (!tooSoon(newerAt, e)) location.reload();
+    });
+    newer.append(said, again);
+    header.insertBefore(newer, live || toggle);
+    said.textContent = why;
+    settled(fitLost);
+  }
+
+  // harness's own app in the frame (Inbox, Log, Files; an owner's app has its
+  // name on it, and is neither told nor heard) says where it stands: its
+  // address and what it keeps with that. It is kept with this page's address:
+  // a load of this page gives the frame its first address again, and the app
+  // is told where it was. A word without a place asks for that.
+  // `shut`: why no answer can come any more, as the app says it after what it
+  // couldn't do ("signed out."), so that it agrees with the header.
+  var appAt = null;
+  var shut = "";
+  // the app has said a word since the frame was loaded; how often the frame was sent to `src` for want of one
+  var spoke = false;
+  var tried = 0;
+  var unheard = 0;
+  var src = "";
+  function ours() {
+    return !!frame && !frame.getAttribute("data-app");
+  }
+  function tellApp(word) {
+    if (ours()) frame.contentWindow.postMessage(word, "*");
+  }
+  function end(why) {
+    var now = why ? why.charAt(0).toLowerCase() + why.slice(1).replace(/\. .*$/, ".") : "";
+    if (now === shut) return;
+    shut = now;
+    tellApp({ ended: shut });
+    if (shut)
+      every(function (b) {
+        if (b.note.textContent === AWAY) say(b, absent(), true);
+      });
+  }
+  // why a press comes to nothing while no answer comes, as the header has it
+  function absent() {
+    return shut ? shut.charAt(0).toUpperCase() + shut.slice(1) : AWAY;
+  }
+  function hear(e) {
+    if (!ours() || e.source !== frame.contentWindow || !e.data || !("place" in Object(e.data))) return;
+    var p = e.data.place;
+    spoke = true;
+    tried = 0;
+    if (p === null) return tellApp({ ended: shut, place: appAt });
+    if (typeof p !== "object" || !/^(#[^\s<>"]*)?$/.test(p.at) || typeof p.state !== "object") return;
+    var now = { at: p.at, state: p.state };
+    var said = JSON.stringify(now);
+    if (said.length > 20000 || said === JSON.stringify(appAt)) return;
+    appAt = now;
+    try {
+      history.replaceState({ app: appAt }, "");
+    } catch (_) {
+      // (a web view that keeps nothing with an address)
+    }
+  }
+  // Back may lead the frame to an address of an earlier start of harness,
+  // where nothing is any more: an app that says no word gets today's address.
+  function reload() {
+    tried += 1;
+    frame.contentWindow.location.replace(src);
+  }
+  function loaded() {
+    spoke = false;
+    tellApp({ ended: shut, place: appAt });
+    clearTimeout(unheard);
+    if (appAt)
+      unheard = setTimeout(function () {
+        if (!spoke && !away() && tried < 2) reload();
+      }, 1000);
+  }
+
+  // A page of the desk is opened by its session, not by a link. The link in it
+  // ends with harness, so where harness answers that it is an old one, it
+  // isn't asked any more; whether there is a session (again) is, and then the
+  // page takes its new link from its own address, as it stands. So does the
+  // app in its frame; an owner's app can't, and something may be typed in it.
+  var old = false;
+  function seek() {
+    fetch("/desk/api/events?after=0&wait=0")
+      .then(function (r) {
+        misses = 0;
+        if (old && !r.ok) link(SIGNED_OUT, true);
+        if (!old || !r.ok) return;
+        return fetch(ours() ? location.pathname + location.search : "/desk/apps/inbox")
+          .then(function (r) {
+            return r.ok ? r.text() : "";
+          })
+          .then(function (html) {
+            var page = new DOMParser().parseFromString(html, "text/html");
+            var now = page.body && page.body.getAttribute("data-api");
+            if (!old || !now || now === api) return;
+            api = now;
+            old = false;
+            if (ours()) {
+              src = page.querySelector("body > .under > iframe").getAttribute("src");
+              shut = "";
+              if (spoke) tellApp({ ended: "", from: src.replace(/\?.*$/, "") });
+              else reload();
+            } else if (frame) offerReload("This app is from an earlier start of harness.");
+            load();
+          });
+      })
+      .catch(function () {
+        misses += 1;
+        if (misses > 1) link(AWAY);
+      });
   }
 
   // A live session (harness clicks and types in an app of a desktop): said
@@ -2104,6 +2212,7 @@
   }
 
   function load() {
+    if (old) return seek();
     var asked = Date.now();
     fetch(api + "inbox")
       .then(function (r) {
@@ -2131,7 +2240,10 @@
       })
       .catch(function (e) {
         misses += 1;
-        if (misses > 1 || e.final) link(e.message || AWAY, e.final);
+        if (e.final && /^\/desk\//.test(location.pathname)) {
+          old = true;
+          seek();
+        } else if (misses > 1 || e.final) link(e.message || AWAY, e.final);
       });
   }
 
@@ -2199,6 +2311,16 @@
     frame.addEventListener("load", enter);
     // (a theme that changed while the app was loading)
     frame.addEventListener("load", tint);
+    if (ours()) {
+      src = frame.getAttribute("src");
+      try {
+        appAt = (history.state && history.state.app) || null;
+      } catch (_) {}
+      frame.addEventListener("load", loaded);
+      window.addEventListener("message", hear);
+      // (it may be there already)
+      tellApp({ ended: "", place: appAt });
+    }
     enter();
   }
 

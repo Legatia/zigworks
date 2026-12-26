@@ -557,6 +557,12 @@ under `harness-vVERSION`.
   meanwhile, with the filter's words and all runs if they were shown. In
   Files, Back to a folder whose file is gone puts the focus on the row in its
   place; it was on "Workspace", out of view.
+- An app that is open while harness starts again: a press in the Log or Files
+  says "Not opened: signed out." as the line at the top does, and once you are
+  signed in again elsewhere the page goes on by itself, with what was typed
+  and where you were. Before, it said "Signed out" until it was loaded again.
+- A reload of the page (Cmd+R) keeps the open run or file, the Log's filter
+  and the place. It led back to the list.
 - Files reads the open folder or file again when you come back to it, and
   every 20 seconds while you see it. What you read stays in its place, and a
   screen reader is told only of what you opened yourself.

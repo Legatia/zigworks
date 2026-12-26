@@ -1127,14 +1127,14 @@ await check('shell.js: a read that fails leaves the items; from the second in a 
 // (the apps join a line's facts with " ·" and a no-break space: the dot stays with what follows)
 const plain = (s) => String(s).replace(/\u00a0/g, ' ');
 const item = (id, status, extra = {}) => ({ id, kind: 'approval', by: 'schedule:bills', status, conversation: 'main', created: '2026-12-20T19:34:28Z', title: 'Pay it? ' + id, body: 'Pay it? ' + id + '\nThe invoice is 184.20 PLN.', choices: [{ key: 'allow', label: 'Pay' }, { key: 'deny', label: 'Not yet' }], answer: null, count: 1, ...extra });
-async function inbox(items, more = {}, search = '') {
+async function inbox(items, more = {}, search = '', ctx = {}) {
   const state = { items, down: false, error: '', ...more };
   const p = page(INBOX, false, () => {
     if (state.down) throw new Error('gone');
     if (state.failing) return { status: 500, body: { error: 'OutOfMemory' } };
     if (state.error) return { status: 403, body: { error: state.error } };
     return { items: state.items, ...(state.offset == null ? {} : { utc_offset: state.offset, utc_changes: state.changes }), ...(state.conversations ? { conversations: state.conversations } : {}), ...('alerts' in state ? { alerts: state.alerts } : {}) };
-  }, search);
+  }, search, ctx);
   await p.settle();
   p.state = state;
   p.poll = async () => { p.tick(); await p.settle(); };
@@ -1427,7 +1427,7 @@ await check('shell.js: words that were on their way as the page was left come ba
 
 await check('shell.js and the apps: a theme changed elsewhere is worn from the answer the bar reads, and the app in the frame is told', async () => {
   const told = [];
-  const frame = { contentWindow: { postMessage: (m, to) => told.push(JSON.stringify(m) + ' ' + to) }, listeners: {}, addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); }, focus() {} };
+  const frame = { contentWindow: { postMessage: (m, to) => { if ('theme' in m) told.push(JSON.stringify(m) + ' ' + to); } }, listeners: {}, getAttribute: () => null, addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); }, focus() {} };
   const p = await bar([], () => ({}), false, { state: { theme: 'system' }, frame });
   const root = p.document.documentElement;
   eq(root.getAttribute('data-theme') + ' ' + told.length, 'system 0', 'as it came:');
@@ -1456,6 +1456,142 @@ await check('shell.js and the apps: a theme changed elsewhere is worn from the a
     const say = (source, data) => { w.fire('message', { source, data }); return html.getAttribute('data-theme'); };
     eq([say({}, { theme: 'dark' }), say(parent, null), say(parent, { theme: 'green' }), say(parent, { theme: ['dark', 'x'] }), say(parent, { theme: 'dark' })].join(), 'system,system,system,system,dark', app + ':');
   }
+});
+
+// the app's frame in harness's page, as the shell sees it: what it is told, and where it is sent
+function frameOf(attrs = {}) {
+  const f = {
+    attrs: { src: '/a/one/?in=page&view=', ...attrs }, listeners: {}, style: {}, told: [], sent: [],
+    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+    addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); },
+    load() { (this.listeners.load || []).forEach((fn) => fn({})); },
+    focus() {},
+  };
+  f.contentWindow = { postMessage: (m) => { if (!('theme' in m)) f.told.push(JSON.stringify(m)); }, location: { replace: (to) => f.sent.push(to) } };
+  return f;
+}
+// (of a page: the link in it, and its frame's)
+class Parser {
+  parseFromString(html) {
+    const of = (re) => { const m = re.exec(html); return m && m[1].replaceAll('&amp;', '&'); };
+    return { body: { getAttribute: () => of(/<body[^>]* data-api="([^"]*)"/) }, querySelector: () => ({ getAttribute: () => of(/<iframe[^>]* src="([^"]*)"/) }) };
+  }
+}
+// harness's page of an app of the desk, with the history state it was left with
+async function appPage(frame, state = null, more = {}) {
+  const win = windowOf({ innerWidth: 390, history: { state, replaceState(s) { this.state = JSON.parse(JSON.stringify(s)); } } });
+  const p = await bar([approval(11)], () => ({ took: 'taken', said: '' }), false, { window: win, history: win.history, location: { pathname: '/desk/apps/log', search: '', reload() { p.reloaded = true; } }, frame, ready: null, DOMParser: Parser, ...more });
+  p.win = win;
+  p.says = (place) => win.fire('message', { source: frame.contentWindow, data: { place } });
+  p.lost = () => { const e = p.el('header').querySelector('.lost'); return e && !e.hidden ? plain(e.textContent) : ''; };
+  p.newer = () => { const e = p.el('header').querySelector('.newer'); return e && !e.hidden ? plain(e.textContent) : ''; };
+  return p;
+}
+
+await check("shell.js: where harness's own app stands is kept with this page's address, and told to it when either is loaded anew", async () => {
+  const f = frameOf(), p = await appPage(f);
+  eq(f.told.join(), '{"ended":"","place":null}', 'nothing was kept:');
+  const at = { at: '#run-9', state: { words: 'gate', typed: '', all: true, line: 40, top: 12 } };
+  p.says(at);
+  eq(JSON.stringify(p.win.history.state), JSON.stringify({ app: at }), 'kept:');
+  // only its own frame's word, and only what has that form
+  p.win.fire('message', { source: {}, data: { place: { at: '#run-1', state: null } } });
+  for (const bad of [null, 'x', { at: 3 }, { at: 'https://x.test/' }, { at: '#a', state: 'x'.repeat(20000) }]) p.says(bad);
+  eq(JSON.stringify(p.win.history.state), JSON.stringify({ app: at }), 'nothing else is:');
+  // the page is loaded again: the frame has its first address
+  const g = frameOf(), q = await appPage(g, p.win.history.state);
+  eq(g.told[0], JSON.stringify({ ended: '', place: at }), 'told at once (the app may be there already):');
+  g.load();
+  eq(g.told[1], JSON.stringify({ ended: '', place: at }), 'and as the app is loaded:');
+  q.says(at);
+  await q.elapse();
+  eq(g.sent.join(), '', 'the app stays as it is:');
+  g.told.length = 0;
+  q.says(null);
+  eq(g.told.join(), JSON.stringify({ ended: '', place: at }), 'or as it asks:');
+  // an owner's app keeps its place itself
+  const h = frameOf({ 'data-app': 'notes', 'data-version': '3' }), r = await appPage(h, { app: at });
+  h.load();
+  r.says({ at: '#other', state: null });
+  eq(h.told.join() + JSON.stringify(r.win.history.state), JSON.stringify({ app: at }), 'an owner\'s app is neither told nor heard:');
+});
+
+await check('shell.js: signed out, the app is told so; signed in again elsewhere, the page finds back by itself, and its app with it', async () => {
+  const at = { at: '#run-9', state: { words: '', typed: '', all: false } };
+  for (const own of [true, false]) {
+    const f = frameOf(own ? {} : { 'data-app': 'notes', 'data-version': '3' }), p = await appPage(f), read = p.answer;
+    if (own) p.says(at);
+    f.told.length = 0;
+    let session = 'none', down = false;
+    p.answer = (url, opts) => {
+      if (down) throw new Error('gone');
+      if (url.startsWith('/shell/')) return { status: 404, body: 'This link is from an earlier start of harness. Ask for the app again.' };
+      if (url.startsWith('/s/two/api/app/')) return { version: 3 };
+      if (url.startsWith('/s/two/api/')) return read(url, opts);
+      if (session === 'none') return { status: 401, body: url.startsWith('/desk/api/') ? { error: 'signed out' } : 'Open the desk from the Gweyn Harness app.' };
+      if (url.startsWith('/desk/api/')) return { seq: 1, reset: true, events: [] };
+      return { status: 200, body: '<!doctype html><html><body data-api="/s/two/api/"><iframe sandbox="allow-scripts" src="/a/' + (url === '/desk/apps/log' ? 'two' : 'other') + '/?in=page&amp;view=" title="Log"></iframe></body></html>' };
+    };
+    const name = own ? 'Log' : 'an owner\'s app';
+    await p.poll();
+    eq(p.lost(), 'Signed out. Open the desk from the Gweyn Harness app.', name + ', the header:');
+    eq(f.told.join(), own ? '{"ended":"signed out."}' : '', name + ', the app is told, once:');
+    p.toggle().click();
+    p.press(p.parts(p.rows()[0]).buttons[0]);
+    eq(plain(p.parts(p.rows()[0]).note.textContent), 'Signed out.', name + ', a press on an answer:');
+    const n = p.fetched.length;
+    await p.poll();
+    await p.poll();
+    eq(p.fetched.slice(n).join(' '), '/desk/api/events?after=0&wait=0 /desk/api/events?after=0&wait=0', name + ', it asks whether there is a session, not its dead link:');
+    // harness gone meanwhile: the header says that, and the app with it
+    down = true;
+    await p.poll();
+    await p.poll();
+    eq(p.lost() + ' ' + f.told.slice(-1), "harness isn't answering. Trying again… " + (own ? '{"ended":""}' : ''), name + ', gone:');
+    down = false;
+    await p.poll();
+    eq(p.lost() + ' ' + f.told.slice(-1), 'Signed out. Open the desk from the Gweyn Harness app. ' + (own ? '{"ended":"signed out."}' : ''), name + ', there again:');
+    session = 'new';
+    await p.poll();
+    eq(p.lost(), '', name + ', signed in again:');
+    eq(p.rows().length, 1, name + ', the list is as it was:');
+    eq(f.told.slice(-1).join(), own ? '{"ended":"","from":"/a/two/"}' : '', name + ', the app asks from the new address:');
+    eq(f.sent.join(), '', name + ', and stands as it is:');
+    eq(p.newer(), own ? '' : 'This app is from an earlier start of harness.Reload', name + ', what is typed in an owner\'s app stays, with a way on:');
+    eq(!!p.reloaded, false, name + ', the page itself is not loaded anew:');
+    f.load();
+    await p.elapse();
+    eq(f.sent.join(), own ? '/a/two/?in=page&view=' : '', name + ', a frame that is loaded from the old address gets the new one:');
+    p.fetched.length = 0;
+    await p.poll();
+    eq(p.fetched[0], '/s/two/api/inbox', name + ', and it goes on with the new link:');
+  }
+});
+
+await check("shell.js: a page opened by a link says the link is an old one, to its app too, and looks for no session", async () => {
+  const f = frameOf(), p = await appPage(f, null, { location: { pathname: '/s/one/log', search: '' } });
+  f.told.length = 0;
+  p.answer = () => ({ status: 404, body: 'This link is from an earlier start of harness. Ask for the app again.' });
+  await p.poll();
+  await p.poll();
+  eq(p.lost() + ' ' + f.told.join(), 'This link is from an earlier start of harness. Ask for the app again. {"ended":"this link is from an earlier start of harness."}', 'said:');
+  eq(p.fetched.some((u) => u.startsWith('/desk')), false, 'it asks the desk for nothing:');
+});
+
+await check("shell.js: a frame that Back led to an address of an earlier start gets today's", async () => {
+  const f = frameOf(), p = await appPage(f), at = { at: '', state: { words: 'gate' } };
+  f.load();
+  p.says(at);
+  await p.elapse();
+  eq(f.sent.join(), '', 'an app that answers is left alone:');
+  f.load();
+  await p.elapse();
+  eq(f.sent.join(), '/a/one/?in=page&view=', 'one that doesn\'t is loaded anew:');
+  f.load();
+  await p.elapse();
+  f.load();
+  await p.elapse();
+  eq(f.sent.length, 2, 'twice, not for ever:');
 });
 
 await check('inbox/app.js: while an urgent alert is open "No open items." is not all it says; the desk, the bar and the Inbox have the same words', async () => {
@@ -1513,7 +1649,7 @@ function framed(past = [{ url: '', state: null }]) {
     scrollTo(x, to) { this.moves += 1; to = Math.max(0, Math.min(to, this.end())); if (to !== this.scrollY) { this.scrollY = to; this.fire('scroll'); } },
     scrollBy(x, y) { if (y) this.scrollTo(0, this.scrollY + y); },
     addEventListener(kind, fn) { (ears[kind] = ears[kind] || []).push(fn); },
-    fire(kind) { (ears[kind] || []).forEach((fn) => fn({})); },
+    fire(kind, e = {}) { (ears[kind] || []).forEach((fn) => fn(e)); },
     location: { hash: list[at].url },
     history: {
       get state() { return list[at].state; },
@@ -2265,7 +2401,9 @@ async function log(more = {}, hash = '', win = null) {
     ],
     ...more,
   };
-  const p = page(LOG, false, (url) => {
+  const p = page(LOG, false, (asked) => {
+    // (harness started again gives the page another address)
+    const url = asked.replace(/^\/a\/\w+\//, '');
     if (st.down || (st.off && st.off.test(url))) throw new Error('gone');
     if (st.error) return { status: 500, body: { error: st.error } };
     if (url.startsWith('api/log/runs')) return { runs: st.runs, utc_offset: 0, utc_changes: st.changes, conversations: [{ name: 'main', title: 'Main' }, { name: 'house-search', title: 'House search' }] };
@@ -3469,6 +3607,164 @@ await check("the desk's bubbles name files of docs/ that have what they are name
     }
   }
   eq(named.join(), Object.keys(parts).join(), 'the bubbles that name one:');
+});
+
+// an app in the frame of harness's page: what that page is told, and what it says
+function inPage(win) {
+  const told = [];
+  win.parent = { postMessage: (m) => told.push(m) };
+  return { told, last: () => JSON.stringify(told[told.length - 1]), say: (data, source = win.parent) => win.fire('message', { source, data }) };
+}
+
+await check('log/app.js: signed out it says so, without asking on; harness\'s page says where from after that, and it finds back by itself', async () => {
+  const win = framed(), page = inPage(win), p = await log({}, '', win), says = () => plain(p.el('lost').textContent);
+  p.st.down = true;
+  p.press(p.runs()[1]);
+  p.press(p.el('verify'));
+  await p.settle();
+  eq(says() + ' | ' + plain(p.el('verified').textContent), "Not opened: harness isn't answering. | Not checked: harness isn't answering.", 'gone:');
+  page.say({ ended: 'signed out.' }, {});
+  eq(says(), "Not opened: harness isn't answering.", 'another window\'s word is nothing:');
+  page.say({ ended: 'signed out.' });
+  eq(says() + ' | ' + plain(p.el('verified').textContent), 'Not opened: signed out. | Not checked: signed out.', 'as the header says it:');
+  p.press(p.runs()[0]);
+  await p.elapse();
+  eq(says(), 'Not opened: signed out.', 'pressed after it:');
+  let n = p.fetched.length;
+  await p.elapse();
+  await p.elapse();
+  eq(p.fetched.length - n, 0, 'nothing is asked of a link that is dead:');
+  p.st.down = false;
+  for (const from of ['https://x.test/', '//x.test/a/', '/a/two/../', 3]) page.say({ ended: 'signed out.', from });
+  page.say({ ended: '', from: '/a/two/' });
+  await p.settle();
+  eq(p.fetched[n].split('?')[0], '/a/two/api/log', 'asked there at once:');
+  eq(says() + '|' + p.el('verified').textContent, '|', 'answered: what was said goes:');
+  p.press(p.runs()[1]);
+  await p.settle();
+  eq(plain(p.el('title').textContent) + ' ' + p.fetched[p.fetched.length - 1], 'Run 1: Private, 412 bytes /a/two/api/log/session/1', 'and a press opens:');
+  // a run that the address asks for, and a page of which nothing was read yet
+  const there = framed([{ url: '#run-1', state: null }]), other = inPage(there), q = await log({ off: /session/ }, '', there);
+  const line = () => plain(q.el('lost').textContent);
+  eq(line(), "Not opened: harness isn't answering. Trying again…", 'asked for on and on:');
+  q.st.down = true;
+  other.say({ ended: 'signed out.' });
+  eq(line(), 'Not opened: signed out.', 'not while signed out:');
+  q.st.down = q.st.off = false;
+  other.say({ ended: '', from: '/a/two/' });
+  await q.settle();
+  eq(line() + plain(q.el('title').textContent), 'Run 1: Private, 412 bytes', 'then it opens:');
+  const new_ = framed(), third = inPage(new_), r = await log({ down: true }, '', new_);
+  eq(plain(r.el('runsState').textContent), "The log didn't load: harness isn't answering. Trying again…", 'nothing read yet:');
+  third.say({ ended: 'signed out.' });
+  eq(plain(r.el('runsState').textContent), "The log didn't load: signed out.", 'signed out:');
+});
+
+await check("files/app.js: signed out it says so, without asking on; harness's page says where from after that, and it finds back by itself", async () => {
+  const tree = { '': folder(['a.txt', 6], ['b.txt', 6]), 'a.txt': { gone: true }, 'b.txt': { kind: 'file', size: 6, text: 'bytes\n' } };
+  const win = framed(), page = inPage(win), p = await files(tree, win), says = () => plain(p.el('state').textContent);
+  await p.open('a.txt');
+  eq(says(), "Not shown: harness isn't answering. Trying again…", 'gone:');
+  page.say({ ended: 'signed out.' }, {});
+  eq(says(), "Not shown: harness isn't answering. Trying again…", 'another window\'s word is nothing:');
+  page.say({ ended: 'signed out.' });
+  eq(says(), 'Not shown: signed out.', 'as the header says it:');
+  let n = p.fetched.length;
+  await p.elapse();
+  await p.elapse();
+  p.tick();
+  eq(p.fetched.length - n, 0, 'nothing is asked of a link that is dead:');
+  tree['a.txt'] = { kind: 'file', size: 9, text: 'here now\n' };
+  page.say({ ended: '', from: '/a/two/' });
+  await p.settle();
+  eq(p.fetched[n] + ' ' + says(), '/a/two/api/files?path=a.txt 9 B · 1 line', 'there:');
+  // what was open stays open
+  const there = framed(), other = inPage(there), q = await files(tree, there);
+  await q.open('b.txt');
+  other.say({ ended: 'signed out.' });
+  other.say({ ended: '', from: '/a/two/' });
+  eq(plain(q.el('state').textContent), '6 B · 1 line', 'a file that is open:');
+  const first = framed(), third = inPage(first), r = await files({ '': { gone: true } }, first);
+  third.say({ ended: 'signed out.' });
+  eq(plain(r.el('state').textContent), "The folder didn't load: signed out.", 'the first opening:');
+});
+
+await check('inbox/app.js: signed out it asks no more, and goes on from where harness\'s page says', async () => {
+  const win = framed(), page = inPage(win), p = await inbox([item(10, 'open')], {}, '', { window: win, location: win.location });
+  page.say({ ended: 'signed out.', place: null });
+  eq(page.last(), '{"place":{"at":"","state":null}}', 'it answers:');
+  const n = p.fetched.length;
+  await p.poll();
+  eq(p.fetched.length, n, 'nothing asked:');
+  page.say({ ended: '', from: '/a/two/' });
+  await p.settle();
+  eq(p.fetched.slice(n).join(), '/a/two/api/inbox?state=all', 'at once from there:');
+});
+
+await check("log/app.js: a load of harness's page brings the open run back, with the filter and the place", async () => {
+  const win = framed(), page = inPage(win), p = await log(longLog(), '', win);
+  eq(page.last(), '{"place":null}', 'it asks where it was:');
+  p.type('step 18');
+  await p.elapse();
+  eq(page.told.length, 1, 'before that page has answered it says nothing of its own place:');
+  page.say({ ended: '', place: null });
+  eq(JSON.stringify(page.told[1].place), JSON.stringify({ at: '', state: { words: 'step 18', typed: '', all: false } }), 'then it does:');
+  p.type('gate');
+  p.press(p.el('runsMore'));
+  p.press(p.runs().find((x) => x.getAttribute('data-run') === '180'));
+  await p.settle();
+  p.type('1');
+  win.scrollTo(0, win.scrollY + 300);
+  await p.elapse();
+  const kept = page.told[page.told.length - 1].place, now = (p, win) => [plain(p.el('title').textContent), p.el('filter').value, win.location.hash, win.scrollY, p.runs().length].join(' | ');
+  eq(kept.at + ' ' + kept.state.words + ' ' + kept.state.typed + ' ' + kept.state.all, '#run-180 1 gate true', 'told:');
+  const was = now(p, win);
+  // the frame has its first address again: told before anything was read, and only after
+  for (const late of [false, true]) {
+    const again = framed(), other = inPage(again);
+    if (!late) again.parent.postMessage = (m) => { other.told.push(m); if (!m.place) other.say({ ended: '', place: kept }); };
+    const q = await log(longLog(), '', again);
+    if (late) other.say({ ended: '', place: kept });
+    await q.settle();
+    eq(now(q, again), was, (late ? 'after the first answer' : 'at once') + ':');
+    eq(again.list.length, 1, 'no step more:');
+    q.press(q.el('back'));
+    await q.settle();
+    eq(q.el('filter').value, 'gate', 'the filter over all lines, too:');
+    // told again (that page tells it with every load): the reader is elsewhere by now
+    other.say({ ended: '', place: kept });
+    await q.settle();
+    eq(again.location.hash, '', 'only the first word moves it:');
+  }
+  // the browser brought the frame's own address back (Back and Forward), or what is told is no place of Log's
+  for (const [own, place, hash] of [[{ url: '#run-170', state: null }, kept, '#run-170'], [{ url: '', state: { words: 'x', typed: '', all: false } }, kept, ''], [{ url: '', state: null }, { at: 'https://x.test/', state: null }, ''], [{ url: '', state: null }, 'x', '']]) {
+    const w = framed([own]), pg = inPage(w), q = await log(longLog(), '', w);
+    pg.say({ ended: '', place });
+    await q.settle();
+    eq(w.location.hash, hash, JSON.stringify(own) + ' ' + JSON.stringify(place).slice(0, 30) + ':');
+  }
+});
+
+await check("files/app.js: a load of harness's page brings the open file back, at its place", async () => {
+  const tree = { '': folder(['r']), r: folder(['a b.txt', 9]), 'r/a b.txt': { kind: 'file', size: 9, text: 'here now\n' } };
+  const win = framed(), page = inPage(win), p = await files(tree, win);
+  eq(page.last(), '{"place":null}', 'it asks where it was:');
+  page.say({ ended: '', place: null });
+  await p.open('r');
+  await p.open('a b.txt');
+  win.scrollTo(0, 420);
+  await p.elapse();
+  const kept = page.told[page.told.length - 1].place;
+  eq(JSON.stringify(kept), '{"at":"#r%2Fa%20b.txt","state":{"y":420}}', 'told:');
+  // (loaded by itself, the frame keeps its address, and what was kept with that is gone)
+  for (const url of ['', '#r%2Fa%20b.txt']) for (const late of [false, true]) {
+    const again = framed([{ url, state: null }]), other = inPage(again);
+    if (!late) again.parent.postMessage = (m) => { other.told.push(m); if (!m.place) other.say({ ended: '', place: kept }); };
+    const q = await files(tree, again);
+    if (late) other.say({ ended: '', place: kept });
+    await q.settle();
+    eq(q.trail() + ' ' + again.scrollY + ' ' + again.location.hash + ' ' + again.list.length, 'Workspace /r /a b.txt 420 #r%2Fa%20b.txt 1', (late ? 'after the first answer' : 'at once') + ', ' + (url || 'its first address') + ':');
+  }
 });
 
 console.log(failed ? failed + ' failed' : 'all ' + n + ' ok');

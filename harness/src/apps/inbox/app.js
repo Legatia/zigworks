@@ -574,8 +574,14 @@
     throw e;
   }
 
+  // where harness's calls are: beside this page, until harness's page says
+  // otherwise; and why none can be answered any more, in that page's words
+  var base = "";
+  var shut = "";
   function load() {
-    fetch("api/inbox?state=all")
+    // (asked for nothing meanwhile)
+    if (shut) return shown === null ? say(because("The items didn't load", shut)) : undefined;
+    fetch(base + "api/inbox?state=all")
       .then(function (r) {
         return r.text().then(function (t) {
           return answered(r, t);
@@ -638,12 +644,21 @@
       if (foot) under(win.scrollY);
     });
   }
-  // harness's page has the owner's theme and says when it changes: only that
-  // page's word is taken (the one this frame is in), and only a theme's name.
+  // harness's page has the owner's theme and says when it changes; it also says
+  // that no answer can come any more, and where from after that, and it asks
+  // each page that comes into the frame where that stands (this one keeps
+  // nothing). Only that page's word is taken (the one this frame is in), and
+  // only a theme's name, and an address of harness's own.
   if (win)
     win.addEventListener("message", function (e) {
-      var name = e.source === win.parent && e.data && e.data.theme;
-      if (/^(system|bright|dark)$/.test(name)) document.documentElement.setAttribute("data-theme", name);
+      var said = (e.source === win.parent && e.data) || {};
+      if (/^(system|bright|dark)$/.test(said.theme)) document.documentElement.setAttribute("data-theme", said.theme);
+      if (typeof said.ended === "string" && said.ended !== shut) {
+        if (/^\/a\/[\w-]+\/$/.test(said.from)) base = said.from;
+        shut = said.ended;
+        poll();
+      }
+      if (said.place !== undefined && win.parent !== win) win.parent.postMessage({ place: { at: "", state: null } }, location.origin);
     });
   poll();
   setInterval(poll, 3000);

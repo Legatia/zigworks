@@ -73,13 +73,21 @@ the count.
 a row, and what was read stays. A restart ends every session and every
 link: an app opened on the desk then says "Signed out. Open the desk from
 the Gweyn Harness app.", as the desk does, and a page opened by its link
-says that the link is from an earlier start.
+says that the link is from an earlier start. What Log and Files say of a press
+then agrees with it ("Not opened: signed out."), and nothing is asked on. Once
+you are signed in again, in another tab or from the Gweyn Harness app, the
+page takes its new link by itself, and Inbox, Log and Files go on where they
+stand, with what is typed in them. An app of your own isn't loaded without
+you: "This app is from an earlier start of harness." has "Reload" beside it.
 
 **The theme.** The page and the app in its frame wear the owner's theme. A
 change made elsewhere reaches the open page with the answer its header
 reads anyway; it then tells the app: `postMessage({ theme: "dark" })`
 (`system`, `bright` or `dark`). The built-in apps listen; an app of your
-own can, and should take it from `window.parent` alone.
+own can, and should take it from `window.parent` alone. Two more such words go
+between the page and the built-in apps alone: where the app stands (its
+address and what it keeps with it), and that no answer can come any more, or
+from which address after a new start.
 
 **The order of the apps.** On the page of apps and under the desk's Apps the
 built-in ones come first, then the others by title, in the way Files orders
@@ -108,12 +116,14 @@ lines". The address then names what the page shows, and nothing opens by
 itself over what you typed.
 
 **Where Log and Files stand** when an address is come back to, by Back,
-Forward or a load of the page: where it was left. Log keeps the line or the
+Forward or a load of the page (Cmd+R, or F5): where it was left, with the open
+run or file and the filter. Log keeps the line or the
 run at the top of the window by its number, the filter's words and whether all
 runs are shown, so lines written meanwhile move nothing; if that line is no
 longer there, the nearest newer one stands in its place. It keeps them in the
-browser's history, not in the address. Files keeps how far the page was
-scrolled. A press or a scroll of yours (by the wheel or a key) before the page
+browser's history, not in the address, and harness's page keeps the same for a
+load of its own. The address opened anew, from the desk or typed, starts at
+the list. Files keeps how far the page was scrolled. A press or a scroll of yours (by the wheel or a key) before the page
 is there ends the going back; Shift alone or a sideways swipe doesn't. Where the
 row that was opened is gone by then, the focus is on the one in its place.
 

@@ -75,9 +75,18 @@
   // why the runs, the lines or a run could not be read ("": they could)
   // `away`: harness gave no answer while nothing at all had been read yet
   var trouble = { runs: "", lines: "", run: "", away: "" };
+  // the run is asked for again by itself
+  var tries = false;
+  // why the check was not made
+  var unchecked = "";
   // a run was not opened, the check was not made, because harness was gone
   var unopenedGone = false;
   var uncheckedGone = false;
+  // where harness's calls are: beside this page, until harness's page says
+  // otherwise; and why none can be answered any more, in that page's words
+  var base = "";
+  var shut = "";
+  var AWAY = "harness isn't answering.";
   // the first 300 ms are over: a first answer still out is "Loading…"
   var waited = false;
 
@@ -149,7 +158,7 @@
   // No answer came, or it broke off on its way.
   function away() {
     // (the browser's own words differ from one web view to the next)
-    var e = new Error("harness isn't answering.");
+    var e = new Error(AWAY);
     e.gone = true;
     throw e;
   }
@@ -180,7 +189,7 @@
   // something between, another shape) is not "no lines", and no finding of
   // the check: it is said, and nothing of it is shown.
   function get(path, fits) {
-    return fetch(path).then(function (r) {
+    return fetch(base + path).then(function (r) {
       return r.text().then(function (t) {
         var d = null;
         try {
@@ -195,6 +204,22 @@
     }, away);
   }
 
+  // asked again in 3 s; where no answer can come, once one can, and then at once
+  var asks = [];
+  function retry(f) {
+    var ask = {
+      go: function () {
+        var i = asks.indexOf(ask);
+        if (i < 0 || shut) return;
+        asks.splice(i, 1);
+        clearTimeout(ask.timer);
+        f();
+      },
+    };
+    ask.timer = setTimeout(ask.go, 3000);
+    asks.push(ask);
+  }
+
   function cap(s) {
     s = String(s || "");
     return s.charAt(0).toUpperCase() + s.slice(1);
@@ -203,7 +228,7 @@
   // what failed and why, as one sentence with its stop; a reason that has a
   // colon of its own is a sentence after it ("harness" keeps its small h)
   function because(what, why) {
-    why = String(why || "").trim();
+    why = String((shut && why === AWAY ? shut : why) || "").trim();
     if (!why) return what + ".";
     var stop = /[.!?…]$/.test(why) ? "" : ".";
     if (why.indexOf(": ") < 0) return what + ": " + why + stop;
@@ -755,7 +780,7 @@
   // What could not be read. Before the first read of the runs or the lines:
   // in their own line. Later: over the page's foot, so nothing moves.
   function tell() {
-    var again = " Trying again…";
+    var again = shut ? "" : " Trying again…";
     // (a list once read is read again when the reader asks for it)
     var runsLine = trouble.runs ? because("The runs didn't load", trouble.runs) + (runsRead ? "" : again) : "";
     var linesLine = trouble.lines ? because("The lines didn't load", trouble.lines) + again : "";
@@ -779,7 +804,7 @@
     if (linesLine && !unread) out.push(linesLine);
     status();
     if (out.length === 2 && trouble.runs === trouble.lines) out = [because("The log didn't load", trouble.runs) + again];
-    if (trouble.run) out.push(trouble.run);
+    if (trouble.run) out.push(because("Not opened", trouble.run) + (tries ? again : ""));
     var line = out.join(" ");
     if (lost.textContent !== plain(line)) say(lost, line);
     lost.hidden = !line;
@@ -1090,7 +1115,7 @@
         trouble.away = e.gone && !runsRead && !loaded ? e.message : "";
         tell();
         runsStale = true;
-        if (!runsRead) setTimeout(showRuns, 3000);
+        if (!runsRead) retry(showRuns);
         begin();
       });
   }
@@ -1119,6 +1144,7 @@
     } catch (_) {
       // (a web view that keeps no history for a frame: "All lines" still leads back)
     }
+    tellPlace();
   }
 
   // The place in the page is kept with its address in the frame's history, as
@@ -1159,12 +1185,40 @@
     ["keydown", "pointerdown", "click", "wheel", "touchmove"].forEach(function (kind) {
       document.addEventListener(kind, elsewhere, { capture: true, passive: true });
     });
-    come(win.history && win.history.state);
-    if (entry) {
-      runsAll = entry.all === true;
-      // (a run opens over the filter of all lines)
-      filter.value = String((asksFor() ? entry.typed : entry.words) || "");
+    starts(win.history && win.history.state);
+  }
+  // the page's first drawing: as it was left
+  function starts(kept) {
+    come(kept);
+    if (!entry) return;
+    runsAll = entry.all === true;
+    // (a run opens over the filter of all lines)
+    filter.value = String((asksFor() ? entry.typed : entry.words) || "");
+  }
+  // A load of harness's page gives this frame its first address again, so that
+  // page keeps where this one stands, and tells it to each page that comes into
+  // the frame. Until it has, it is told nothing. The browser's own address is
+  // the better one, where it kept that (Back and Forward).
+  var heard = false;
+  function tellPlace(word) {
+    if (!win || win.parent === win || !(heard || word)) return;
+    try {
+      win.parent.postMessage(word || { place: { at: location.hash || "", state: win.history.state } }, location.origin);
+    } catch (_) {}
+  }
+  function given(kept) {
+    var first = !heard;
+    heard = true;
+    if (first && kept && /^(#run-\d+)?$/.test(kept.at) && !win.history.state && (!asksFor() || location.hash === kept.at)) {
+      try {
+        win.history.replaceState(kept.state || null, "", kept.at || "#");
+      } catch (_) {}
+      if (runsRead || loaded || run) {
+        if (kept.state && asksFor() && !run) filter.value = String(kept.state.typed || "");
+        returned(kept.state);
+      } else starts(kept.state);
     }
+    tellPlace();
   }
   // the page as it stands, to be come back to
   function stands() {
@@ -1191,6 +1245,7 @@
       if (at == null) win.history.replaceState(s, "");
       else win.history.replaceState(s, "", at);
     } catch (_) {}
+    tellPlace();
   }
   function soon() {
     clearTimeout(keeping);
@@ -1340,12 +1395,13 @@
         var on = how !== "press" && (e.gone || e.failed) && asksFor() === rid;
         if (!on) opening = 0;
         unopenedGone = !!e.gone && !on;
-        trouble.run = because("Not opened", e.message) + (on ? " Trying again…" : "");
+        trouble.run = e.message;
+        tries = on;
         tell();
         if (on)
-          setTimeout(function () {
+          retry(function () {
             if (mine === asked) openRun(rid, how, mine);
-          }, 3000);
+          });
       });
   }
 
@@ -1372,6 +1428,7 @@
         offer(got);
         if (uncheckedGone) {
           uncheckedGone = false;
+          unchecked = "";
           verified.className = "";
           verified.textContent = "";
         }
@@ -1408,7 +1465,7 @@
         trouble.away = e.gone && !runsRead && !loaded ? e.message : "";
         tell();
         redate();
-        setTimeout(follow, 3000);
+        retry(follow);
       });
   }
 
@@ -1491,28 +1548,38 @@
     if (e.target && e.target.getAttribute && e.target.getAttribute("data-run")) stop(e.target);
   });
   if (win) win.addEventListener("resize", fit);
+  // the page as it was left, with the address it is at by now
+  function returned(kept) {
+    var rid = asksFor();
+    come(kept);
+    // (the list of runs is the same over every run and over all lines)
+    if (entry && runsAll !== (entry.all === true)) {
+      runsAll = entry.all === true;
+      if (runsRead) drawRuns(true);
+    }
+    if (rid && !(run && run.rid === rid)) openRun(rid, "back");
+    else if (!rid && run) close(true);
+    else {
+      // (it shows that: a run asked for meanwhile is let go, and why another didn't open goes with it)
+      forget();
+      if (entry && filter.value !== entry.words) {
+        filter.value = entry.words;
+        take();
+        draw();
+      }
+      if (run || loaded) putBack();
+    }
+  }
   if (win)
     win.addEventListener("popstate", function (e) {
-      var rid = asksFor();
-      come(e.state);
-      // (the list of runs is the same over every run and over all lines)
-      if (entry && runsAll !== (entry.all === true)) {
-        runsAll = entry.all === true;
-        if (runsRead) drawRuns(true);
-      }
-      if (rid && !(run && run.rid === rid)) openRun(rid, "back");
-      else if (!rid && run) close(true);
-      else {
-        // (it shows that: a run asked for meanwhile is let go, and why another didn't open goes with it)
-        forget();
-        if (entry && filter.value !== entry.words) {
-          filter.value = entry.words;
-          take();
-          draw();
-        }
-        if (run || loaded) putBack();
-      }
+      returned(e.state);
+      tellPlace();
     });
+  function sayUnchecked() {
+    verified.className = "bad";
+    verified.textContent = "";
+    verified.append(say(el("span"), because("Not checked", unchecked)));
+  }
   // The button keeps its name and the focus while it checks; what the check
   // found is said beside it.
   verify.addEventListener("click", function (e) {
@@ -1522,6 +1589,7 @@
     verified.className = "";
     verified.textContent = "Checking…";
     found = null;
+    unchecked = "";
     uncheckedGone = false;
     get("api/log/verify", checked)
       .then(function (d) {
@@ -1530,9 +1598,8 @@
       })
       .catch(function (e) {
         uncheckedGone = !!e.gone;
-        verified.className = "bad";
-        verified.textContent = "";
-        verified.append(say(el("span"), because("Not checked", e.message)));
+        unchecked = e.message;
+        sayUnchecked();
       })
       .then(function () {
         verify.setAttribute("aria-disabled", "false");
@@ -1545,15 +1612,32 @@
     status();
     if (!runsRead && !runsState.textContent) runsState.textContent = "Loading…";
   }, 300);
-  // harness's page has the owner's theme and says when it changes: only that
-  // page's word is taken (the one this frame is in), and only a theme's name.
+  // harness's page has the owner's theme and says when it changes; it also says
+  // that no answer can come any more, and where from after that; and where this
+  // page stood. Only that page's word is taken (the one this frame is in), and
+  // only a theme's name, and an address of harness's own.
   if (win)
     win.addEventListener("message", function (e) {
-      var name = e.source === win.parent && e.data && e.data.theme;
-      if (/^(system|bright|dark)$/.test(name)) document.documentElement.setAttribute("data-theme", name);
+      var said = (e.source === win.parent && e.data) || {};
+      if (/^(system|bright|dark)$/.test(said.theme)) document.documentElement.setAttribute("data-theme", said.theme);
+      if (typeof said.ended === "string") setShut(said.ended, said.from);
+      if (said.place !== undefined) given(said.place);
     });
+  function setShut(why, from) {
+    if (/^\/a\/[\w-]+\/$/.test(from)) base = from;
+    if (why === shut) return;
+    shut = why;
+    // (what was said stays until there is an answer)
+    if (!shut)
+      return asks.slice().forEach(function (ask) {
+        ask.go();
+      });
+    tell();
+    if (unchecked) sayUnchecked();
+  }
   lines.tabIndex = -1;
   title.tabIndex = -1;
   news();
   showRuns();
+  tellPlace({ place: null });
 })();

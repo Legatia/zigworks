@@ -2002,9 +2002,9 @@ test "the_built_in_apps_say_what_failed_in_its_colour_and_what_hides_text_as_its
             try expectHas(js, "put(el(\"span\", \"name\"), e.name)");
             try expectHas(js, "put(el(\"span\", \"here\"), label)");
             try expectHas(js, "put(el(\"span\"), line)");
-            try expectHas(js, "fetch(\"api/files?path=\" + encodeURIComponent(path), { signal: stop.signal })");
+            try expectHas(js, "fetch(base + \"api/files?path=\" + encodeURIComponent(path), { signal: stop.signal })");
             try expectHas(js, "c.setAttribute(\"data-is\", hidden);");
-            try expectHas(js, "(e.gone ? \" Trying again…\" : \"\")");
+            try expectHas(js, "(refusal.gone && !shut ? \" Trying again…\" : \"\")");
         } else if (std.mem.eql(u8, b.name, "log")) {
             try expectHas(js, "\"The newest \" + RUNS + \" runs\"");
             try expectHas(js, "\", no match\"");
@@ -2182,12 +2182,12 @@ test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_sy
     try expectHas(files_js, "if (data.links) facts.push(count(data.links, \"link\", \"links\") + \", not shown\");");
     // a picture's clear parts stand on two greys, in every theme
     try expectHas(@embedFile("apps/common/style.css"), "repeating-conic-gradient(#A6A6A6 0 25%, #616161 0 50%)");
-    try expectHas(files_js, "because(from === null && !path ? \"The folder didn't load\" : \"Not shown\", e.message)");
+    try expectHas(files_js, "what: from === null && !path ? \"The folder didn't load\" : \"Not shown\", why: e.message");
     // while nothing has been read yet the Inbox says what went wrong itself
     try expectHas(inbox_js, "if (e.gone && shown !== null) {");
     // and so does the Log, in one sentence for its two lists; no answer is said in harness's words, not the browser's
     try expectHas(@embedFile("apps/log/app.js"), "runsLine = because(\"The log didn't load\", trouble.away) + again;");
-    for ([_][]const u8{ files_js, inbox_js, @embedFile("apps/log/app.js") }) |js| try expectHas(js, "new Error(\"harness isn't answering.\")");
+    for ([_][]const u8{ files_js, inbox_js, @embedFile("apps/log/app.js") }) |js| try expectHas(js, "\"harness isn't answering.\"");
     for (builtins) |b| {
         const css = b.file("style.css").?;
         const contrast = std.mem.indexOf(u8, css, "@media (forced-colors: active) {").?;
@@ -2453,7 +2453,7 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(log_js, "    else go(b || filter);");
     try expectHas(files_js, "if (!document.hasFocus()) return;");
     // what is open is read again, but not a path that is refused: each such call is a line of the log
-    try expectHas(files_js, "if (here === null || waits || barred || rereads === asked || document.hidden) return;");
+    try expectHas(files_js, "if (here === null || waits || barred || shut || rereads === asked || document.hidden) return;");
     try expectHas(files_js, "setInterval(reread, 20000);");
     // rows that moved because the line over them wraps wait as well
     try expectHas(files_js, "if (page || other || entries.getBoundingClientRect().top !== first) hold(page);");
@@ -2486,9 +2486,14 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(shell_js, "wear(d.theme);");
     try expectHas(shell_js, "frame.contentWindow.postMessage({ theme: theme }, \"*\");");
     for ([_][]const u8{ log_js, files_js, inbox_js }) |js| {
-        try expectHas(js, "var name = e.source === win.parent && e.data && e.data.theme;");
-        try expectHas(js, "if (/^(system|bright|dark)$/.test(name)) document.documentElement.setAttribute(\"data-theme\", name);");
+        try expectHas(js, "var said = (e.source === win.parent && e.data) || {};");
+        try expectHas(js, "if (/^(system|bright|dark)$/.test(said.theme)) document.documentElement.setAttribute(\"data-theme\", said.theme);");
+        // and where harness's calls are after a new start: an address of harness's own, no other
+        try expectHas(js, "if (/^\\/a\\/[\\w-]+\\/$/.test(");
     }
+    // that page says where the app stands to the frame of harness's own apps alone, and takes that frame's word alone
+    try expectHas(shell_js, "return !!frame && !frame.getAttribute(\"data-app\");");
+    try expectHas(shell_js, "if (!ours() || e.source !== frame.contentWindow || ");
 }
 
 test "a_failure_in_the_desks_bar_is_whole_and_written_once" {
