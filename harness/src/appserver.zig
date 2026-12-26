@@ -2002,9 +2002,9 @@ test "the_built_in_apps_say_what_failed_in_its_colour_and_what_hides_text_as_its
             try expectHas(js, "put(el(\"span\", \"name\"), e.name)");
             try expectHas(js, "put(el(\"span\", \"here\"), label)");
             try expectHas(js, "put(el(\"span\"), line)");
-            try expectHas(js, "fetch(\"api/files?path=\" + encodeURIComponent(path), { signal: stop.signal })");
+            try expectHas(js, "fetch(base + \"api/files?path=\" + encodeURIComponent(path), { signal: stop.signal })");
             try expectHas(js, "c.setAttribute(\"data-is\", hidden);");
-            try expectHas(js, "(e.gone ? \" Trying again…\" : \"\")");
+            try expectHas(js, "(refusal.gone && !shut ? \" Trying again…\" : \"\")");
         } else if (std.mem.eql(u8, b.name, "log")) {
             try expectHas(js, "\"The newest \" + RUNS + \" runs\"");
             try expectHas(js, "\", no match\"");
@@ -2182,12 +2182,12 @@ test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_sy
     try expectHas(files_js, "if (data.links) facts.push(count(data.links, \"link\", \"links\") + \", not shown\");");
     // a picture's clear parts stand on two greys, in every theme
     try expectHas(@embedFile("apps/common/style.css"), "repeating-conic-gradient(#A6A6A6 0 25%, #616161 0 50%)");
-    try expectHas(files_js, "because(from === null && !path ? \"The folder didn't load\" : \"Not shown\", e.message)");
+    try expectHas(files_js, "what: from === null && !path ? \"The folder didn't load\" : \"Not shown\", why: e.message");
     // while nothing has been read yet the Inbox says what went wrong itself
     try expectHas(inbox_js, "if (e.gone && shown !== null) {");
     // and so does the Log, in one sentence for its two lists; no answer is said in harness's words, not the browser's
     try expectHas(@embedFile("apps/log/app.js"), "runsLine = because(\"The log didn't load\", trouble.away) + again;");
-    for ([_][]const u8{ files_js, inbox_js, @embedFile("apps/log/app.js") }) |js| try expectHas(js, "new Error(\"harness isn't answering.\")");
+    for ([_][]const u8{ files_js, inbox_js, @embedFile("apps/log/app.js") }) |js| try expectHas(js, "\"harness isn't answering.\"");
     for (builtins) |b| {
         const css = b.file("style.css").?;
         const contrast = std.mem.indexOf(u8, css, "@media (forced-colors: active) {").?;
@@ -2453,7 +2453,7 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(log_js, "    else go(b || filter);");
     try expectHas(files_js, "if (!document.hasFocus()) return;");
     // what is open is read again, but not a path that is refused: each such call is a line of the log
-    try expectHas(files_js, "if (here === null || waits || barred || rereads === asked || document.hidden) return;");
+    try expectHas(files_js, "if (here === null || waits || barred || shut || rereads === asked || document.hidden) return;");
     try expectHas(files_js, "setInterval(reread, 20000);");
     // rows that moved because the line over them wraps wait as well
     try expectHas(files_js, "if (page || other || entries.getBoundingClientRect().top !== first) hold(page);");
@@ -2486,9 +2486,14 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(shell_js, "wear(d.theme);");
     try expectHas(shell_js, "frame.contentWindow.postMessage({ theme: theme }, \"*\");");
     for ([_][]const u8{ log_js, files_js, inbox_js }) |js| {
-        try expectHas(js, "var name = e.source === win.parent && e.data && e.data.theme;");
-        try expectHas(js, "if (/^(system|bright|dark)$/.test(name)) document.documentElement.setAttribute(\"data-theme\", name);");
+        try expectHas(js, "var said = (e.source === win.parent && e.data) || {};");
+        try expectHas(js, "if (/^(system|bright|dark)$/.test(said.theme)) document.documentElement.setAttribute(\"data-theme\", said.theme);");
+        // and where harness's calls are after a new start: an address of harness's own, no other
+        try expectHas(js, "var to = /^\\/a\\/[\\w-]+\\/$/.test(");
     }
+    // that page says where the app stands to the frame of harness's own apps alone, and takes that frame's word alone
+    try expectHas(shell_js, "return !!frame && !frame.getAttribute(\"data-app\");");
+    try expectHas(shell_js, "if (!ours() || e.source !== frame.contentWindow || ");
 }
 
 test "a_failure_in_the_desks_bar_is_whole_and_written_once" {
@@ -3907,14 +3912,32 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
 test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_view" {
     const js = deskFile("float.js").?;
     const css = deskFile("float.css").?;
-    // the first and the last line of the title, the text and the draft must
-    // each have been in view, in every box that clips them and not under a
+    // the title, the text and the draft must each have been in view from the
+    // first line to the last, in every box that clips them and not under a
     // faded foot, before an answer that allows something takes a press
-    try expectHas(js, "ends = [title, ...texts].map((d) => [d, letters(d)]);");
-    try expectHas(js, "unseen = !!row.querySelector(\".allows\") && ends.some(([d, two]) => two.some((r, i) => !read.seen.has(d.dataset.k + i)));");
+    try expectHas(js, "readings = [title, ...texts].map(textOf);");
+    try expectHas(js, "unseen = !!row.querySelector(\".allows\") && readings.some((x) => !x.read);");
     try expectHas(js, "  for (const p of boxes) {");
-    try expectHas(js, "[top, foot, left, right] = view(d, part, $(\"need\"));");
-    try expectHas(js, "return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1 && x >= left - 1 && x <= right + 1;");
+    try expectHas(js, "const v = view(x.d, part, $(\"need\"));");
+    try expectHas(js, "if (b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1) return 0;");
+    try expectHas(js, "return x >= v[2] - 1 && x <= v[3] + 1;");
+    try expectHas(js, "const inView = (b, v) => !sideOf(b, v) && across(b, v);");
+    // as in the bar over an app: which letters were in view is kept, not how
+    // far down; what lies between two looks was read only where the owner
+    // scrolled over it, not where the page, the Tab key or another size of
+    // the window did. The first and the last letter were each in view at a
+    // look of their own, and a text carried wholly past was not read
+    // (tools/test-app-pages.mjs runs these rules)
+    try expectHas(js, "x.head ||= inView(placeOf(x, x.first), v);");
+    try expectHas(js, "x.foot ||= inView(placeOf(x, x.last), v);");
+    try expectHas(js, "if (now[0] > now[1]) return void (x.was = null);");
+    try expectHas(js, "if (was && was.jumps === jumps) now = [Math.min(was.from, now[0]), Math.max(was.to, now[1])];");
+    try expectHas(js, "x.read = x.head && x.foot && now[0] <= x.first && now[1] >= x.last;");
+    try expectHas(js, "window.addEventListener(\"resize\", () => {\n  // (its lines break elsewhere, and the browser moves them)\n  jumps++;");
+    try expectHas(js, "  if (showing) jumps++;\n  readings.forEach(readText);");
+    try expectHas(js, "  if (rolls() !== from) jumps++;\n  look();");
+    // (nothing goes by the eye in less room than a line needs)
+    try expectHas(js, "if (foot - top < 18) return void (x.was = null);");
     // a line is judged once per frame, where it is drawn; what stood in view
     // between two steps of a drawing was seen by nobody
     const look = std.mem.indexOf(u8, js, "function look() {").?;
@@ -3926,7 +3949,7 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try expectHas(js, "for (const on of [\"resize\", \"scroll\"]) visualViewport.addEventListener(on, () => { ownRoll(); look(); });");
     // a character that isn't drawn is no letter; a text without any is its box
     try expectHas(js, "const LETTER = /[^\\s\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}]/u;");
-    try expectHas(js, "  if (!end) return [d];");
+    try expectHas(js, "if (x.first < 0) return void (x.read = !x.d.offsetHeight || inView(x.d.getBoundingClientRect(), v));");
     // nothing is in view while the page isn't shown; shown again, it is asked
     try expectHas(js, "foot = document.visibilityState === \"visible\" ? Math.min(innerHeight, v.offsetTop + v.height) : -9;");
     try expectHas(js, "document.addEventListener(\"visibilitychange\", look);");
@@ -3945,7 +3968,7 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try expectHas(js[hid..][0..260], "    settle();");
     try expectHas(js[hid..][0..260], "    return tell(UNSIGHTED);");
     try expectHas(js, "return high > 0 && wide > 0 && high * wide >= r.height * r.width / 2;");
-    try expectHas(js, "  if (missing) return;");
+    try expectHas(js, "  if (readings.some((x) => !x.read)) return;");
     try expectHas(js, "  unseen = false;");
     // one meaning in both windows: the desk's own list and its sentence
     for ([_][]const u8{
@@ -3961,7 +3984,8 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try expectHas(js, "const wordsOf = (it) => JSON.stringify([it.title, it.body, it.draft, it.choices]);");
     // what was read of an item is its own, and kept only while harness lists
     // it with these words
-    try expectHas(js, "    if (!read || !sameWords(read.item, it)) kept.set(it.id, read = { item: it, seen: new Set(), tops: {} });");
+    try expectHas(js, "    if (!read || !sameWords(read.item, it)) kept.set(it.id, read = { item: it, notes: new Map(), tops: {} });");
+    try expectHas(js, "read.notes.set(d.dataset.k, Object.assign(x, { seen, head, foot, read: all }));");
     try expectHas(js, "  for (const [id, k] of kept) if (!S.items.some((it) => sameWords(it, k.item))) kept.delete(id);");
     // "Show all" stands outside what scrolls, and lies over its foot; a
     // reply that leaves the item no room goes
@@ -3977,7 +4001,7 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     const focus_end = std.mem.indexOfPos(u8, js, focus, "\n}").?;
     try expectHas(js[focus..focus_end], "e.focus({ preventScroll: true });");
     try expectHas(js[focus..focus_end], "if (!e.matches(\":focus-visible\")) return;");
-    try expectHas(js[focus..focus_end], "if (at() !== was) settle();");
+    try expectHas(js[focus..focus_end], "if (at() === was) return;\n  jumps++;\n  settle();");
     try t.expectEqual(1, std.mem.count(u8, js, ".focus("));
 }
 

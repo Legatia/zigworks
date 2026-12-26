@@ -1741,6 +1741,8 @@ pub const Core = struct {
         try Io.Dir.cwd().createDirPath(io, c.paths.log_dir);
         c.log = try log_mod.Log.open(gpa, io, c.paths.log);
         errdefer c.log.close();
+        // before this start writes a line, and its status over the last one's
+        const lost_at = c.checkLogAgainstStatus();
         try c.log.setSecrets(c.secret_list);
         // persona.md: never stops harness (it falls back and says why)
         c.persona = .{};
@@ -2062,7 +2064,6 @@ pub const Core = struct {
         c.loadInstances();
         // the jobs kept: one cut off by the stop runs again or has failed
         c.loadJobs();
-        c.checkLogAgainstStatus();
         // objects no snapshot names, and snapshots past their folder's count
         if (Io.Dir.cwd().statFile(io, c.paths.snapshots, .{})) |_| {
             var scratch: std.heap.ArenaAllocator = .init(gpa);
@@ -2083,7 +2084,10 @@ pub const Core = struct {
         c.sandboxDefaultUpgrade();
         c.sandboxMissingLine();
         try c.log.write(.config, false, .{ .event = "start", .pid = pidNumber() });
-        // the status says who holds the folder now, not who held it last
+        // the status says who holds the folder now, not who held it last;
+        // and which line the log ends with, so a loss found above is told
+        // just before (a start that ended earlier leaves it to the next one)
+        if (lost_at) |l| c.noticeLogLoss(l);
         c.writeStatus() catch {};
         c.mcp_arena = .init(gpa);
         c.mcp_tools = &.{};
@@ -2830,18 +2834,36 @@ pub const Core = struct {
         try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = c.paths.status, .data = s });
     }
 
-    fn checkLogAgainstStatus(c: *Core) void {
+    /// Whether the log still has the line the last status names. A new
+    /// home, one without a status and a log that grew past that line (an
+    /// unclean stop) are fine; else its last lines were cut off, or never
+    /// reached the disk: a line of its own says so, for the next status
+    /// names the log's end as it is now, and so does a notice in main
+    /// (`noticeLogLoss`). Returns that line's number and when.
+    fn checkLogAgainstStatus(c: *Core) ?LogLoss {
         var buf: [256]u8 = undefined;
-        const got = Io.Dir.cwd().readFile(c.io, c.paths.status, &buf) catch return;
-        const i = std.mem.indexOf(u8, got, "\nlog ") orelse return;
-        const h = std.mem.trim(u8, got[i + 5 ..], " \n");
-        // the log may have grown after the last status (an unclean stop);
-        // only a log that no longer contains that point is a warning
-        if (h.len == 64 and !(c.log.contains(h[0..64]) catch true)) {
-            c.log.write(.config, false, .{ .event = "the log does not end where the last run left it", .expected = h }) catch {};
-            c.pending_warning = "Warning: the action log changed while harness was not running. Run `harness log verify`.";
-        }
+        const noted = log_mod.statusLogHash(Io.Dir.cwd().readFile(c.io, c.paths.status, &buf) catch return null) orelse return null;
+        if (c.log.contains(&noted) catch true) return null;
+        // (one that can't be written: the next that can has its number)
+        const seq = c.log.writeSeq(.config, false, .{ .event = "lines missing before this one", .why = "the log ended before the last line harness noted", .expected = @as([]const u8, &noted) }) catch c.log.lastLine().seq + 1;
+        return .{ .line = seq, .at = util.nowSeconds(c.io) };
     }
+
+    /// Lines gone from the log's end: the line that says so, and when.
+    const LogLoss = struct { line: u64, at: i64 };
+
+    /// The notice of it waits for a chat where this start has none (one
+    /// command), and names that line and when, so that a second loss is
+    /// said too.
+    fn noticeLogLoss(c: *Core, lost: LogLoss) void {
+        var tb: [20]u8 = undefined;
+        const iso = util.isoTime(&tb, c.zone().local(lost.at));
+        var text: [160]u8 = undefined;
+        c.notice(by_log, "log", std.fmt.bufPrint(&text, "Lines of the log are missing before line {d} ({s} {s}): it ended before the last line harness noted.", .{ lost.line, iso[0..10], iso[11..19] }) catch unreachable, false);
+    }
+
+    /// Who the notice of missing log lines is from.
+    const by_log = "harness:log";
 
     // ---- talking to the owner ----
 
@@ -14441,10 +14463,11 @@ pub const Core = struct {
     /// Who the one-time notices of an upgrade are from.
     pub const upgrade_by = "harness:upgrade";
 
-    /// A one-time notice of an upgrade (what was moved, or could not be):
-    /// kept in state/notices until it reaches main (and the desk through
-    /// it), so a stop or a failed send loses none, and said once. Sent now
-    /// when a channel is attached; else at `attach`, or by the tick.
+    /// A one-time notice (what an upgrade moved or could not move, lines
+    /// the log lost): kept in state/notices until it reaches main (and the
+    /// desk through it), so a stop or a failed send loses none, and said
+    /// once. Sent now when a channel is attached; else at `attach`, or by
+    /// the tick.
     fn notice(c: *Core, by: []const u8, label: []const u8, text: []const u8, private: bool) void {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
@@ -16241,7 +16264,7 @@ pub const Core = struct {
             }
             const allowed = eql(u8, decision, "allow");
             if (!allowed) w.refused += 1;
-            c.log.write(.gate, w.private, .{ .run = w.label, .by = w.who.by, .agent = w.who.agent, .tool = "worker", .kind = call.kind, .decision = decision, .why = why, .arg = util.cut(subject, 2000) }) catch {};
+            c.log.write(.gate, w.private, .{ .run = w.label, .by = w.who.by, .agent = w.who.agent, .tool = "worker", .call = call.kind, .decision = decision, .why = why, .arg = util.cut(subject, 2000) }) catch {};
             return allowed;
         }
     };
@@ -21721,8 +21744,21 @@ pub const Core = struct {
     fn appLog(c: *Core, a: std.mem.Allocator, call: appserver.Call) !appserver.Answer {
         const p = call.path;
         if (std.mem.eql(u8, p, "log/verify")) {
-            const v = log_mod.verify(c.io, c.paths.log) catch |e| return appErr(a, .internal_server_error, @errorName(e));
-            return .{ .body = try std.fmt.allocPrint(a, "{{\"ok\":{},\"lines\":{d},\"broken_at\":{d}}}", .{ v.broken_at == null, v.lines, v.broken_at orelse 0 }) };
+            // the last line harness wrote, from before the file is read: what
+            // comes meanwhile is only more
+            const end = c.log.lastLine();
+            const v = log_mod.verifyTo(c.io, c.paths.log, &end.hash) catch |e| switch (e) {
+                // the file removed: all of it is missing
+                error.FileNotFound => log_mod.Verdict{ .lines = 0, .broken_at = null, .last = log_mod.zero_hash },
+                else => return appErr(a, .internal_server_error, @errorName(e)),
+            };
+            const missing = v.broken_at == null and !v.has;
+            var out: std.ArrayList(u8) = .empty;
+            try out.print(a, "{{\"ok\":{},\"lines\":{d},\"broken_at\":{d},\"missing\":{},\"wrote\":{d}", .{ v.broken_at == null and !missing, v.lines, v.broken_at orelse 0, missing, end.seq });
+            // (where no line can be read, the one before it)
+            if (v.broken_at) |n| if (try c.brokenLine(a, if (v.unread) n - 1 else n)) |line| try out.print(a, "{s},\"line\":{s}", .{ if (v.unread) ",\"after\":true" else "", line });
+            try out.append(a, '}');
+            return .{ .body = try c.masks.scrubAlloc(a, out.items) };
         }
         if (std.mem.eql(u8, p, "log/runs")) {
             const text = Io.Dir.cwd().readFileAlloc(c.io, c.paths.log, a, .limited(256 << 20)) catch "";
@@ -21778,6 +21814,18 @@ pub const Core = struct {
         // the log's end: what a viewer asks for is its newest lines
         const text = session.tail(c.io, a, c.paths.log, 4 << 20) catch "";
         return .{ .body = try c.masks.scrubAlloc(a, try c.linesJson(a, text, after, limit)) };
+    }
+
+    /// The line in the log file's place `n` (from 1) as the pages get it;
+    /// null when what stands there is none of the log's.
+    fn brokenLine(c: *Core, a: std.mem.Allocator, n: u64) !?[]const u8 {
+        if (n == 0) return null;
+        const text = Io.Dir.cwd().readFileAlloc(c.io, c.paths.log, a, .limited(256 << 20)) catch return null;
+        var it = std.mem.splitScalar(u8, text, '\n');
+        for (1..n) |_| _ = it.next() orelse return null;
+        const line = std.mem.trimEnd(u8, it.next() orelse return null, "\r");
+        if (log_mod.seqOf(line) == null or jv.parse(a, line) == null) return null;
+        return (try session.titled(a, text, &.{line}, &c.masks))[0];
     }
 
     /// `,"utc_offset":MIN,"utc_changes":[[UTC,MIN],...]`: the owner's
@@ -24665,7 +24713,7 @@ const InstRun = struct {
                 try r.save();
                 const wt = r.st.wait;
                 r.journal(.{ .step = s.name, .try_n = try_n, .event = "wait", .text = try std.fmt.allocPrint(r.a, "{s}{s}", .{ @tagName(wt.kind), if (wt.item != 0) try std.fmt.allocPrint(r.a, " item {d}", .{wt.item}) else "" }) });
-                r.c.log.write(.workflow, false, .{ .instance = r.id, .event = "wait", .step = s.name, .kind = @tagName(wt.kind), .until = if (wt.until != 0) @as(?i64, wt.until) else null, .item = if (wt.item != 0) @as(?u64, wt.item) else null, .trigger = if (wt.trigger.len > 0) @as(?[]const u8, wt.trigger) else null }) catch {};
+                r.c.log.write(.workflow, false, .{ .instance = r.id, .event = "wait", .step = s.name, .waits_on = @tagName(wt.kind), .until = if (wt.until != 0) @as(?i64, wt.until) else null, .item = if (wt.item != 0) @as(?u64, wt.item) else null, .trigger = if (wt.trigger.len > 0) @as(?[]const u8, wt.trigger) else null }) catch {};
                 return false;
             },
             .ok => |value| {
@@ -25269,7 +25317,7 @@ const InstRun = struct {
             r.st.wait = .{ .kind = .day, .until = until, .since = r.c.now() };
             try r.save();
             r.journal(.{ .step = s.name, .try_n = r.st.try_n, .event = "wait", .text = "agent steps a day are used up: tomorrow" });
-            r.c.log.write(.workflow, false, .{ .instance = r.id, .event = "wait", .step = s.name, .kind = "day", .until = until }) catch {};
+            r.c.log.write(.workflow, false, .{ .instance = r.id, .event = "wait", .step = s.name, .waits_on = "day", .until = until }) catch {};
             return .later;
         }
         return .{ .go = def };
@@ -26495,6 +26543,8 @@ const Recorder = struct {
     audio: []const u8 = "OggS-test-audio",
     fetched: usize = 0,
     file_fail: ?anyerror = null,
+    /// The document that is refused while set, by its name.
+    doc_refused: ?[]const u8 = null,
     /// How often "typing" was shown.
     typed: usize = 0,
     /// Called with each text sent (send and rich), once it is recorded and
@@ -26696,6 +26746,7 @@ const Recorder = struct {
         r.mutex.lockUncancelable(t.io);
         defer r.mutex.unlock(t.io);
         if (r.fail) |e| return e;
+        if (r.doc_refused) |n| if (std.mem.eql(u8, n, name)) return error.TelegramRefused;
         try r.note(place, try std.fmt.allocPrint(t.allocator, "DOC {s} ({d} bytes)", .{ name, data.len }));
         r.next_text += 1;
         return r.next_text;
@@ -27761,6 +27812,49 @@ test "an_attachment_outside_the_workspace_or_holding_a_stored_secret_is_refused"
         t.io.sleep(.fromMilliseconds(20), .awake) catch {};
     } else "";
     try t.expect(std.mem.indexOf(u8, last, "\"files\":\"flats.csv\"") != null);
+}
+
+test "the_log_says_how_many_files_of_a_message_arrived" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    for ([_][]const u8{ "a.pdf", "b.pdf", "c.pdf" }) |n| try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.workspace, n }), .data = "%PDF" });
+    // the second is refused: the third isn't sent either
+    f.rec.doc_refused = "b.pdf";
+    try f.e.script(1, model.toolReply("tu_1", "send", "{\"text\":\"Here are the quotes.\",\"files\":[\"a.pdf\",\"b.pdf\",\"c.pdf\"]}"));
+    try f.e.script(2, model.toolReply("tu_2", "send", "{\"text\":\"Here is the quote.\",\"files\":[\"b.pdf\"]}"));
+    try f.e.script(3, model.toolReply("tu_3", "send", "{\"text\":\"The other one.\",\"files\":[\"c.pdf\"]}"));
+    try f.e.script(4, model.textReply("That is all."));
+    try f.core.startWorker();
+    try f.core.handleText("send me the quotes");
+    try f.rec.waitFor("That is all.");
+    const sends = try sendLines(&f);
+    // (these fields, in this form, are what test-app-pages.mjs gives the Log app)
+    try expectHas(sends[0], "\"text\":\"Here are the quotes.\",\"after\":null,\"files\":\"a.pdf, b.pdf, c.pdf\",\"files_sent\":1,\"files_total\":3,\"buttons\":null,\"final\":false,\"implicit\":false,\"delivered\":false,");
+    try expectHas(sends[0], "\"parts\":1,\"why\":\"b.pdf was not delivered (TelegramRefused)\"");
+    try expectHas(sends[1], "\"files\":\"b.pdf\",\"files_sent\":0,\"files_total\":1,");
+    // one that arrived whole needs no count
+    try expectHas(sends[2], "\"files\":\"c.pdf\",\"files_sent\":null,\"files_total\":null,");
+    try expectHas(sends[2], "\"delivered\":true");
+}
+
+test "the_count_of_the_files_that_arrived_is_said_of_a_private_message_too" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    for ([_][]const u8{ "a.pdf", "b.pdf" }) |n| try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.workspace, n }), .data = "%PDF" });
+    f.rec.doc_refused = "b.pdf";
+    _ = try f.core.command(a, "/private on");
+    try f.e.script(1, model.toolReply("tu_1", "send", "{\"text\":\"Here are the quotes.\",\"files\":[\"a.pdf\",\"b.pdf\"]}"));
+    try f.e.script(2, model.textReply("That is all."));
+    try f.core.startWorker();
+    try f.core.handleText("send me the quotes");
+    try f.rec.waitFor("That is all.");
+    const sends = try sendLines(&f);
+    try expectHas(sends[0], "\"files\":{\"bytes\":12,");
+    try expectHas(sends[0], "\"files_sent\":1,\"files_total\":2,");
 }
 
 test "a_file_in_a_folder_the_run_may_not_read_is_not_posted" {
@@ -30004,14 +30098,171 @@ test "log_that_grew_after_the_last_status_is_not_a_warning" {
     }
     f.core = try Core.open(t.allocator, t.io, home, .{});
     try t.expectEqual(null, f.core.pending_warning);
-    f.core.close();
-    // a status hash that is nowhere in the log is a warning
-    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.status, .data = "pid 1\ntick 2026-11-19T00:00:00Z\nlog abababababababababababababababababababababababababababababababab\n" });
-    f.core = try Core.open(t.allocator, t.io, home, .{});
-    try t.expect(f.core.pending_warning != null);
+    try t.expectEqualStrings("", fileText(&f, f.core.notices.path));
     f.core.close();
     f.rec.deinit();
     f.e.deinit();
+}
+
+test "a_start_says_that_lines_are_missing_from_the_end_of_the_log" {
+    const event = "\"kind\":\"config\",\"event\":\"lines missing before this one\",\"why\":\"the log ended before the last line harness noted\",\"expected\":\"";
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    const a = f.e.arena.allocator();
+    const p = try Paths.init(a, f.home);
+    // a new home has nothing to compare
+    try t.expectEqualStrings("", fileText(&f, f.core.notices.path));
+    try t.expectEqual(0, countOf(try logText(&f), event));
+    // what a stop leaves: the log `cut` lines short (and `torn`: half of the
+    // next one is there), as an edit or a lost disk write would
+    const Case = struct { cut: usize, torn: bool = false, status: bool = true, gone: bool = false, missing: bool };
+    for ([_]Case{
+        .{ .cut = 0, .missing = false },
+        .{ .cut = 1, .missing = true },
+        .{ .cut = 0, .missing = false },
+        .{ .cut = 3, .missing = true },
+        .{ .cut = 1, .torn = true, .missing = true },
+        .{ .cut = 2, .status = false, .missing = false },
+        .{ .cut = 0, .gone = true, .missing = true },
+        .{ .cut = 0, .gone = true, .status = false, .missing = false },
+    }) |x| {
+        // what main owes the owner, one a line
+        const owed = fileText(&f, f.core.notices.path);
+        f.core.close();
+        const noted = log_mod.statusLogHash(try Io.Dir.cwd().readFileAlloc(t.io, p.status, a, .unlimited)).?;
+        const whole = try Io.Dir.cwd().readFileAlloc(t.io, p.log, a, .unlimited);
+        var end = whole.len;
+        for (0..x.cut) |_| end = std.mem.lastIndexOfScalar(u8, whole[0 .. end - 1], '\n').? + 1;
+        const kept = countOf(whole[0..end], "\n");
+        if (x.gone) try Io.Dir.cwd().deleteFile(t.io, p.log) else try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.log, .data = whole[0 .. end + @as(usize, if (x.torn) 20 else 0)] });
+        if (!x.status) try Io.Dir.cwd().deleteFile(t.io, p.status);
+        f.core = try Core.open(t.allocator, t.io, f.home, .{});
+        const now_has = try logText(&f);
+        if (!x.missing) {
+            try t.expectEqualStrings(owed, fileText(&f, f.core.notices.path));
+            try t.expectEqual(if (x.gone) 0 else countOf(whole[0..end], event), countOf(now_has, event));
+            continue;
+        }
+        // its line is the first that this start wrote (but for the one that
+        // says that half a line was removed)
+        const n = (if (x.gone) 0 else kept) + @intFromBool(x.torn);
+        var it = std.mem.splitScalar(u8, now_has, '\n');
+        for (0..n) |_| _ = it.next();
+        try expectHas(it.next().?, try std.fmt.allocPrint(a, event ++ "{s}\"", .{&noted}));
+        // one notice more, and it names that line
+        const owes = fileText(&f, f.core.notices.path);
+        try t.expect(std.mem.startsWith(u8, owes, owed));
+        try t.expectEqual(1, countOf(owes[owed.len..], "\n"));
+        try expectHas(owes[owed.len..], try std.fmt.allocPrint(a, "\"text\":\"Lines of the log are missing before line {d} (", .{n + 1}));
+        try expectHas(owes[owed.len..], "): it ended before the last line harness noted.\"");
+        // the chain holds from there on
+        try t.expect((try log_mod.check(t.io, a, p.log, f.core.log.lastHash())).ok);
+    }
+    f.core.close();
+    f.rec.deinit();
+    f.e.deinit();
+}
+
+/// The log's last `n` lines taken off its end, as a lost disk write leaves
+/// it (harness stopped).
+fn cutLog(a: std.mem.Allocator, path: []const u8, n: usize) !void {
+    const whole = try Io.Dir.cwd().readFileAlloc(t.io, path, a, .unlimited);
+    var end = whole.len;
+    for (0..n) |_| end = std.mem.lastIndexOfScalar(u8, whole[0 .. end - 1], '\n').? + 1;
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = whole[0..end] });
+}
+
+test "the_notice_of_missing_log_lines_waits_for_a_chat_and_each_loss_is_told_once" {
+    const says = "Lines of the log are missing before line ";
+    var f: Fix = undefined;
+    // a clock two hours ahead of UTC
+    try f.init("[chat]\nutc_offset = +02:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const p = try Paths.init(a, f.home);
+    f.core.close();
+    try cutLog(a, p.log, 1);
+    // the first start is a command without a chat (`harness memory list`):
+    // its status names the log's end as it is now, and the notice waits
+    f.core = try Core.open(t.allocator, t.io, f.home, .{});
+    try t.expectEqual(0, f.rec.count(says));
+    try t.expectEqual(1, countOf(fileText(&f, f.core.notices.path), says));
+    const line = blk: {
+        var it = std.mem.splitScalar(u8, try logText(&f), '\n');
+        while (it.next()) |l| if (std.mem.indexOf(u8, l, "\"event\":\"lines missing before this one\"") != null) break :blk jv.parse(a, l).?;
+        return error.NoLine;
+    };
+    const at = util.parseIso(jv.str(jv.get(line, "time")).?).?;
+    // the next is harness itself, and Telegram can't be reached
+    f.core.close();
+    f.rec.fail = error.ConnectionRefused;
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    f.core.attach(f.rec.channel());
+    try t.expectEqual(0, f.rec.count(says));
+    try t.expectEqual(1, countOf(fileText(&f, f.core.notices.path), says));
+    // there again: told, by the line's own number and its time here
+    f.rec.fail = null;
+    f.core.fixed_now = util.nowSeconds(t.io) + 120;
+    f.core.tick();
+    try f.rec.waitIn("main", says);
+    var found: usize = 0;
+    // (the clock may go on by a second between the two)
+    for ([_]i64{ 0, 1 }) |late| {
+        var tb: [20]u8 = undefined;
+        const iso = util.isoTime(&tb, at + 2 * 3600 + late);
+        found += f.rec.count(try std.fmt.allocPrint(a, says ++ "{d} ({s} {s}): it ended before the last line harness noted.", .{ jv.int(jv.get(line, "seq")).?, iso[0..10], iso[11..19] }));
+    }
+    try t.expectEqual(1, found);
+    try t.expectEqualStrings("", fileText(&f, f.core.notices.path));
+    // lost again: told too, and neither a second time
+    f.core.close();
+    try cutLog(a, p.log, 2);
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    f.core.attach(f.rec.channel());
+    try t.expectEqual(2, f.rec.count(says));
+    try restart(&f);
+    f.core.tick();
+    try t.expectEqual(2, f.rec.count(says));
+    try t.expectEqualStrings("", fileText(&f, f.core.notices.path));
+}
+
+// (each of them finds the same loss: the status still names the old end)
+test "starts_that_fail_after_the_check_of_the_log_leave_one_notice_of_its_loss" {
+    const says = "Lines of the log are missing before line ";
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const p = try Paths.init(a, f.home);
+    f.core.close();
+    try cutLog(a, p.log, 1);
+    const status = try Io.Dir.cwd().readFileAlloc(t.io, p.status, a, .unlimited);
+    // the list of conversations can't be read
+    const had = Io.Dir.cwd().readFileAlloc(t.io, p.conversations, a, .unlimited) catch null;
+    Io.Dir.cwd().deleteFile(t.io, p.conversations) catch {};
+    try Io.Dir.cwd().createDirPath(t.io, p.conversations);
+    for (0..2) |_| if (Core.open(t.allocator, t.io, f.home, .{})) |c| {
+        f.core = c;
+        return error.Started;
+    } else |_| {};
+    try t.expectEqualStrings(status, try Io.Dir.cwd().readFileAlloc(t.io, p.status, a, .unlimited));
+    try Io.Dir.cwd().deleteDir(t.io, p.conversations);
+    if (had) |x| try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.conversations, .data = x });
+    // the first that gets through says it, by the line it wrote itself
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    var line: i64 = 0;
+    var it = std.mem.splitScalar(u8, try logText(&f), '\n');
+    while (it.next()) |l| if (std.mem.indexOf(u8, l, "\"event\":\"lines missing before this one\"") != null) {
+        line = jv.int(jv.get(jv.parse(a, l).?, "seq")).?;
+    };
+    const kept = fileText(&f, f.core.notices.path);
+    try t.expectEqual(1, countOf(kept, says));
+    try expectHas(kept, try std.fmt.allocPrint(a, says ++ "{d} (", .{line}));
+    f.core.attach(f.rec.channel());
+    try t.expectEqual(1, f.rec.count(says));
+    try restart(&f);
+    f.core.tick();
+    try t.expectEqual(1, f.rec.count(says));
 }
 
 fn waitFile(e: *model.TestEnv, name: []const u8) !void {
@@ -30027,6 +30278,13 @@ fn waitFile(e: *model.TestEnv, name: []const u8) !void {
 fn waitIdle(c: *Core) void {
     var waited: u32 = 0;
     while ((c.bg_active.load(.acquire) > 0 or c.away.job.load(.acquire) or c.trips.job.load(.acquire)) and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+}
+
+/// Waits until the chat worker has ended its run too, a moment after the
+/// run's last words: a message sent before that waits, and harness says so.
+fn waitChatIdle(c: *Core) void {
+    var waited: u32 = 0;
+    while (c.busy.load(.acquire) and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
 }
 
 /// /reload once nothing is running: the chat worker clears `busy` a moment
@@ -36150,6 +36408,8 @@ test "workflow_commands_list_show_start_stop_resume_rm" {
     try expectHas(shown, "nap#1: at rest, waits until ");
     try expectHas(shown, " start rest (1)");
     try expectHas(shown, " wait rest (1): timer");
+    // (what it waits on under a name of its own: the line has one `kind`)
+    try expectHas(try logText(&f), "\"kind\":\"workflow\",\"instance\":\"nap#1\",\"event\":\"wait\",\"step\":\"rest\",\"waits_on\":\"timer\",\"until\":");
     try t.expectEqualStrings("Stopped nap#1.", try f.core.command(a, "/workflow stop nap#1"));
     try t.expectEqual(wstate.Status.stopped, (try instState(&f, "nap#1")).status);
     try expectHas(try f.core.command(a, "/workflow resume nap#1"), "nap#1 is not paused, nor failed with a step to run again.");
@@ -40125,6 +40385,69 @@ test "app_reads_follow_the_manifest" {
     try t.expectEqual(.not_found, appCall(&f, "notes", .GET, "nothing", "", "").status);
     try t.expectEqual(.method_not_allowed, appCall(&f, "notes", .POST, "log", "", "{}").status);
     try t.expectEqual(.not_found, appCall(&f, "no-such-app", .GET, "info", "", "").status);
+}
+
+test "the_log_apps_check_finds_lines_cut_from_the_end_and_a_log_that_is_gone" {
+    var f: Fix = undefined;
+    try f.open("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const path = f.core.paths.log;
+    _ = appCall(&f, "log", .GET, "log/verify", "", "");
+    const whole = try logText(&f);
+    const wrote = countOf(whole, "\n");
+    try t.expectEqualStrings(
+        try std.fmt.allocPrint(a, "{{\"ok\":true,\"lines\":{d},\"broken_at\":0,\"missing\":false,\"wrote\":{d}}}", .{ wrote, wrote }),
+        appCall(&f, "log", .GET, "log/verify", "", "").body,
+    );
+    // the last line cut off, whole or in its middle, while harness runs
+    const last = std.mem.lastIndexOfScalar(u8, whole[0 .. whole.len - 1], '\n').? + 1;
+    const short = try std.fmt.allocPrint(a, "{{\"ok\":false,\"lines\":{d},\"broken_at\":0,\"missing\":true,\"wrote\":{d}}}", .{ wrote - 1, wrote });
+    for ([_]usize{ last, last + 30 }) |n| {
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = whole[0..n] });
+        try t.expectEqualStrings(short, appCall(&f, "log", .GET, "log/verify", "", "").body);
+    }
+    // the file put back is whole again; removed, all its lines are missing
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = whole });
+    try expectHas(appCall(&f, "log", .GET, "log/verify", "", "").body, "{\"ok\":true,");
+    try Io.Dir.cwd().deleteFile(t.io, path);
+    try t.expectEqualStrings(
+        try std.fmt.allocPrint(a, "{{\"ok\":false,\"lines\":0,\"broken_at\":0,\"missing\":true,\"wrote\":{d}}}", .{wrote}),
+        appCall(&f, "log", .GET, "log/verify", "", "").body,
+    );
+}
+
+test "the_log_apps_check_names_the_line_the_chain_breaks_at" {
+    var f: Fix = undefined;
+    try f.open("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const path = f.core.paths.log;
+    for ([_][]const u8{ "first", "second", "third" }) |x| try f.core.log.write(.tool, false, .{ .tool = "shell", .arg = x });
+    const whole = try logText(&f);
+    const second = std.mem.indexOf(u8, whole, "\"second\"").?;
+    const from = std.mem.lastIndexOfScalar(u8, whole[0..second], '\n').? + 1;
+    const to = std.mem.indexOfScalarPos(u8, whole, second, '\n').? + 1;
+    const at = countOf(whole[0..from], "\n") + 1;
+    const end = std.mem.indexOfScalarPos(u8, whole, to, '\n').?;
+    // the second one removed: the line in its place is the third, with its own number and time
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = try std.mem.concat(a, u8, &.{ whole[0..from], whole[to..] }) });
+    const gone = appCall(&f, "log", .GET, "log/verify", "", "").body;
+    try expectHas(gone, try std.fmt.allocPrint(a, "\"broken_at\":{d},", .{at}));
+    try expectHas(gone, try std.fmt.allocPrint(a, ",\"line\":{s}}}", .{whole[to..end]}));
+    // what stands there is no line of the log's: no line is named
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = try std.mem.concat(a, u8, &.{ whole[0..from], "{\"seq\":2,\"time\n", whole[to..] }) });
+    const cut = appCall(&f, "log", .GET, "log/verify", "", "").body;
+    try expectHas(cut, try std.fmt.allocPrint(a, "\"broken_at\":{d},", .{at}));
+    try t.expect(std.mem.indexOf(u8, cut, "\"line\"") == null);
+    // no line end for longer than a line can be: the line before it is named
+    const zeros = try a.alloc(u8, 300 * 1024);
+    @memset(zeros, 0);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = try std.mem.concat(a, u8, &.{ whole[0..from], zeros, whole[to..] }) });
+    const unread = appCall(&f, "log", .GET, "log/verify", "", "").body;
+    try expectHas(unread, try std.fmt.allocPrint(a, "\"broken_at\":{d},", .{at}));
+    const first = std.mem.lastIndexOfScalar(u8, whole[0 .. from - 1], '\n').? + 1;
+    try expectHas(unread, try std.fmt.allocPrint(a, ",\"after\":true,\"line\":{s}}}", .{whole[first .. from - 1]}));
 }
 
 test "app_answers_carry_harnesss_zone_and_the_conversations_titles" {
@@ -55111,9 +55434,9 @@ test "desk_alone_a_start_warning_reaches_the_desk" {
     var f: Fix = undefined;
     try f.open("", "", "");
     defer f.deinit();
-    f.core.sayAtStart("Warning: the action log changed while harness was not running.");
+    f.core.sayAtStart("The log ends before the last line harness noted: lines are missing.");
     f.core.attachAlone();
-    _ = try waitDesk(&f, "history", "conv=main", "Warning: the action log changed");
+    _ = try waitDesk(&f, "history", "conv=main", "The log ends before the last line harness noted");
 }
 
 test "desk_alone_a_task_result_reaches_the_desk" {
@@ -55533,7 +55856,7 @@ test "desk_alone_harness_s_line_at_a_limit_says_what_the_run_changed_after_a_res
     const older = try withoutOwnLines(a, try logText(&f));
     try reopenAlone(&f, .{ .log = older, .inbox = "" });
     const says = try deskSays(&f, "main");
-    try t.expectEqualStrings("you: M1\nharness: Stopped at the step limit (1). Say continue to go on.\n", says[0 .. std.mem.indexOf(u8, says, "harness: Warning: the action log changed") orelse says.len]);
+    try t.expectEqualStrings("you: M1\nharness: Stopped at the step limit (1). Say continue to go on.\n", says[0 .. std.mem.indexOf(u8, says, "harness: Lines of the log are missing before") orelse says.len]);
 }
 
 /// The runs of the log's posts, in their order.
@@ -55559,6 +55882,7 @@ test "desk_alone_a_run_that_changed_files_says_how_to_undo_it_after_a_restart" {
     for ([_][2][]const u8{ .{ "M1", "Did A." }, .{ "M2", "Did B." }, .{ "M3", "Did none." } }) |m| {
         _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{m[0]}));
         _ = try waitDesk(&f, "history", "conv=main", m[1]);
+        waitChatIdle(f.core);
     }
     waitIdle(f.core);
     const changed = "||Changed 1 file in notes/.";
@@ -57003,7 +57327,7 @@ test "a_worker_does_a_job_in_a_copy_and_its_changes_wait_for_the_owner" {
     try f.rec.waitFor("copy (try): 1 written, 0 removed.");
     try t.expectEqualStrings("written by the worker\n", try Io.Dir.cwd().readFileAlloc(t.io, out_txt, a, .unlimited));
     const lt = try logText(&f);
-    try expectHas(lt, "\"tool\":\"worker\",\"kind\":\"execute\",\"decision\":\"deny\"");
+    try expectHas(lt, "\"tool\":\"worker\",\"call\":\"execute\",\"decision\":\"deny\"");
     try expectHas(lt, "\"arg\":\"rm -rf build\"");
     try expectHas(lt, "\"state\":\"usage\",\"worker\":\"fake\",\"calls\":1,\"asked\":1,\"refused\":1,\"tokens\":1234");
     try expectHas(try f.core.jobsDir().readJournal(a, 1, 8192), "tokens 1234, cost 0.2500 USD");
@@ -57160,7 +57484,7 @@ test "a_workers_command_the_rules_allow_is_let_through" {
     try t.expect(std.mem.indexOf(u8, st.answer, "refused") == null);
     // nothing changed in its copy: no item, and the copy is gone
     try t.expectEqual(0, f.rec.count("BUTTONS Copy"));
-    try expectHas(try logText(&f), "\"tool\":\"worker\",\"kind\":\"execute\",\"decision\":\"allow\"");
+    try expectHas(try logText(&f), "\"tool\":\"worker\",\"call\":\"execute\",\"decision\":\"allow\"");
 }
 
 test "a_worker_that_is_not_signed_in_fails_the_job_with_the_command_that_signs_it_in" {

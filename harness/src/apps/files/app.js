@@ -25,6 +25,13 @@
   var shown = null;
   var wrote = [];
   var trouble = "";
+  // what is said of a path that wasn't shown (null: it was)
+  var refusal = null;
+  // where harness's calls are: beside this page, until harness's page says
+  // otherwise; and why none can be answered any more, in that page's words
+  var base = "";
+  var shut = "";
+  var AWAY = "harness isn't answering.";
   // a path is being asked for; one is not in the app's reach (each such call is a line of the log)
   var waits = false;
   var barred = false;
@@ -415,9 +422,25 @@
     return at;
   }
 
+  // The selected ones of the text's lines `all`, the first and the last.
+  // (Not each asked whether it is: that takes a second for 20000.)
+  function picked(all) {
+    var sel = win && win.getSelection && win.getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+    var range = sel.getRangeAt(0);
+    if (!range.intersectsNode(text)) return null;
+    function line(node) {
+      while (node && node.parentNode !== text) node = node.parentNode;
+      return node ? all.indexOf(node) : -1;
+    }
+    var last = line(range.endContainer);
+    return [Math.max(0, line(range.startContainer)), last < 0 ? all.length - 1 : last];
+  }
+
   // The lines of a text. Those it begins and ends with as before stay the same
-  // elements (a selection may be in them); between them all are new. The first
-  // line in view that is in both stays where it is.
+  // elements, and so do selected ones that are still there, with those beside
+  // them (they are being copied); all others are new. The first line in view
+  // that is in both stays where it is.
   function lines(data) {
     var all = Array.prototype.slice.call(text.children);
     var was = wrote;
@@ -430,15 +453,34 @@
     while (tail < most - head && was[was.length - 1 - tail] === now[now.length - 1 - tail]) tail += 1;
     wrote = now;
     var end = was.length - tail;
-    var fresh = now.slice(head, now.length - tail).map(function (words, i) {
-      return numbered(words, head + i + 1);
+    var to = now.length - tail;
+    var olds = once(was.slice(head, end));
+    var news = once(now.slice(head, to));
+    // the selected lines: `same`, by their places now, and `stays`, by those before
+    var same = {};
+    var stays = {};
+    var done = head;
+    var next = head;
+    var sel = end > head && to > head ? picked(all) : null;
+    for (var s = sel ? Math.max(head, sel[0]) : end; s < end && s <= sel[1]; s = Math.max(s + 1, done)) {
+      var o = s;
+      var n = olds[was[s]] >= 0 && news[was[s]] >= 0 ? head + news[was[s]] : -1;
+      if (n < next) continue;
+      for (; o > done && n > next && was[o - 1] === now[n - 1]; o -= 1) n -= 1;
+      for (; o < end && n < to && was[o] === now[n]; o += 1, n += 1) {
+        same[n] = all[o];
+        stays[o] = true;
+      }
+      done = o;
+      next = n;
+    }
+    var fresh = now.slice(head, to).map(function (words, i) {
+      return same[head + i] || numbered(words, head + i + 1);
     });
     var at = null;
     var as = null;
     var i = all.indexOf(reading());
     if (i >= 0) {
-      var olds = once(was.slice(head, end));
-      var news = once(now.slice(head, now.length - tail));
       for (; !as && i < all.length && all[i].getBoundingClientRect().top < win.innerHeight; i += 1) {
         at = all[i];
         if (i < head || i >= end) as = at;
@@ -446,15 +488,19 @@
       }
     }
     keep(at, as, function () {
-      all.slice(head, end).forEach(function (e) {
-        e.remove();
+      all.slice(head, end).forEach(function (e, i) {
+        if (!stays[head + i]) e.remove();
       });
-      fresh.forEach(function (e) {
-        text.insertBefore(e, all[end] || null);
-      });
+      // (from the last on: one that stays is not taken out, or its selection goes)
+      var before = all[end] || null;
+      for (var k = fresh.length - 1; k >= 0; k--) {
+        if (same[head + k]) same[head + k].children[0].textContent = String(head + k + 1);
+        else text.insertBefore(fresh[k], before);
+        before = fresh[k];
+      }
       if (now.length !== was.length)
         all.slice(end).forEach(function (e, n) {
-          e.children[0].textContent = String(now.length - tail + n + 1);
+          e.children[0].textContent = String(to + n + 1);
         });
       text.hidden = !now.length;
       tell(now.length ? size(data.size) + SEP + count(now.length, "line", "lines") : "This file is empty.");
@@ -482,6 +528,7 @@
     raw = got.raw;
     shown = got.data;
     trouble = "";
+    refusal = null;
     barred = unread = waits = false;
     trail(shown.path || "", false);
     clear();
@@ -514,6 +561,7 @@
       } catch (_) {
         // (a web view that keeps no history for a frame: the trail still leads back)
       }
+      tellPlace();
     }
     // up the trail, back or come here again: where the reader was; into a folder or a file: its top
     var up = from !== null && from !== here && (here === "" || from.indexOf(here + "/") === 0);
@@ -549,7 +597,7 @@
   // No answer came, or it broke off on its way.
   function away() {
     // (the browser's own words differ from one web view to the next)
-    var e = new Error("harness isn't answering.");
+    var e = new Error(AWAY);
     e.gone = true;
     throw e;
   }
@@ -588,7 +636,7 @@
     var limit = setTimeout(function () {
       stop.abort();
     }, 60000);
-    return fetch("api/files?path=" + encodeURIComponent(path), { signal: stop.signal }).then(function (r) {
+    return fetch(base + "api/files?path=" + encodeURIComponent(path), { signal: stop.signal }).then(function (r) {
       return r.text().then(function (t) {
         clearTimeout(limit);
         return { raw: t, data: answered(r, t) };
@@ -605,6 +653,9 @@
       d = JSON.parse(t);
     } catch (_) {}
     if (r.ok && shows(d)) return d;
+    // (the link this page asks by ended with an earlier start of harness: the
+    // page around it says so, and from where after that)
+    if (r.status === 404 && d === null) away();
     var own = !r.ok && d && typeof d.error === "string" ? d.error : "";
     var e = new Error(own || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
     // (harness could not answer, a 5xx, or something between answered for it:
@@ -614,6 +665,27 @@
     e.own = !!own && !e.gone && r.status !== 401;
     e.barred = r.status === 403;
     throw e;
+  }
+
+  // asked again in 3 s; where no answer can come, once one can, and then at once
+  var asks = [];
+  function retry(f) {
+    var ask = {
+      go: function () {
+        var i = asks.indexOf(ask);
+        if (i < 0 || shut) return;
+        asks.splice(i, 1);
+        clearTimeout(ask.timer);
+        f();
+      },
+    };
+    ask.timer = setTimeout(ask.go, 3000);
+    asks.push(ask);
+  }
+
+  function refused() {
+    var line = because(refusal.what, shut && refusal.why === AWAY ? shut : refusal.why) + (refusal.gone && !shut ? " Trying again…" : "");
+    if (state.textContent !== plain(line)) say(line, true);
   }
 
   // `again`: harness gave no answer, and the page asks once more by itself.
@@ -638,15 +710,12 @@
         if (mine !== asked) return;
         clearTimeout(slow);
         if (e.gone)
-          setTimeout(function () {
+          retry(function () {
             if (mine === asked) ask(path, how, from, mine, true);
-          }, 3000);
+          });
         // (the first opening: a folder that didn't load; later, what a press asked for)
-        var line = because(from === null && !path ? "The folder didn't load" : "Not shown", e.message) + (e.gone ? " Trying again…" : "");
-        if (e.gone && again) {
-          if (state.textContent !== plain(line)) say(line, true);
-          return;
-        }
+        refusal = { what: from === null && !path ? "The folder didn't load" : "Not shown", why: e.message, gone: !!e.gone };
+        if (e.gone && again) return refused();
         busy(false);
         // what was listed before is not this path's: gone, with the way back
         // in the trail and its last part asking once more
@@ -661,7 +730,7 @@
         var still = again && !inTrail();
         trail(path, true);
         clear();
-        say(line, true);
+        refused();
         arrive(from, how, still);
       });
   }
@@ -671,7 +740,7 @@
   // at a time (`rereads`: the opening whose path is being read again).
   var rereads = 0;
   function reread() {
-    if (here === null || waits || barred || rereads === asked || document.hidden) return;
+    if (here === null || waits || barred || shut || rereads === asked || document.hidden) return;
     var mine = (rereads = asked);
     read(here)
       .then(function (got) {
@@ -751,6 +820,45 @@
     try {
       win.history.replaceState({ y: win.scrollY }, "");
     } catch (_) {}
+    tellPlace();
+  }
+  // A load of harness's page gives this frame its first address again, so that
+  // page keeps where this one stands, and tells it to each page that comes into
+  // the frame. Until it has, it is told nothing. The browser's own address is
+  // the better one, where it kept that (Back and Forward).
+  var heard = false;
+  function tellPlace(word) {
+    if (!win || win.parent === win || !(heard || word)) return;
+    try {
+      win.parent.postMessage(word || { place: { at: location.hash || "", state: win.history.state } }, location.origin);
+    } catch (_) {}
+  }
+  function given(kept) {
+    var first = !heard;
+    heard = true;
+    if (first && kept && /^(#[^\s<>"]*)?$/.test(kept.at) && !win.history.state && (!location.hash || location.hash === kept.at)) {
+      var same = (location.hash || "") === kept.at;
+      if (!same)
+        try {
+          win.history.replaceState(kept.state || null, "", kept.at);
+        } catch (_) {}
+      left(kept.state);
+      if (!same) open(pathOf(), "load");
+      else if (here !== null && !unread && places[here] != null) win.scrollTo(0, places[here]);
+    }
+    tellPlace();
+  }
+  function setShut(why, from) {
+    var to = /^\/a\/[\w-]+\/$/.test(from) ? from : base;
+    if (why === shut && to === base) return;
+    base = to;
+    shut = why;
+    if (shut && refusal && unread) refused();
+    // (what was said stays until there is an answer)
+    if (!shut)
+      asks.slice().forEach(function (ask) {
+        ask.go();
+      });
   }
   if (win) {
     win.addEventListener("scroll", function () {
@@ -762,17 +870,23 @@
     win.addEventListener("popstate", function (e) {
       left(e.state);
       open(pathOf(), "back");
+      tellPlace();
     });
     left(win.history && win.history.state);
   }
-  // harness's page has the owner's theme and says when it changes: only that
-  // page's word is taken (the one this frame is in), and only a theme's name.
+  // harness's page has the owner's theme and says when it changes; it also says
+  // that no answer can come any more, and where from after that; and where this
+  // page stood. Only that page's word is taken (the one this frame is in), and
+  // only a theme's name, and an address of harness's own.
   if (win)
     win.addEventListener("message", function (e) {
-      var name = e.source === win.parent && e.data && e.data.theme;
-      if (/^(system|bright|dark)$/.test(name)) document.documentElement.setAttribute("data-theme", name);
+      var said = (e.source === win.parent && e.data) || {};
+      if (/^(system|bright|dark)$/.test(said.theme)) document.documentElement.setAttribute("data-theme", said.theme);
+      if (typeof said.ended === "string") setShut(said.ended, said.from);
+      if (said.place !== undefined) given(said.place);
     });
   setInterval(reread, 20000);
   document.addEventListener("visibilitychange", reread);
   open(pathOf(), "load");
+  tellPlace({ place: null });
 })();

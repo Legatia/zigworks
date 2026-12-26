@@ -37,8 +37,8 @@ on it lays the list over the page: every open item,
 urgent ones first, then the oldest, each whole and none folded: its text,
 and the draft an answer would send, with its choices and a text box where
 the item takes text. An answer that allows something is taken only once the
-first and the last line of the item's title, its text and its draft have
-been in view, and while the answer itself is; "Show all" leads to the lines
+item's title, its text and its draft have been in view from the first line to
+the last, and while the answer itself is; "Show all" leads to the lines
 not seen yet. "Deny" and its like answer at once. The list never opens by
 itself and pushes nothing, so the app keeps its place. Escape closes it
 and keeps the words; a press in the app doesn't close it while a field
@@ -73,13 +73,24 @@ the count.
 a row, and what was read stays. A restart ends every session and every
 link: an app opened on the desk then says "Signed out. Open the desk from
 the Gweyn Harness app.", as the desk does, and a page opened by its link
-says that the link is from an earlier start.
+says that the link is from an earlier start. What Log and Files say of a press
+then agrees with it ("Not opened: signed out."), and nothing is asked on. In a
+narrow window the header's line stands at the foot of the page, and what Log
+and Inbox say at their foot stands above it. Once
+you are signed in again, in another tab or from the Gweyn Harness app, the
+page takes its new link by itself, and Inbox, Log and Files go on where they
+stand, with what is typed in them. An app of your own isn't loaded without
+you: "This app is from an earlier start of harness." has "Reload" beside it.
 
 **The theme.** The page and the app in its frame wear the owner's theme. A
 change made elsewhere reaches the open page with the answer its header
 reads anyway; it then tells the app: `postMessage({ theme: "dark" })`
 (`system`, `bright` or `dark`). The built-in apps listen; an app of your
-own can, and should take it from `window.parent` alone.
+own can, and should take it from `window.parent` alone. Three more such words go
+between the page and the built-in apps alone: where the app stands (its
+address and what it keeps with it), that no answer can come any more, or
+from which address after a new start, and how much of the frame's foot the
+page's own line covers.
 
 **The order of the apps.** On the page of apps and under the desk's Apps the
 built-in ones come first, then the others by title, in the way Files orders
@@ -108,18 +119,21 @@ lines". The address then names what the page shows, and nothing opens by
 itself over what you typed.
 
 **Where Log and Files stand** when an address is come back to, by Back,
-Forward or a load of the page: where it was left. Log keeps the line or the
+Forward or a load of the page (Cmd+R, or F5): where it was left, with the open
+run or file and the filter. Log keeps the line or the
 run at the top of the window by its number, the filter's words and whether all
 runs are shown, so lines written meanwhile move nothing; if that line is no
 longer there, the nearest newer one stands in its place. It keeps them in the
-browser's history, not in the address. Files keeps how far the page was
-scrolled. A press or a scroll of yours (by the wheel or a key) before the page
-is there ends the going back; Shift alone or a sideways swipe doesn't. Where the
-row that was opened is gone by then, the focus is on the one in its place.
+browser's history, not in the address, and harness's page keeps the same for a
+load of its own. The address opened anew, from the desk or typed, starts at
+the list. Files keeps how far the page was scrolled. A press or a scroll of yours (by the wheel or a key) before the page
+is there ends the going back; Shift alone or a sideways swipe doesn't. Back
+puts the focus on the row that was pressed there, in a window of any size. Where
+that row is gone by then, it is on the one in its place.
 
 **What is open in Files** is read again when the page is shown again, and
 every 20 s in sight. Rows and lines that are there still stay where they are,
-with the focus. A file or folder that is gone is said ("Not shown: no such
+with the focus and the words you have selected. A file or folder that is gone is said ("Not shown: no such
 file or folder.") over what was read of it. A screen reader announces what your
 own press brought, not what such a reading finds. A path the app may not read
 is not asked for again by itself: each such call is a line of the log. An
@@ -129,15 +143,31 @@ answer that isn't there after a minute is given up, and asked for again.
 fields by their names in the log: an item by its number, title and answer, a
 model call by its model, a command as typed, a message with what stood in
 front of it ("[check]"). Of a message that was sent it says the text, harness's
-own lines behind it as "added by harness: …", its files, whom it went to and why
-it did not go; its other fields (how it was cut and handed over) are left out. A
+own lines behind it as "added by harness: …", its files, whom it went to, why
+it did not go and the item it is kept as; its other fields (how it was cut and
+handed over) are left out. "Not sent yet" is a message kept to be sent again,
+"Held" one over its conversation's hourly limit, "Sent without its file" one
+whose words arrived alone, "Sent with 1 of 3 files" one that arrived with some
+of them ("Sent, but not whole" in a log of before 0.5.2, which has no count).
+Where the event is what was tried, the row says
+first what came of it: "Alert 2 not placed", "Workflow message not delivered",
+"Still not sent". Such a line isn't found by its event (`rang`). A
 long text opened with "Show all" keeps its paragraphs; harness's own lines are
 one of them. A reply that is not whole says "cut at the model's output limit".
-No line is left out. The run of a schedule is
+No line is left out. The line of an undo names the run it was for ("Files · Run
+15"), is found by `run 15` and stands on that run's page. It says what was put
+back and what wasn't, in the words of `harness log session`: "Undone: 3 files in
+notes; 1 changed since, left as it is", "Undo: nothing put back in notes". A file
+nobody changed can stay too, where harness keeps no copy of what stands there: "2
+left as they are: no copy of them is kept", in the line of a restore as well. The
+run of a schedule is
 "Schedule: NAME", of a goal "Goal: NAME", of a trigger "Trigger: NAME"; one
 you started by hand says "started by you". A run's title stands in quotation
 marks where it is the words of your own message. The filter looks at these
-words, without the marks, and at the log's own kind and event.
+words, without the marks, and at the log's own kind and event; `line 51` is the
+log's line 51 (and what says "line 51" itself). Where "Verify the log" finds the
+chain broken it names the line by its number and time, and `line N` finds that
+one also when it is older than the lines the page has read.
 
 These pages and the built-in apps are set in the desk's fonts, served
 beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,
@@ -157,7 +187,7 @@ secrets masked):
 | `GET api/memory` | every memory: id, in_prompt, created, touched, body |
 | `GET api/inbox?state=open\|all` | the inbox's items (never their tokens), with `utc_offset`, `conversations` and `alerts`, how many urgent alerts nobody is on yet |
 | `GET api/log?after=SEQ&limit=N&wait=S` | log lines after SEQ, the newest N, with `utc_offset`; `wait` holds up to 25 s for a new line. A run's lines have its title as `run` ("Schedule: morning"), its first has `by` "owner" when you started it with `/trigger run` |
-| `GET api/log/runs`, `api/log/session/RID`, `api/log/verify` | as `harness log runs`, `log session` and `log verify`; the runs with `utc_offset`, `conversations`, which are `running` now and whose title (`label`) is the message's own words (`said`), a session's lines with `utc_offset` |
+| `GET api/log/runs`, `api/log/session/RID`, `api/log/verify` | as `harness log runs`, `log session` and `log verify`; the check as `ok`, `lines`, `broken_at` (the first line that doesn't fit, or 0), `missing` (the last line harness wrote is not in the file), `wrote` (that line's number) and, with `broken_at`, the `line` that stands there, if it is still one of the log's, or, with `after`, the line before it, where the file can't be read as lines from there on; the runs with `utc_offset`, `conversations`, which are `running` now and whose title (`label`) is the message's own words (`said`), a session's lines with `utc_offset` |
 | `GET api/files?path=P` | a folder's entries (2000 at most; `"more":true` when it has more; `"links":N` when it holds links, which are never followed), a text file up to 1 MiB, or an image |
 | `GET api/data`, `GET\|PUT\|DELETE api/data/KEY` | its own data: 1000 keys of 256 KiB, in `apps/NAME/data/` |
 | `POST api/act {"tool","input"}`, `GET api/act/ID?wait=S` | one tool call; `running`, `asked`, `done` or `refused`, with its output |

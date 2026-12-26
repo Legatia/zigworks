@@ -153,7 +153,8 @@ to 20): the message, each model call, each tool call with the gate's
 decision, each helper, the posts and how it ended, in one message of up
 to 3,500 bytes, read from the log's last 4 MB. `harness log runs [N]` lists
 the last runs; `harness log session RID [--json]` shows one with its
-helpers, whole or as its log lines. A run is called by what started it:
+helpers and with an undo of its changes, whole or as its log lines. A run is
+called by what started it:
 "Schedule: morning", "Goal: zig", "Trigger: leak", a conversation's by the
 first words of its message (in quotation marks, up to 60 letters, a
 stored secret's value masked as it was when the message came; "Private

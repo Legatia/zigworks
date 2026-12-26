@@ -566,6 +566,9 @@
       d = JSON.parse(t);
     } catch (_) {}
     if (r.ok && d && objects(d.items)) return d;
+    // (the link this page asks by ended with an earlier start of harness: the
+    // page around it says so, and from where after that)
+    if (r.status === 404 && d === null) away();
     var own = !r.ok && d && typeof d.error === "string" ? d.error : "";
     var e = new Error(own || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
     // harness could not answer (a 5xx): its page's header reads the
@@ -574,8 +577,14 @@
     throw e;
   }
 
+  // where harness's calls are: beside this page, until harness's page says
+  // otherwise; and why none can be answered any more, in that page's words
+  var base = "";
+  var shut = "";
   function load() {
-    fetch("api/inbox?state=all")
+    // (asked for nothing meanwhile)
+    if (shut) return shown === null ? say(because("The items didn't load", shut)) : undefined;
+    fetch(base + "api/inbox?state=all")
       .then(function (r) {
         return r.text().then(function (t) {
           return answered(r, t);
@@ -638,12 +647,26 @@
       if (foot) under(win.scrollY);
     });
   }
-  // harness's page has the owner's theme and says when it changes: only that
-  // page's word is taken (the one this frame is in), and only a theme's name.
+  // harness's page has the owner's theme and says when it changes; it also says
+  // that no answer can come any more, and where from after that, and it asks
+  // each page that comes into the frame where that stands (this one keeps
+  // nothing). Only that page's word is taken (the one this frame is in), and
+  // only a theme's name, and an address of harness's own.
   if (win)
     win.addEventListener("message", function (e) {
-      var name = e.source === win.parent && e.data && e.data.theme;
-      if (/^(system|bright|dark)$/.test(name)) document.documentElement.setAttribute("data-theme", name);
+      var said = (e.source === win.parent && e.data) || {};
+      if (/^(system|bright|dark)$/.test(said.theme)) document.documentElement.setAttribute("data-theme", said.theme);
+      // (its line lies over this page's foot, so high: `p.lost` in style.css)
+      if (typeof said.under === "number" && said.under >= 0 && said.under < 1000) document.documentElement.style.setProperty("--under", said.under + "px");
+      if (typeof said.ended === "string") {
+        var to = /^\/a\/[\w-]+\/$/.test(said.from) ? said.from : base;
+        if (said.ended !== shut || to !== base) {
+          base = to;
+          shut = said.ended;
+          poll();
+        }
+      }
+      if (said.place !== undefined && win.parent !== win) win.parent.postMessage({ place: { at: "", state: null } }, location.origin);
     });
   poll();
   setInterval(poll, 3000);

@@ -209,7 +209,8 @@ not check.
   reading passes; a change to files passes (it lands in the copy); a
   command is decided as `shell` and a fetch as `fetch`, by your rules
   for the definition, where `ask` counts as no; anything else is
-  refused. Each decision is a `gate` line in the log (`"tool":"worker"`).
+  refused. Each decision is a `gate` line in the log (`"tool":"worker"`,
+  `call` its kind).
   The report says how many calls were refused.
 - **What it used.** Its tool calls, the tokens and the cost it reports
   go into the job's journal and a `job` log line.

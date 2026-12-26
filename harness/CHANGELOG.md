@@ -254,6 +254,12 @@ under `harness-vVERSION`.
 - In the floating window what was read of an item, and the place in its
   text, stays while another item has the box. An item that comes or goes
   behind the one shown takes no press away.
+- In the floating window an answer that allows something stays off until
+  every line of the item was in view or scrolled over by you. Making the
+  window wider could bring the last line into view and turn the answer on,
+  though lines between had never been. A text that one long turn of the
+  wheel carries past, or its first or last line, wasn't read, as on the
+  desk. What was read stays read in a window of another size.
 - There a press counts from where it began too, whatever other key is
   pressed meanwhile, a held key presses once, and text counts as read only
   in the part of the window in view, zoomed with two fingers too.
@@ -582,6 +588,32 @@ under `harness-vVERSION`.
   meanwhile, with the filter's words and all runs if they were shown. In
   Files, Back to a folder whose file is gone puts the focus on the row in its
   place; it was on "Workspace", out of view.
+- An app that is open while harness starts again: a press in the Log or Files
+  says "Not opened: signed out." as the line at the top does, and once you are
+  signed in again elsewhere the page goes on by itself, with what was typed
+  and where you were. Before, it said "Signed out" until it was loaded again.
+- A reload of the page (Cmd+R) keeps the open run or file, the Log's filter
+  and the place. It led back to the list.
+- "Not opened: harness isn't answering." in the Log stands above the page's own
+  line at the foot of a narrow window. That line covered it.
+- The Log says first what happened, also where it didn't: "Alert 2 not placed",
+  "Workflow message not delivered", "Still not sent". It said "Alert 2 rang",
+  "Workflow told" and "Held before, sent" with "no" further on in the line. A
+  message whose file didn't arrive is "Sent without its file", not "Failed",
+  and one that arrived with some of them "Sent with 1 of 3 files".
+- A message kept to be sent again is "Not sent yet" in the Log, with the number
+  of its item, which failed ones have too. It said "Kept", without the item.
+- "Verify the log" names the line it found by its time too, "line 51 (08:23:36)",
+  and `line 51` in the Log's filter shows it, however old it is. Where part of
+  the file is damaged so that no line ends in it, it names the line before:
+  "the log can't be read after line 51". It said "Not checked", and
+  `harness log verify` ended with an error.
+- Back from a run opened in a low window: the focus is on the row that was
+  pressed. It was on the title of the run shown again, often out of view.
+- "Show all" over the runs, pressed by a key, puts the focus on the first run
+  that came. It stayed on "Show less" behind them all.
+- Words selected in a file stay selected when it changes both before and after
+  them.
 - Files reads the open folder or file again when you come back to it, and
   every 20 seconds while you see it. What you read stays in its place, and a
   screen reader is told only of what you opened yourself.
@@ -594,6 +626,25 @@ under `harness-vVERSION`.
 - The page "Apps" fits its header again when you change the browser's text
   spacing, and an open list over an app never gives the page scroll bars.
 - In the Log no dividing line stands under "No line matches."
+- "Verify the log" says when lines are missing from the end of the log, or all
+  of it, and how many are left. It said that all lines were as harness wrote
+  them.
+- In the Log a workflow that waits is a line of kind "Workflow" ("Workflow
+  waits: trips#3 · waits on: item"), and a refused call of a job's worker one
+  of kind "Gate"; the filter finds them by those words, in older logs too.
+- The Log's line of an undo names its run ("Files · Run 15"), and `run 15` in
+  the filter finds it. It says what was put back and what wasn't: "Undone: 3
+  files in notes; 1 changed since, left as it is", "Undo: nothing put back in
+  notes". The page of that run and `harness log session 15` say the same; an
+  undo from before that run began isn't told of it (a log begun anew gives its
+  numbers again). Files that stay because harness keeps no copy of them are
+  named as such, after a restore too: "2 left as they are: no copy of them is
+  kept".
+- A log whose last lines are gone when harness starts gets a line that says so,
+  and harness says in main which line that is. The message waits until it gets
+  through, also where the first start is a single command such as
+  `harness memory list`. Before, it sent you to `harness log verify`, which
+  found nothing by then.
 - Changes of Settings that weren't saved: the line under the chat names one
   that is still open and how many more there are, until none is left. It
   went on naming one that was saved since, or none at all.

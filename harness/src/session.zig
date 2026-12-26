@@ -398,16 +398,56 @@ pub fn lastLines(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
     return out.items;
 }
 
-/// The lines of run `rid` and of the helpers it delegated, as they are.
+/// The run whose changes a line is an undo of; null: it is none, or one of
+/// a run before the log was begun anew (its number is higher than the
+/// line's own, and another run got it since).
+fn undoes(l: Line) ?u64 {
+    if (!std.mem.eql(u8, jv.str(jv.get(l.v, "event")) orelse "", "undo")) return null;
+    const run = std.math.cast(u64, jv.int(jv.get(l.v, "run")) orelse return null) orelse return null;
+    return if (run < l.seq) run else null;
+}
+
+/// What an undo's line says: how many files were put back and where, and
+/// what was not. (The Log page says it in the same words: `undid` in
+/// apps/log/app.js. A line has no number that is 0; an older one has only
+/// `undone` and `left`.)
+fn undoSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, v: jv.Value) !void {
+    const n = jv.int(jv.get(v, "undone")) orelse 0;
+    var folders: std.ArrayList(u8) = .empty;
+    var it = std.mem.splitSequence(u8, field(a, v, "folders"), ", ");
+    while (it.next()) |f| try folders.print(a, "{s}{s}", .{ if (folders.items.len > 0) ", " else "", if (std.mem.eql(u8, f, "/")) "the workspace" else f });
+    if (n > 0) {
+        try out.print(a, "Undone: {d} file{s} in {s}", .{ n, if (n == 1) "" else "s", folders.items });
+    } else if (folders.items.len > 0) {
+        try out.print(a, "Undo: nothing put back in {s}", .{folders.items});
+    } else try out.appendSlice(a, "Undo: no changes to put back");
+    const left = jv.int(jv.get(v, "left")) orelse 0;
+    if (left > 0) try out.print(a, "; {d} changed since, left as {s}", .{ left, if (left == 1) "it is" else "they are" });
+    // changed by nobody: harness keeps no copy of what stands there
+    const kept = jv.int(jv.get(v, "kept")) orelse 0;
+    if (kept > 0) try out.print(a, "; {d} left as {s} is kept", .{ kept, if (kept == 1) "it is: no copy of it" else "they are: no copy of them" });
+    const failed = jv.int(jv.get(v, "failed")) orelse 0;
+    if (failed > 0) try out.print(a, "; {d} could not be put back", .{failed});
+    const already = jv.int(jv.get(v, "already")) orelse 0;
+    if (already > 0) try out.print(a, "; {d} undone already", .{already});
+    const why = field(a, v, "why");
+    if (why.len > 0) try out.print(a, "; {s}", .{why});
+}
+
+/// The lines of run `rid` and of the helpers it delegated, and those of an
+/// undo of its changes, as they are.
 pub fn raw(a: std.mem.Allocator, text: []const u8, rid: u64) ![]const u8 {
     const lines = try parse(a, text);
     const mine = try members(a, lines, rid);
     var out: std.ArrayList(u8) = .empty;
-    for (lines) |l| if (l.rid) |r| if (has(mine, r)) {
+    var found = false;
+    for (lines) |l| {
+        if (!has(mine, l.rid orelse undoes(l) orelse continue)) continue;
+        if (l.rid != null) found = true;
         try out.appendSlice(a, l.raw);
         try out.append(a, '\n');
-    };
-    return out.items;
+    }
+    return if (found) out.items else "";
 }
 
 /// `rid` and the rids of the helpers it delegated.
@@ -433,8 +473,9 @@ const HelperSum = struct { label: []const u8 = "", task: []const u8 = "", models
 /// Run `rid` in readable lines: the message it started with, each model
 /// call (tokens), each tool call (tool, argument cut to 80 bytes, the
 /// gate's decision and why, ok or error, output size), each helper in a
-/// line, its posts, how it ended. At most `max` bytes (0: all), then
-/// "harness log session RID shows all". Null: no such run in `text`.
+/// line, its posts, how it ended, and what an undo put back. At most `max`
+/// bytes (0: all), then "harness log session RID shows all". Null: no such
+/// run in `text`.
 pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize) !?[]const u8 {
     const lines = try parse(a, text);
     const mine = try members(a, lines, rid);
@@ -460,7 +501,12 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize) !?[]
     // a gate line that allowed a call: said with the tool's own line
     var pending: ?jv.Value = null;
     for (lines) |l| {
-        const r = l.rid orelse continue;
+        const r = l.rid orelse {
+            if (!has(mine, undoes(l) orelse continue)) continue;
+            try undoSaid(&out, a, l.v);
+            try out.append(a, '\n');
+            continue;
+        };
         if (helpers.get(r)) |hs| {
             if (r == l.seq) try out.print(a, "Helper {s}: {s} ({d} model calls, {d} tool calls; {s})\n", .{ hs.label, util.cut(hs.task, 80), hs.models, hs.tools, if (hs.end.len > 0) hs.end else "no end in the log" });
             continue;
@@ -657,6 +703,57 @@ test "a_conversations_run_is_titled_by_the_first_words_of_its_message" {
     try expectHas(got[0], ",\"run\":\"Find \\\"flats\\\"\",\"by\":\"owner\",");
     try expectHas(got[1], ",\"run\":\"Helper 1: Look at site a\",");
     try expectHas(got[3], ",\"run\":\"Private message\",\"answer\":{\"bytes\":3},");
+}
+
+// The Log page says it in the same words: tools/test-app-pages.mjs has these
+// lines too.
+test "an_undos_line_says_what_was_put_back_and_what_was_not" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][2][]const u8{
+        .{ "\"folders\":\"notes\",\"undone\":3,\"left\":0", "Undone: 3 files in notes" },
+        .{ "\"folders\":\"notes, /\",\"undone\":1,\"left\":2", "Undone: 1 file in notes, the workspace; 2 changed since, left as they are" },
+        // (all a line of today has of one that put nothing back)
+        .{ "\"folders\":\"notes\",\"undone\":0,\"left\":0", "Undo: nothing put back in notes" },
+        .{ "\"folders\":\"notes\",\"undone\":0,\"left\":1", "Undo: nothing put back in notes; 1 changed since, left as it is" },
+        .{ "\"folders\":\"\",\"undone\":0,\"left\":0", "Undo: no changes to put back" },
+        // and why, where the line has it
+        .{ "\"folders\":\"notes\",\"undone\":0,\"left\":0,\"already\":2,\"failed\":0,\"why\":\"\"", "Undo: nothing put back in notes; 2 undone already" },
+        .{ "\"folders\":\"notes\",\"undone\":2,\"left\":0,\"already\":0,\"failed\":1,\"why\":\"\"", "Undone: 2 files in notes; 1 could not be put back" },
+        .{ "\"folders\":\"notes, site\",\"undone\":0,\"left\":0,\"already\":0,\"failed\":0,\"why\":\"notes: a symbolic link; site: its snapshots were pruned\"", "Undo: nothing put back in notes, site; notes: a symbolic link; site: its snapshots were pruned" },
+        // what nobody changed, but harness keeps no copy of; a number that is
+        // 0 is left out
+        .{ "\"folders\":\"notes\",\"undone\":2,\"kept\":3", "Undone: 2 files in notes; 3 left as they are: no copy of them is kept" },
+        .{ "\"folders\":\"notes\",\"undone\":0,\"left\":2,\"kept\":1,\"failed\":1", "Undo: nothing put back in notes; 2 changed since, left as they are; 1 left as it is: no copy of it is kept; 1 could not be put back" },
+    }) |x| {
+        const text = try std.fmt.allocPrint(a,
+            \\{{"seq":15,"kind":"turn","rid":15,"run":"chat","by":"owner","agent":"main","conversation":"main","text":"hi"}}
+            \\{{"seq":16,"kind":"files","event":"undo","run":15,{s}}}
+        , .{x[0]});
+        try expectHas((try render(a, text, 15, 0)).?, try std.fmt.allocPrint(a, "\n{s}\n", .{x[1]}));
+    }
+}
+
+// (the log was removed, so its numbers are given again; the snapshots of the
+// old run 15 were still there)
+test "an_undo_from_before_a_run_is_not_of_that_run" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\{"seq":6,"kind":"files","event":"undo","run":15,"folders":"notes","undone":3,"left":0}
+        \\{"seq":15,"kind":"turn","rid":15,"run":"chat","by":"owner","agent":"main","conversation":"main","text":"hi"}
+        \\{"seq":16,"kind":"turn","rid":15,"run":"chat","answer":"Hello.","steps":1}
+    ;
+    try t.expect(std.mem.indexOf(u8, (try render(a, text, 15, 0)).?, "Undo") == null);
+    const own = try raw(a, text, 15);
+    try t.expect(std.mem.startsWith(u8, own, "{\"seq\":15,"));
+    try t.expectEqual(2, std.mem.count(u8, own, "\n"));
+    // one from after it is
+    const after = text ++ "\n{\"seq\":17,\"kind\":\"files\",\"event\":\"undo\",\"run\":15,\"folders\":\"notes\",\"undone\":1,\"left\":0}";
+    try expectHas((try render(a, after, 15, 0)).?, "\nUndone: 1 file in notes\n");
+    try t.expectEqual(3, std.mem.count(u8, try raw(a, after, 15), "\n"));
 }
 
 fn expectHas(s: []const u8, want: []const u8) !void {

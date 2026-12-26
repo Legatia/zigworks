@@ -5059,6 +5059,8 @@ test "log_runs_and_log_session_read_runs_back" {
     _ = try l.writeRun(.send, false, .{ .rid = rid, .run = "chat", .conversation = hs }, .{ .to = hs, .event = "sent", .bytes = 80, .after = "Stopped at the step limit (2). Say continue to go on.\n\nChanged 1 file in notes/.", .delivered = true });
     _ = try l.writeRun(.turn, false, .{ .rid = rid, .run = "chat", .conversation = hs }, .{ .answer = "", .steps = 2, .ended_by = @as(?[]const u8, null) });
     try l.write(.config, false, .{ .event = "not a run's" });
+    try l.write(.files, false, .{ .event = "undo", .run = rid + 100, .folders = "notes", .undone = 2, .left = 0 });
+    try l.write(.files, false, .{ .event = "undo", .run = h, .folders = "notes, /", .undone = 1, .left = 2 });
     const task = try l.writeRun(.turn, false, .{ .run = "task check", .by = "schedule:check", .agent = "main", .conversation = "main" }, .{ .text = "Check the price." });
     _ = try l.writeRun(.turn, false, .{ .rid = task, .run = "task check", .conversation = "main" }, .{ .answer = "", .steps = 20, .ended_by = "Step limit reached for this turn." });
     l.close();
@@ -5086,6 +5088,7 @@ test "log_runs_and_log_session_read_runs_back" {
         "Posted to house-search: Three flats match. (final)\n",
         "Posted to house-search: Stopped at the step limit (2). Say continue to go on. Changed 1 file in notes/. (harness's own line)\n",
         "Ended: answered in 2 steps\n",
+        "Undone: 1 file in notes, the workspace; 2 changed since, left as they are\n",
     }) |want| {
         if (std.mem.indexOf(u8, shown, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, shown });
         try t.expect(std.mem.indexOf(u8, shown, want) != null);
@@ -5095,9 +5098,11 @@ test "log_runs_and_log_session_read_runs_back" {
     const short = (try session.render(a, text, rid, 120)).?;
     try t.expect(short.len <= 120);
     try t.expect(std.mem.endsWith(u8, short, try std.fmt.allocPrint(a, "harness log session {d} shows all", .{rid})));
-    // --json: the lines as they are, the helper's too
+    // --json: the lines as they are, the helper's too, and the undo of what they changed
     const raw = try session.raw(a, text, rid);
-    try t.expectEqual(11, std.mem.count(u8, raw, "\n"));
+    try t.expectEqual(12, std.mem.count(u8, raw, "\n"));
+    try t.expectEqual(1, std.mem.count(u8, raw, "\"event\":\"undo\""));
+    try t.expectEqual(0, (try session.raw(a, text, rid + 100)).len);
     try t.expect(std.mem.indexOf(u8, raw, "not a run's") == null);
     try t.expectEqual(null, try session.render(a, text, 9999, 0));
     // the session view's choice of run

@@ -29,8 +29,9 @@ text, "[check]"), `text` (what the agent wrote; where a schedule or trigger
 had nothing to say but skipped calls, the list of them), `after` (harness's
 own lines behind it: what a schedule skipped, what the run changed, the
 limit it ended at, a reply that was cut; `null` when there are none; up to
-2,048 bytes, as every field), `files`, `buttons`, `final`, `implicit`,
-`delivered`, the first message's id, the number of messages, the item a
+2,048 bytes, as every field), `files` (their names, one string; where one of
+them failed, `files_sent` of `files_total` arrived), `buttons`, `final`,
+`implicit`, `delivered`, the first message's id, the number of messages, the item a
 post that did not get through is kept as, and `changed` (how many files the
 run changed, where the post says so; else `null`). Harness's own line at a run's end
 (a limit, an error) is a line `sent` of that run with `after` and without
@@ -62,7 +63,8 @@ words, or `run N`). A poll's reads are lines of a
 run labelled `poll NAME`, by `trigger:NAME`, with no definition. Workflows
 are lines of kind `workflow` (`instance` NAME#N, `event`): `start` (by,
 agent, input), `step` (step, try, ok, 200 bytes of result, the step run's
-`rid`, `by`, `conversation`), `wait`, `event`, `inbox` (item, answer),
+`rid`, `by`, `conversation`), `wait` (step, `waits_on`: `timer`,
+`event`, `item`, `retry` or `day`), `event`, `inbox` (item, answer),
 `retry`, `resume` (why), `paused`, `end` (status, why), `stopped`, and
 by `name`: `queued` (a start waits in line), `dropped` (a start in line
 its `start` no longer names), `saved` (`by`, `agent`, `item`, `sha256`)
@@ -80,7 +82,17 @@ deleted), `undo` (run, folders, files put back, files left) and `prune`
 (snapshots and objects deleted). Each line carries the
 SHA-256 of the line before it; `harness log verify` finds the first line
 that was changed, removed or reordered, and also lines cut from the end,
-by the last line named in `state/status`. Harness warns at start if the
-log does not end where it left it. Stored secrets are masked in every
-field, what you type included. `harness receipt N` signs one tool call's
-lines so they can be handed to someone else ([Receipts](security-and-injection.md#receipts-harness-receipt)).
+by the last line named in `state/status`; the Log app's "Verify the log"
+goes by the last line the running harness wrote. Where part of the file is
+damaged so that no line ends in it, both name the line before that part.
+If the log no longer has the line named in `state/status` when harness
+starts, because its end was cut off or never reached the disk, the first
+line of that start is a `config` line `lines missing before this one`
+(`why`, `expected`: the hash of the line named), and harness says it in
+`main`: "Lines of the log are missing before line 813 (2026-12-04
+09:30:12): it ended before the last line harness noted." Where that start
+has no chat (`harness memory list`), or the message doesn't get through, it
+is said later. A start that fails writes its line too, but leaves the message
+to the next one, so each loss is said once. A log that has grown past that line is as it should be.
+Stored secrets are masked in every field, what you type included.
+`harness receipt N` signs one tool call's lines so they can be handed to someone else ([Receipts](security-and-injection.md#receipts-harness-receipt)).
