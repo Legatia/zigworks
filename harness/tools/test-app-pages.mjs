@@ -1480,7 +1480,7 @@ class Parser {
 }
 // harness's page of an app of the desk, with the history state it was left with
 async function appPage(frame, state = null, more = {}) {
-  const win = windowOf({ innerWidth: 390, history: { state, replaceState(s) { this.state = JSON.parse(JSON.stringify(s)); } } });
+  const win = windowOf({ innerWidth: 390, performance: more.performance, history: { state, replaceState(s) { this.state = JSON.parse(JSON.stringify(s)); } } });
   const p = await bar([approval(11)], () => ({ took: 'taken', said: '' }), false, { window: win, history: win.history, location: { pathname: '/desk/apps/log', search: '', reload() { p.reloaded = true; } }, frame, ready: null, DOMParser: Parser, ...more });
   p.win = win;
   p.says = (place) => win.fire('message', { source: frame.contentWindow, data: { place } });
@@ -1510,6 +1510,12 @@ await check("shell.js: where harness's own app stands is kept with this page's a
   g.told.length = 0;
   q.says(null);
   eq(g.told.join(), JSON.stringify({ ended: '', place: at }), 'or as it asks:');
+  // the same address opened over itself is a visit, though the browser leaves the state with it
+  for (const [type, place] of [['navigate', null], ['reload', at], ['back_forward', at]]) {
+    const v = frameOf();
+    await appPage(v, { app: at }, { performance: { now: () => 0, getEntriesByType: (k) => (k === 'navigation' ? [{ type }] : []) } });
+    eq(v.told[0], JSON.stringify({ ended: '', place }), type + ':');
+  }
   // an owner's app keeps its place itself
   const h = frameOf({ 'data-app': 'notes', 'data-version': '3' }), r = await appPage(h, { app: at });
   h.load();

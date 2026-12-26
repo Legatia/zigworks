@@ -2329,7 +2329,9 @@
     if (ours()) {
       src = frame.getAttribute("src");
       try {
-        appAt = (history.state && history.state.app) || null;
+        // (the address opened again over itself is a new visit; browsers leave its state)
+        var how = window.performance && performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+        if (!how || how.type !== "navigate") appAt = (history.state && history.state.app) || null;
       } catch (_) {}
       frame.addEventListener("load", loaded);
       window.addEventListener("message", hear);
