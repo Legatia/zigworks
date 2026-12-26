@@ -216,7 +216,8 @@ that conversation, and the line over the field says so before you send
 ("Sending this answers the open question."). It doesn't when the
 question's text hasn't been in view, when it came less than half a second
 before you sent, or when it asks for a secret (a password, a PIN, a token,
-or any "code"): that one is answered on its card. With an approval open
+or any "code" but a QR code; in German inside a longer word too,
+"Routerpasswort"): that one is answered on its card. With an approval open
 beside it, your words deny the approval ("Sending this denies the open
 question."). A message sent while two or more such questions are open is a
 message, and harness says what it waits for ("Queued until you answer the 2

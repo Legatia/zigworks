@@ -111,12 +111,27 @@ const secret_words = [_][]const u8{
 /// The same in German, French, Spanish, Slovene and Polish, a comma after
 /// each but the last.
 const secret_words_abroad =
-    "passwort,kennwort,geheimzahl,zugangsdaten,sicherheitscode,bestätigungscode,zugangscode," ++
     "wlan-schlüssel,wlan-key,authentifikator,sozialversicherung,sozialversicherungsnummer," ++
     "mot de passe,clé wi-fi,clé wifi,clé du wi-fi,clé du wifi,authentificateur,sécurité sociale," ++
     "contraseña,código,clave,autenticador,seguridad social," ++
     "geslo,gesla,koda,kodo,ključ wi-fi,ključ za wi-fi,avtentikator,emšo,EMŠO," ++
     "hasło,hasła,kod,kodu,klucz wi-fi,klucz do wi-fi,uwierzytelniająca,pesel";
+
+/// German puts words together: these count inside a longer one too
+/// ("Routerpasswort", "Bankzugangsdaten").
+const secret_parts =
+    "passwort,passwörter,kennwort,kennwörter,einmalcode,aktivierungscode,bestätigungscode," ++
+    "sicherheitscode,zugangscode,zugangsdaten,geheimzahl";
+
+/// Whether `text` asks for a secret, going by its words.
+fn saysSecret(text: []const u8) bool {
+    for (secret_words) |w| if (says(text, w)) return true;
+    var abroad = std.mem.splitScalar(u8, secret_words_abroad, ',');
+    while (abroad.next()) |w| if (says(text, w)) return true;
+    var parts = std.mem.splitScalar(u8, secret_parts, ',');
+    while (parts.next()) |w| if (std.ascii.findIgnoreCase(text, w) != null) return true;
+    return false;
+}
 
 /// Whether `text` has `word` standing by itself (see `secret_words`).
 fn says(text: []const u8, word: []const u8) bool {
@@ -127,6 +142,8 @@ fn says(text: []const u8, word: []const u8) bool {
             var b = i - 1;
             while (b > 0 and text[b] & 0xc0 == 0x80) b -= 1;
             if (letterAt(text, b)) continue;
+            // (a QR code is a picture)
+            if (i >= 3 and std.mem.eql(u8, word, "code") and std.ascii.eqlIgnoreCase(text[i - 3 .. i - 1], "qr") and (text[i - 1] == '-' or text[i - 1] == ' ')) continue;
         }
         var end = i + word.len;
         if (end < text.len and std.ascii.toLower(text[end]) == 's') end += 1;
@@ -247,10 +264,7 @@ pub const Item = struct {
     pub fn asksSecret(it: *const Item) bool {
         if (it.text != .answer) return false;
         const own = std.mem.eql(u8, it.kind, "setup");
-        for (secret_words) |w| if (says(it.title, w) or (!own and says(it.body, w))) return true;
-        var abroad = std.mem.splitScalar(u8, secret_words_abroad, ',');
-        while (abroad.next()) |w| if (says(it.title, w) or (!own and says(it.body, w))) return true;
-        return false;
+        return saysSecret(it.title) or (!own and saysSecret(it.body));
     }
 
     /// A run waits on it (it is void at a restart).
@@ -1231,13 +1245,23 @@ test "a_question_that_asks_for_a_secret_says_so_to_a_page_while_it_is_open" {
         "Kakšna je koda?",
         "Podaj kod z SMS-a",
         "Should I change the code?",
+        // German puts words together
+        "Wie lautet der Einmalcode?",
+        "Ihr Aktivierungscode?",
+        "Der Zugangscode der Garage?",
+        "Das Benutzerpasswort?",
+        "Masterpasswort bitte",
+        "Welche Passwörter hat der Router?",
+        "Das Routerkennwort?",
+        "Die Bankzugangsdaten?",
+        "Die Kartengeheimzahl?",
     }) |x| {
         t.expect((try q.of(&b, x, x)).asksSecret()) catch |e| {
             std.debug.print("no secret: {s}\n", .{x});
             return e;
         };
     }
-    for ([_][]const u8{ "Which colour?", "Shopping or spinning?", "Which postcode?", "Which passwordless login?", "Who is the secretary?", "Which tango?", "Which épin is it?", "Kodak or Leica?" }) |x| {
+    for ([_][]const u8{ "Which colour?", "Shopping or spinning?", "Which postcode?", "Der Barcode auf der Packung?", "Wohin zeigt der QR-Code?", "Which passwordless login?", "Who is the secretary?", "Which tango?", "Which épin is it?", "Kodak or Leica?" }) |x| {
         t.expect(!(try q.of(&b, x, x)).asksSecret()) catch |e| {
             std.debug.print("a secret: {s}\n", .{x});
             return e;

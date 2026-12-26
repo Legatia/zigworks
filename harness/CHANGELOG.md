@@ -96,7 +96,8 @@ under `harness-vVERSION`.
 - What you type in the desk's message field answers the open question in
   words, and the line over the field says so before: "Sending this answers
   the open question." It was queued behind the run that waited for it. A
-  question that asks for a secret is answered on its card only.
+  question that asks for a secret ("What is the Wi-Fi password?", "Das
+  Routerkennwort?") is answered on its card only.
 - What the desk's message field sends does what the line over it said, or
   nothing: words for a question that closed in the meantime, or sent as an
   approval opened, are back in the field ("Not sent: a question opened just
