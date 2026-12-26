@@ -186,6 +186,8 @@ under `harness-vVERSION`.
   section's line 1. A name nobody has is "There is no task “Bins”." for
   `/task resume` too, which said that it is not paused. `/topic add news |
   feed https://…` is taken as its own help writes it.
+- The Log page says where an answer was given, "from the desk", where it had
+  "via: bar", and "Item 8 withdrawn" where it had "Item 8 void".
 - `/bedtime`, `/evening` and the answers to `/setup` are answered at once
   while a run goes on, in one sentence: "Bedtime 23:30 is written; it applies
   after /reload, when nothing is running." The answer took 20 seconds, and

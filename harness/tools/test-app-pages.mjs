@@ -2753,8 +2753,14 @@ await check('log/app.js: every line says what it is about, by the names the desk
   const title = 'Write a file (write_file): a.md, 12 bytes';
   const lines = [
     [{ kind: 'inbox', event: 'open', item: 3, type: 'approval', conversation: 'house-search', rid: 19, title: title + ':' }, 'Item 3 opened: ' + title + ' · type: approval · in House search | Inbox · Run 19'],
-    [{ kind: 'inbox', event: 'answered', item: 3, title, answer: 'Allow once', key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: Allow once · via: bar | Inbox'],
-    [{ kind: 'inbox', event: 'answered', item: 3, key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered · via: bar · answer: once | Inbox'],
+    [{ kind: 'inbox', event: 'answered', item: 3, title, answer: 'Allow once', key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: Allow once · from the desk | Inbox'],
+    [{ kind: 'inbox', event: 'answered', item: 3, key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered · from the desk · answer: once | Inbox'],
+    [{ kind: 'inbox', event: 'answered', item: 5, title, answer: 'Allow once', key: 'once', via: 'whatsapp', bytes: 9 }, 'Item 5 answered: ' + title + ' · answer: Allow once · from WhatsApp | Inbox'],
+    [{ kind: 'inbox', event: 'answered', item: 6, title, answer: 'Work', key: 'work', via: 'fallback', bytes: 9 }, 'Item 6 answered: ' + title + ' · answer: Work · by harness, as nobody answered | Inbox'],
+    // (an item that harness's end took with it)
+    [{ kind: 'inbox', event: 'void', item: 8, title, why: 'harness restarted' }, 'Item 8 withdrawn: ' + title + ' · why: harness restarted | Inbox'],
+    [{ kind: 'config', event: 'change undone', change: 4, what: 'trigger', name: 'check', via: 'desk' }, 'Change undone: trigger check · change: 4 · from the desk | Config'],
+    [{ kind: 'config', event: 'signed in', server: 'mail', via: 'chat' }, 'Signed in: mail · via: chat | Config'],
     [{ kind: 'inbox', event: 'open', item: 4, title: { bytes: 44 } }, 'Item 4 opened: Private, 44 bytes | Inbox'],
     [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', model: 'glm-5.2', result: 'ok', input_tokens: 51, output_tokens: 2, cache_read: 0, stop_reason: 'end_turn' }, 'Model call: glm-5.2 · venice · tokens: 51 in, 2 out · stop reason: end_turn | Model · Run 19 · task quotes'],
     [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', result: 'NoUrl', detail: 'no url is set' }, 'Model call: venice · failed: NoUrl · no url is set | Model · Run 19 · task quotes'],
@@ -2771,7 +2777,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'send', event: 'sent', after: 'Skipped: 4 mails.', to: 'main' }, 'Sent: Skipped: 4 mails. | Send'],
     [{ kind: 'send', event: 'sent', text: '', after: 'Skipped: 5 mails.', to: 'main' }, 'Sent: Skipped: 5 mails. | Send'],
     [{ kind: 'send', event: 'sent', text: { bytes: 44 }, after: { bytes: 40 }, to: 'main' }, 'Sent: Private, 44 bytes\n· added by harness: Private, 40 bytes | Send'],
-    [{ kind: 'inbox', event: 'answered', item: 3, title: title, answer: 'denied with your reason', key: 'text', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: denied with your reason · via: bar | Inbox'],
+    [{ kind: 'inbox', event: 'answered', item: 3, title: title, answer: 'denied with your reason', key: 'text', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: denied with your reason · from the desk | Inbox'],
     [{ kind: 'config', event: 'ending' }, 'Harness stopping | Config'],
     [{ kind: 'config', event: 'goal added', name: 'garden', by: 'owner', agent: 'main', sha256: 'd6' }, 'Goal added: garden | Config · by you'],
     [{ kind: 'chat', event: 'command', command: '/trigger', args: 'run check' }, 'Command: /trigger run check | Chat'],
@@ -2792,7 +2798,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['item answered', 5], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
