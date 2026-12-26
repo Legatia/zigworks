@@ -60,6 +60,9 @@ pub const Shown = struct {
 pub const Post = struct {
     conversation: []const u8,
     text: []const u8,
+    /// How much of `text` (with what stands in front of it) the agent
+    /// wrote: the rest is harness's own lines. 0: all of it.
+    own: usize = 0,
     /// A brief's links: seen once it is delivered.
     links: []const []const u8 = &.{},
     /// The brief or task whose message it is ("task:NAME"); "": none.
@@ -418,6 +421,7 @@ pub const Box = struct {
         if (it.post) |*p| {
             h.post = mark(b.key, p.text);
             p.text = "";
+            p.own = 0;
         }
         it.title = "";
         it.body = "";
@@ -450,7 +454,7 @@ fn dupeOpt(a: std.mem.Allocator, s: ?[]const u8) !?[]const u8 {
 fn copyPost(a: std.mem.Allocator, p: Post) !Post {
     const links = try a.alloc([]const u8, p.links.len);
     for (p.links, links) |l, *d| d.* = try a.dupe(u8, l);
-    return .{ .conversation = try a.dupe(u8, p.conversation), .text = try a.dupe(u8, p.text), .links = links, .of = try a.dupe(u8, p.of), .ran = p.ran, .tries = p.tries, .next = p.next };
+    return .{ .conversation = try a.dupe(u8, p.conversation), .text = try a.dupe(u8, p.text), .own = p.own, .links = links, .of = try a.dupe(u8, p.of), .ran = p.ran, .tries = p.tries, .next = p.next };
 }
 
 fn mark(key: ?[32]u8, s: []const u8) Mark {
@@ -536,6 +540,7 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
             try util.jsonString(out, gpa, p.conversation);
             try out.appendSlice(gpa, ",\"text\":");
             try textOrMark(out, gpa, p.text, if (h) |x| x.post else null);
+            if (p.own > 0) try out.print(gpa, ",\"own\":{d}", .{p.own});
             try out.appendSlice(gpa, ",\"links\":[");
             for (p.links, 0..) |l, i| {
                 if (i > 0) try out.append(gpa, ',');
@@ -725,6 +730,7 @@ fn parseItem(gpa: std.mem.Allocator, v: jv.Value) !*Item {
             hidden.post = m;
             any_mark = true;
         } else post.text = try a.dupe(u8, jv.str(jv.get(p, "text")) orelse "");
+        post.own = @intCast(std.math.clamp(jv.int(jv.get(p, "own")) orelse 0, 0, @as(i64, @intCast(post.text.len))));
         it.post = post;
     }
     if (jv.get(v, "grant")) |g| {
@@ -1188,7 +1194,7 @@ test "items_are_written_whole_and_read_back" {
         var b = try testBox(path);
         defer b.deinit();
         var n = approval("shell: git push origin main");
-        n.post = .{ .conversation = "main", .text = "hello", .links = &.{"https://z.org/1"}, .of = "task:check", .ran = 5, .tries = 2, .next = test_now + 300 };
+        n.post = .{ .conversation = "main", .text = "hello", .own = 3, .links = &.{"https://z.org/1"}, .of = "task:check", .ran = 5, .tries = 2, .next = test_now + 300 };
         n.grant = .{ .tool = "shell@host", .key = "df -h", .who = "schedule:disk" };
         n.skip = "schedule:disk\tshell@host\tdf -h";
         const it = try b.add(n, test_now, test_token);
@@ -1226,6 +1232,7 @@ test "items_are_written_whole_and_read_back" {
     try t.expectEqual(7, it.shown.items[0].message);
     const p = it.post.?;
     try t.expectEqualStrings("hello", p.text);
+    try t.expectEqual(3, p.own);
     try t.expectEqualStrings("https://z.org/1", p.links[0]);
     try t.expectEqualStrings("task:check", p.of);
     try t.expectEqual(5, p.ran);

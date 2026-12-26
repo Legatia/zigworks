@@ -354,8 +354,10 @@ real Ollama.
 ## Private conversations
 
 `/private on` keeps a conversation out of memory and keeps only sizes and
-hashes of it in the log; its words still go to the model's provider. With
-`private_model` they go to a model you name, and to no other:
+hashes of it in the log; its words still go to the model's provider. It
+holds for what is sent after it: a message sent before it, even one that
+still waits in line, is in the log with its words. With
+`private_model` a private conversation goes to a model you name, and to no other:
 
 ```ini
 [model]

@@ -18,14 +18,20 @@ A message that waits in line has a line of kind `chat` of its own,
 first line of its turn has its words again and names that line's `seq` as
 `queued`, as does the line it is changed in, and `dropped`, written when
 you stop it first, or `turn failed` (`why`), when its turn could not begin.
-A turn that ends in an error has a last line `failed` (`why`) in place of
-its answer. `harness log tail` and the Log app then show the later
+A turn's last line has its `answer`, `steps` and, where the model did not
+end it itself, `ended_by` (`limit_s`: the time limit it reached, in
+seconds). A turn that ends in an error has a last line `failed` (`why`) in
+place of its answer. `harness log tail` and the Log app then show the later
 line only; the file keeps both.
 A post is a line of kind `send`: `to`, `event` (`sent`, `refused`,
 `held`, `kept`, `failed`), `bytes`, `tag` (what stands in front of the
-text, "[check]"), `text` (as it was posted: with what a schedule skipped
-and what the run changed), `files`, `buttons`, `final`, `implicit`,
-`delivered`, the first message's id, the number of messages, and the item a post that did not get through is kept as. A definition
+text, "[check]"), `text` (what the agent wrote), `after` (harness's own
+lines behind it: what a schedule skipped, what the run changed, the limit
+it ended at, a reply that was cut; `null` when there are none), `files`,
+`buttons`, `final`, `implicit`,
+`delivered`, the first message's id, the number of messages, and the item a post that did not get through is kept as. Once
+a kept post got through, sent again by harness or by you, it has a line of
+its own, `sent` with its `text`, `after` and `item`, of no run. A definition
 saved or removed is a line of kind `agent`: `saved` (`name`, `by`,
 `agent`, `item`, `widens`, `sha256` of the new file) or `removed`
 (`name`, `by`). Lines of kind `config` with `event` `signal` (`signal`) or

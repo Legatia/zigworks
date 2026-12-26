@@ -3847,8 +3847,7 @@ pub const Core = struct {
         if (res.limit) |l| {
             const line = agent.limitLine(&run, a, l) catch return;
             if (res.text.len == 0 or std.mem.eql(u8, res.text, res.ended_by.?)) return c.memberSay(conv, line);
-            const both = std.fmt.allocPrint(a, "{s}\n\n{s}", .{ res.text, line }) catch return;
-            const got = agent.postReply(&run, a, both) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
+            const got = agent.postReplyWith(&run, a, res.text, line) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             if (got.refused) |why| c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{why}) catch "The answer was not posted.");
             return;
         }
@@ -3857,7 +3856,7 @@ pub const Core = struct {
             if (!ask.told) c.memberSay(conv, "Sorry, I have no answer to that.");
             return;
         }
-        const got = agent.postReply(&run, a, agent.replyText(a, res) catch res.text) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
+        const got = agent.postReplyWith(&run, a, res.text, res.cutLine()) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
         if (got.refused) |why| c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{why}) catch "The answer was not posted.");
     }
 
@@ -5209,6 +5208,7 @@ pub const Core = struct {
         const text = std.mem.trim(u8, m.text, " \t\r\n");
         // read before the queue's lock is taken
         const private = c.convPrivate(conv);
+        const shown = c.deskShows(conv);
         var abuf: [agents_name_max]u8 = undefined;
         const agent_name = c.convAgent(&abuf, conv);
         if (m.file != null or m.voice != null or m.forwarded or text.len == 0) {
@@ -5249,7 +5249,7 @@ pub const Core = struct {
                     const said_private = private or e.private;
                     edits_mod.Turns.stop(e);
                     // (it adds an entry: `e` may move)
-                    try c.requeueEdited(conv, agent_name, text, said_private, ran, m);
+                    try c.requeueEdited(conv, agent_name, text, said_private, shown, ran, m);
                     how = .stopped;
                 },
                 .done => {
@@ -5301,7 +5301,7 @@ pub const Core = struct {
     /// being stopped after `ran` calls, queued to run next in `conv` (before
     /// the messages that came after it), its turn told what happened;
     /// `private`: the message or the conversation is private.
-    fn requeueEdited(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, private: bool, ran: u32, m: Incoming) !void {
+    fn requeueEdited(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, private: bool, shown: bool, ran: u32, m: Incoming) !void {
         const conv_owned = try c.gpa.dupe(u8, conv);
         errdefer c.gpa.free(conv_owned);
         const agent_owned = try c.gpa.dupe(u8, agent_name);
@@ -5317,6 +5317,8 @@ pub const Core = struct {
             if (std.mem.eql(u8, q.conv, conv)) break i;
         } else c.queue.items.len;
         try c.queue.insert(c.gpa, at, .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note, .private = private, .msg_chat = m.chat, .msg = m.message_id });
+        // in the log while it waits, as any other (`enqueue`)
+        if (shown and !private) c.traceQueued(&c.queue.items[at]);
         _ = c.msg_turns.add(.{ .chat = m.chat, .message = m.message_id, .state = .queued, .conv = conv_owned.ptr, .private = private });
         c.queue_wake.signal(c.io);
     }
@@ -6621,6 +6623,7 @@ pub const Core = struct {
         // a run's copy (environment, copy) and where its item is shown:
         // Show, Apply or Drop acts on it
         var copy: ?struct { env: []const u8, name: []const u8, conv: []const u8, dots: bool = false } = null;
+        var post_private = false;
         // [Make this payment]: the call a skipped item holds, and where it
         // is shown
         var pay: ?struct { call: []const u8, conv: []const u8 } = null;
@@ -6652,6 +6655,7 @@ pub const Core = struct {
             };
             if (std.mem.eql(u8, it.kind, "delivery")) if (it.post) |p| {
                 post = copyPost(a, p) catch return .not_offered;
+                post_private = it.private;
                 it.settling = true;
             };
             if (std.mem.eql(u8, it.kind, "paused") and std.mem.startsWith(u8, it.by, "trigger:")) {
@@ -6745,6 +6749,7 @@ pub const Core = struct {
                 c.say(std.fmt.allocPrint(a, "Item {d}: still not delivered ({s}).", .{ id, whyUndelivered(e) }) catch "Still not delivered.");
                 return .failed;
             };
+            c.logDelivered(id, p, post_private);
             c.markSeen(p.links) catch {};
         };
         // its brief or task counts as run once the post went, or is dropped
@@ -9796,8 +9801,7 @@ pub const Core = struct {
         // with no text of its own the turn's text is why it ended
         const own = res.text.len > 0 and !(res.ended_by != null and std.mem.eql(u8, res.text, res.ended_by.?));
         if (!own) return c.sendRunEnd(run, conv, line) catch {};
-        const text = std.fmt.allocPrint(a, "{s}\n\n{s}", .{ res.text, line }) catch return;
-        const got = agent.postReply(run, a, text) catch |e| {
+        const got = agent.postReplyWith(run, a, res.text, line) catch |e| {
             c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             return c.sendRunEnd(run, conv, line) catch {};
         };
@@ -9824,8 +9828,7 @@ pub const Core = struct {
         const mine = !run.helper and c.ownConversation(conv);
         const tidied: tidy_mod.Result = if (mine and c.cfg.chat.tidy) (tidy_mod.tidyFor(a, text, asked) catch tidy_mod.Result{ .text = text }) else .{ .text = text };
         if (tidied.changed()) run.log.write(.chat, false, .{ .event = "reply tidied", .conversation = conv, .opener = tidied.opener, .closer = tidied.closer, .headings = tidied.headings, .labels = tidied.labels, .bytes = text.len - tidied.text.len }) catch {};
-        const whole = if (res.cut) agent.markCut(a, tidied.text) catch tidied.text else tidied.text;
-        const got = agent.postReply(run, a, whole) catch |e| {
+        const got = agent.postReplyWith(run, a, tidied.text, res.cutLine()) catch |e| {
             c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             return;
         };
@@ -10033,9 +10036,12 @@ pub const Core = struct {
         const sent = sending catch |e| {
             // kept as an item, to be sent again as it is: nothing runs again for it
             const r = o.run;
+            const body = if (std.mem.startsWith(u8, text, o.tag)) text[o.tag.len..] else text;
+            const own = p.ownPart(body);
             const id = c.keepDelivery(.{
                 .to = p.to,
                 .text = text,
+                .own = if (own.len < body.len) text.len - body.len + own.len else 0,
                 .links = if (sc) |x| x.links else &.{},
                 .keep = if (sc) |x| x.keep else null,
                 .retry = worthRetry(e),
@@ -11252,6 +11258,8 @@ pub const Core = struct {
     const Undelivered = struct {
         to: []const u8,
         text: []const u8,
+        /// How much of it the agent wrote (`inbox.Post.own`).
+        own: usize = 0,
         links: []const []const u8 = &.{},
         keep: ?Keep = null,
         /// Worth sending again (not when there is no one to send it to).
@@ -11272,6 +11280,7 @@ pub const Core = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const text = c.masks.scrubAlloc(a, d.text) catch return 0;
+        const head = c.masks.scrubAlloc(a, d.text[0..d.own]) catch return 0;
         const private = d.private or c.convPrivate(d.to);
         c.makeRoom();
         const now_s = c.now();
@@ -11293,6 +11302,7 @@ pub const Core = struct {
                 .post = .{
                     .conversation = d.to,
                     .text = text,
+                    .own = if (std.mem.startsWith(u8, text, head)) head.len else 0,
                     .links = d.links,
                     .of = if (d.keep) |k| k.key else "",
                     .ran = if (d.keep) |k| k.ran else 0,
@@ -11496,6 +11506,7 @@ pub const Core = struct {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
+        var private = false;
         const p = blk: {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
@@ -11503,6 +11514,7 @@ pub const Core = struct {
             const post = it.post orelse return;
             if (it.status != .open or it.settling or post.next == 0) return;
             it.settling = true;
+            private = it.private;
             break :blk copyPost(a, post) catch {
                 it.settling = false;
                 return;
@@ -11537,6 +11549,7 @@ pub const Core = struct {
             return;
         };
         if (p.of.len > 0) c.log.write(kp.kind, false, .{ .name = kp.name, .event = "sent", .tries = p.tries + 1 }) catch {};
+        c.logDelivered(id, p, private);
         c.markSeen(p.links) catch {};
         // closing it ends `settling`: no "Send again" slips in before
         _ = c.settle(id, .done, .{ .at = c.now(), .via = .harness });
@@ -11544,6 +11557,14 @@ pub const Core = struct {
         // a schedule for one day whose message arrives only now: its
         // section goes now (the scheduler's own run, not /trigger run's)
         if (std.mem.startsWith(u8, p.of, "task:")) c.oneDayRan(kp.name);
+    }
+
+    /// The post item `id` kept got through: a line with its words, so the
+    /// desk's chat has it after a restart (deskFill). It is of no run, and
+    /// ends none.
+    fn logDelivered(c: *Core, id: u64, p: inbox_mod.Post, private: bool) void {
+        const own = if (p.own > 0) p.text[0..@min(p.own, p.text.len)] else p.text;
+        c.log.write(.send, private or c.convPrivate(p.conversation), .{ .to = p.conversation, .event = "sent", .bytes = p.text.len, .text = own, .after = agent.linesBehind(p.text, own), .delivered = true, .item = id }) catch {};
     }
 
     /// The links of a delivered brief count as seen from now.
@@ -11782,7 +11803,7 @@ pub const Core = struct {
                 try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = false, .why = "the answer was NOTHING" });
                 return .done;
             }
-            const got = try agent.postReply(&run, a, try agent.replyText(a, res));
+            const got = try agent.postReplyWith(&run, a, res.text, res.cutLine());
             if (got.refused) |why| {
                 try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = false, .why = why });
                 c.say(try std.fmt.allocPrint(a, "The answer of {s} {s} was not posted: {s}.", .{ kind, tk.name, why }));
@@ -13367,7 +13388,7 @@ pub const Core = struct {
                 c.triggerMessage(&run, tr, try std.fmt.allocPrint(a, "[{s}] {s}{s}{s}", .{ tr.name, ended, if (note.len > 0) "\n\n" else "", note }));
                 why = ended;
             } else if (c.shapeReply(a, &out, &sched, res.text) != null) {
-                const got = try agent.postReply(&run, a, try agent.replyText(a, res));
+                const got = try agent.postReplyWith(&run, a, res.text, res.cutLine());
                 if (got.refused) |w| {
                     c.say(try std.fmt.allocPrint(a, "The answer of trigger {s} was not posted: {s}.", .{ tr.name, w }));
                     why = w;
@@ -21780,7 +21801,11 @@ pub const Core = struct {
             const seq = std.fmt.parseInt(u64, line[head.len..comma], 10) catch continue;
             if (seq <= after) continue;
             last = @max(last, seq);
-            if (std.mem.indexOfScalar(u64, again, seq) == null) try picked.append(a, line);
+            if (std.mem.indexOfScalar(u64, again, seq) != null) continue;
+            // its words are in the line it waited in, left out while its
+            // turn was to come
+            if (neverRan(a, line)) |was| if (was <= after) if (try lineAt(a, text, was)) |words| try picked.append(a, words);
+            try picked.append(a, line);
         }
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "{\"lines\":[");
@@ -21793,6 +21818,22 @@ pub const Core = struct {
         try c.clockJson(a, &out);
         try out.append(a, '}');
         return out.items;
+    }
+
+    /// The seq of the line a message waited in, when the log's `line` says
+    /// that its turn never ran.
+    fn neverRan(a: std.mem.Allocator, line: []const u8) ?u64 {
+        if (std.mem.indexOf(u8, line, "\"event\":\"dropped\"") == null and std.mem.indexOf(u8, line, "\"event\":\"turn failed\"") == null) return null;
+        const seq = jv.int(jv.get(jv.parse(a, line) orelse return null, "queued")) orelse return null;
+        return if (seq > 0) @intCast(seq) else null;
+    }
+
+    /// Line `seq` of the log's `text`.
+    fn lineAt(a: std.mem.Allocator, text: []const u8, seq: u64) !?[]const u8 {
+        const head = try std.fmt.allocPrint(a, "{{\"seq\":{d},", .{seq});
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |line| if (std.mem.startsWith(u8, line, head)) return std.mem.trimEnd(u8, line, "\r");
+        return null;
     }
 
     /// `api/files?path=P`: a folder's entries, a text file (up to 1 MiB)
@@ -22536,7 +22577,8 @@ pub const Core = struct {
     /// the log's last 4 MB (the owner's turns, and the posts that got
     /// through). A private conversation's words are never in the log. A
     /// message harness never answered, since it stopped, says so, and one
-    /// whose answer did not get through.
+    /// whose answer did not get through; one harness answered itself has
+    /// that line again.
     fn deskFill(c: *Core) void {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
@@ -22551,6 +22593,8 @@ pub const Core = struct {
         // from the first whole line
         if (len > want) text = text[(std.mem.indexOfScalar(u8, text, '\n') orelse return) + 1 ..];
         var going: Unanswered = .{ .c = c, .a = a };
+        var ahead = std.mem.splitScalar(u8, text, '\n');
+        while (ahead.next()) |line| going.outcome(line);
         var it = std.mem.splitScalar(u8, text, '\n');
         while (it.next()) |line| {
             if (line.len == 0) continue;
@@ -22595,7 +22639,9 @@ pub const Core = struct {
                 const words = jv.str(jv.get(v, "text")) orelse continue;
                 if (c.convPrivate(to) or !c.deskShows(to)) continue;
                 const tag = jv.str(jv.get(v, "tag")) orelse "";
-                const said = if (tag.len > 0) std.fmt.allocPrint(a, "{s} {s}", .{ tag, words }) catch words else words;
+                // (a log of before has harness's own lines in the text)
+                const after = jv.str(jv.get(v, "after")) orelse "";
+                const said = std.fmt.allocPrint(a, "{s}{s}{s}{s}{s}", .{ tag, if (tag.len > 0) " " else "", words, if (after.len > 0) "\n\n" else "", after }) catch words;
                 _ = c.desk_history.add(to, .{ .from = .harness, .text = said, .at = when }) catch {};
             }
         }
@@ -22603,14 +22649,17 @@ pub const Core = struct {
     }
 
     /// The owner's messages the log, read from its start (deskFill), has no
-    /// answer to so far: what is left of them where harness stopped gets a
-    /// line of its own in the desk's history.
+    /// answer to so far. One that harness answered itself (an error, a
+    /// limit, an empty answer) gets the line that stood there; what is left
+    /// of them where harness stopped, a line that says so.
     const Unanswered = struct {
         c: *Core,
         a: std.mem.Allocator,
         list: std.ArrayList(Message) = .empty,
         /// Those that still wait in line, by their line in the log.
         waiting: std.ArrayList(Waiting) = .empty,
+        /// What became of the kept posts, read ahead (`outcome`).
+        outcomes: std.ArrayList(KeptEnd) = .empty,
         /// Harness is ending: the runs that stop now didn't end by
         /// themselves or by the owner.
         ending: bool = false,
@@ -22624,13 +22673,17 @@ pub const Core = struct {
             items: std.ArrayList(i64) = .empty,
             /// The stop took one of them away unanswered.
             asked: bool = false,
-            /// Its run ended without a reply, or its answer did not get through.
-            went: enum { going, ended, undelivered } = .going,
-            /// The inbox item that answer is kept as (0: none).
-            kept: i64 = 0,
+            /// Its run ended at a limit with an answer still to be posted:
+            /// harness's line behind it, which stands alone when the gate
+            /// refuses that post.
+            line: []const u8 = "",
         };
 
         const Waiting = struct { seq: i64, conv: []const u8, text: []const u8, at: i64 };
+
+        /// The inbox item closed with log line `seq`; `got`: its post got
+        /// through.
+        const KeptEnd = struct { item: i64, seq: i64, got: bool };
 
         fn num(v: std.json.Value, key: []const u8) i64 {
             return jv.int(jv.get(v, key)) orelse 0;
@@ -22658,8 +22711,6 @@ pub const Core = struct {
         fn begin(u: *Unanswered, v: std.json.Value, conv: []const u8, when: i64) void {
             // a conversation's messages are answered one after the other
             for (u.list.items, 0..) |m, i| if (std.mem.eql(u8, m.conv, conv)) {
-                // one whose answer did not get through says so before the next
-                if (m.went == .undelivered) u.tell(m);
                 _ = u.list.orderedRemove(i);
                 break;
             };
@@ -22670,12 +22721,30 @@ pub const Core = struct {
 
         /// A run ended in an error, which harness said there.
         fn failed(u: *Unanswered, v: std.json.Value) void {
-            if (u.mainOf(v)) |i| _ = u.list.orderedRemove(i);
+            u.answered(u.mainOf(v) orelse return, u.wrong(v));
+        }
+
+        fn wrong(u: *Unanswered, v: std.json.Value) []const u8 {
+            const plain = "Something went wrong.";
+            const why = jv.str(jv.get(v, "why")) orelse return plain;
+            return std.fmt.allocPrint(u.a, "Something went wrong: {s}", .{why}) catch plain;
+        }
+
+        /// Harness answered message `i` itself, with `text`.
+        fn answered(u: *Unanswered, i: usize, text: []const u8) void {
+            const m = u.list.orderedRemove(i);
+            u.say(m.conv, text, m.at);
+        }
+
+        /// A line of harness's own in the desk's history.
+        fn say(u: *Unanswered, conv: []const u8, text: []const u8, at: i64) void {
+            _ = u.c.desk_history.add(conv, .{ .from = .harness, .text = text, .at = at, .plain = true }) catch {};
         }
 
         /// A waiting message's line, or that the owner stopped it or its
         /// turn could not begin: it stays in the chat where it was sent.
         fn chat(u: *Unanswered, v: std.json.Value, ev: []const u8, when: i64) void {
+            if (std.mem.eql(u8, ev, "queued")) return u.waits(v, when);
             const was = u.begun(v);
             // its answer is a post it made before
             if (std.mem.eql(u8, ev, "reply already sent")) {
@@ -22685,18 +22754,31 @@ pub const Core = struct {
                     return;
                 };
             }
-            if (std.mem.eql(u8, ev, "dropped") or std.mem.eql(u8, ev, "turn failed")) if (was) |w| {
+            const never = std.mem.eql(u8, ev, "turn failed");
+            if (std.mem.eql(u8, ev, "dropped") or never) if (was) |w| {
                 _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at }) catch {};
+                if (never) u.say(w.conv, u.wrong(v), when);
             };
-            if (!std.mem.eql(u8, ev, "queued")) return;
+        }
+
+        /// A message waits in line; one that was changed keeps its place
+        /// and its time.
+        fn waits(u: *Unanswered, v: std.json.Value, when: i64) void {
+            const old = num(v, "queued");
+            const at = for (u.waiting.items, 0..) |w, i| {
+                if (w.seq == old) break i;
+            } else u.waiting.items.len;
             const conv = jv.str(jv.get(v, "conversation")) orelse return;
             const words = jv.str(jv.get(v, "text")) orelse return;
             if (u.c.convPrivate(conv) or !u.c.deskShows(conv)) return;
-            u.waiting.append(u.a, .{ .seq = num(v, "seq"), .conv = conv, .text = words, .at = if (was) |w| w.at else when }) catch {};
+            if (at < u.waiting.items.len) {
+                u.waiting.items[at].seq = num(v, "seq");
+                u.waiting.items[at].text = words;
+            } else u.waiting.append(u.a, .{ .seq = num(v, "seq"), .conv = conv, .text = words, .at = when }) catch {};
         }
 
         /// The waiting message line `v` names (its turn began, or it was
-        /// changed or dropped): it waits no more.
+        /// dropped): it waits no more.
         fn begun(u: *Unanswered, v: std.json.Value) ?Waiting {
             const seq = num(v, "queued");
             for (u.waiting.items, 0..) |w, i| if (w.seq == seq) return u.waiting.orderedRemove(i);
@@ -22741,50 +22823,89 @@ pub const Core = struct {
             return std.mem.eql(u8, ev, "sent") or (std.mem.eql(u8, ev, "failed") and num(v, "parts") > 0);
         }
 
-        /// A post: the run's last one is its answer, once it got through (or
-        /// harness said that the gate refused it).
+        /// Line `line`, before all of them are read in their order: what
+        /// became of a kept post, which stands where its message does.
+        fn outcome(u: *Unanswered, line: []const u8) void {
+            const eql = std.mem.eql;
+            const of_inbox = std.mem.indexOf(u8, line, "\"kind\":\"inbox\"") != null;
+            if (!of_inbox and std.mem.indexOf(u8, line, "\"kind\":\"send\"") == null) return;
+            const v = jv.parse(u.a, line) orelse return;
+            const ev = jv.str(jv.get(v, "event")) orelse return;
+            const got = if (!of_inbox)
+                // a run's own line names the item it is kept as
+                if (eql(u8, ev, "sent") and jv.get(v, "final") == null) true else return
+            else if (eql(u8, ev, "answered"))
+                eql(u8, jv.str(jv.get(v, "key")) orelse "", "again")
+            else if (eql(u8, ev, "done"))
+                true
+            else if (eql(u8, ev, "expired") or eql(u8, ev, "void") or eql(u8, ev, "withdrawn")) false else return;
+            u.outcomes.append(u.a, .{ .item = num(v, "item"), .seq = num(v, "seq"), .got = got }) catch {};
+        }
+
+        /// The line under a message whose answer did not get through and was
+        /// kept as inbox item `item` (0: it was not) by log line `seq`. Null:
+        /// it got through later, and stands where it came.
+        fn undelivered(u: *Unanswered, item: i64, seq: i64) ?[]const u8 {
+            const lost = "The answer was not delivered.";
+            if (item == 0) return lost;
+            for (u.outcomes.items) |o| if (o.item == item and o.seq > seq) return if (o.got) null else lost;
+            u.c.inbox.mutex.lockUncancelable(u.c.io);
+            defer u.c.inbox.mutex.unlock(u.c.io);
+            const it = u.c.inbox.find(@intCast(item)) orelse return null;
+            if (it.status != .open) return null;
+            const post = it.post orelse return lost;
+            // (over its time it closes at the next tick)
+            const again = post.next != 0 and (it.expires == 0 or u.c.now() < it.expires);
+            return if (again) "The answer is not delivered yet." else lost;
+        }
+
+        /// A post: the run's last one is its answer, once it got through;
+        /// of a reply the gate refused harness said so.
         fn sent(u: *Unanswered, v: std.json.Value, ev: []const u8) void {
             const eql = std.mem.eql;
             if (!yes(v, "final")) return;
             const i = u.mainOf(v) orelse return;
-            if (through(v, ev) or (eql(u8, ev, "refused") and yes(v, "implicit"))) {
+            if (through(v, ev)) {
                 _ = u.list.orderedRemove(i);
+            } else if (eql(u8, ev, "refused") and yes(v, "implicit")) {
+                const m = u.list.items[i];
+                const plain = "The answer was not posted.";
+                u.answered(i, if (jv.str(jv.get(v, "why"))) |why| std.fmt.allocPrint(u.a, "The answer was not posted: {s}.", .{why}) catch plain else plain);
+                if (m.line.len > 0) u.say(m.conv, m.line, m.at);
             } else if (eql(u8, ev, "kept") or eql(u8, ev, "held") or eql(u8, ev, "failed")) {
-                u.list.items[i].went = .undelivered;
-                u.list.items[i].kept = num(v, "item");
+                if (u.undelivered(num(v, "item"), num(v, "seq"))) |text| u.answered(i, text) else _ = u.list.orderedRemove(i);
             }
         }
 
-        /// A run's last line: its reply is posted after it; else it ended by
-        /// itself, by the owner, or with harness.
+        /// A run's last line: its reply is posted after it; else harness
+        /// said there why it ended, or the owner or harness stopped it.
         fn end(u: *Unanswered, v: std.json.Value) void {
-            const m = &u.list.items[u.mainOf(v) orelse return];
-            if (m.went == .undelivered) return;
-            const why = jv.str(jv.get(v, "ended_by")) orelse "";
-            if (u.ending and std.mem.eql(u8, why, "Stopped.")) return;
-            const answer: []const u8 = jv.str(jv.get(v, "answer")) orelse "";
-            if (why.len == 0 and answer.len > 0) return;
-            m.went = .ended;
+            const i = u.mainOf(v) orelse return;
+            // (null: it is not in the log, as the run was private)
+            const answer: ?[]const u8 = if (jv.get(v, "answer")) |x| jv.str(x) else "";
+            const ended = jv.get(v, "ended_by") orelse {
+                if (answer != null and answer.?.len == 0) u.answered(i, "The model gave an empty answer.");
+                return;
+            };
+            const why = jv.str(ended) orelse "Stopped.";
+            if (std.mem.eql(u8, why, "Stopped.")) {
+                if (!u.ending) _ = u.list.orderedRemove(i);
+                return;
+            }
+            const limit = for (std.enums.values(agent.Limit)) |l| {
+                if (std.mem.eql(u8, agent.limitWhy(l), why)) break l;
+            } else return u.answered(i, why);
+            const n = num(v, if (limit == .time) "limit_s" else "steps");
+            // (a log of before has no seconds)
+            const line = if (limit == .time and n == 0) why else agent.limitText(u.a, limit, n) catch why;
+            // with a text of its own the line is behind that, in its post
+            if (answer) |x| if (x.len > 0 and !std.mem.eql(u8, x, why)) {
+                u.list.items[i].line = line;
+                return;
+            };
+            u.answered(i, line);
         }
 
-        /// The line under a message with no answer here: harness stopped, or
-        /// its answer did not get through (none where it was sent again).
-        fn tell(u: *Unanswered, m: Message) void {
-            const text = switch (m.went) {
-                .ended => return,
-                .going => if (m.asked) "Not answered: harness stopped before you answered." else "Not answered: harness stopped.",
-                .undelivered => blk: {
-                    if (m.kept != 0) {
-                        u.c.inbox.mutex.lockUncancelable(u.c.io);
-                        defer u.c.inbox.mutex.unlock(u.c.io);
-                        const it = u.c.inbox.find(@intCast(m.kept)) orelse return;
-                        if (it.status != .open) return;
-                    }
-                    break :blk "The answer was not delivered.";
-                },
-            };
-            _ = u.c.desk_history.add(m.conv, .{ .from = .harness, .text = text, .at = m.at, .plain = true }) catch {};
-        }
 
         fn config(u: *Unanswered, ev: []const u8) void {
             const eql = std.mem.eql;
@@ -22793,10 +22914,10 @@ pub const Core = struct {
         }
 
         fn stopped(u: *Unanswered) void {
-            for (u.list.items) |m| u.tell(m);
+            for (u.list.items) |m| u.say(m.conv, if (m.asked) "Not answered: harness stopped before you answered." else "Not answered: harness stopped.", m.at);
             for (u.waiting.items) |w| {
                 _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at }) catch {};
-                _ = u.c.desk_history.add(w.conv, .{ .from = .harness, .text = "Not answered: harness stopped.", .at = w.at, .plain = true }) catch {};
+                u.say(w.conv, "Not answered: harness stopped.", w.at);
             }
             u.list.clearRetainingCapacity();
             u.waiting.clearRetainingCapacity();
@@ -26068,7 +26189,7 @@ fn retryWait(tries: u32) i64 {
 fn copyPost(a: std.mem.Allocator, p: inbox_mod.Post) !inbox_mod.Post {
     const links = try a.alloc([]const u8, p.links.len);
     for (p.links, links) |l, *d| d.* = try a.dupe(u8, l);
-    return .{ .conversation = try a.dupe(u8, p.conversation), .text = try a.dupe(u8, p.text), .links = links, .of = try a.dupe(u8, p.of), .ran = p.ran, .tries = p.tries, .next = p.next };
+    return .{ .conversation = try a.dupe(u8, p.conversation), .text = try a.dupe(u8, p.text), .own = p.own, .links = links, .of = try a.dupe(u8, p.of), .ran = p.ran, .tries = p.tries, .next = p.next };
 }
 
 /// The log kind and the name in a key of `ran` ("task:NAME", "brief:NAME",
@@ -55222,9 +55343,76 @@ test "desk_alone_a_turn_that_ended_in_an_error_is_answered_by_it" {
     _ = try waitDesk(&f, "history", "conv=main", "\"text\":\"Something went wrong: BadUrl\"");
     try expectHas(try session.lastLines(a, try logText(&f), 100), "\"text\":\"M2\"");
     try reopenAlone(&f, null);
-    const h = try deskHistory(&f, "main");
-    try expectOrder(h, &.{ "\"from\":\"you\",\"text\":\"M1\"", "\"from\":\"you\",\"text\":\"M2\"" });
-    try t.expectEqual(0, std.mem.count(u8, h, "Not answered"));
+    // as it stood there before
+    try t.expectEqualStrings("you: M1\nharness: Something went wrong: BadUrl\nyou: M2\nharness: Something went wrong: BadUrl\n", try deskSays(&f, "main"));
+}
+
+test "desk_alone_what_harness_answered_itself_is_there_after_a_restart" {
+    var f: Fix = undefined;
+    try f.initAlone("[limits]\nsteps_per_turn = 1\n", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.core.startWorker();
+    const say = struct {
+        fn one(x: *Fix, words: []const u8, answer: []const u8) !void {
+            const al = x.e.arena.allocator();
+            const body = try std.fmt.allocPrint(al, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{words});
+            try t.expectEqual(std.http.Status.ok, deskCall(x, .POST, "send", "", body).status);
+            // (the answer in the chat is this message's)
+            var waited: u32 = 0;
+            while (true) : (waited += 20) {
+                const h = try deskSays(x, "main");
+                const at = std.mem.indexOf(u8, h, try std.fmt.allocPrint(al, "you: {s}\n", .{words})) orelse h.len;
+                if (std.mem.indexOf(u8, h[at..], answer) != null) return;
+                if (waited >= 8000) {
+                    std.debug.print("{s} had no {s} in: {s}\n", .{ words, answer, h });
+                    return error.TestTimedOut;
+                }
+                t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+            }
+        }
+    }.one;
+    // the provider refuses the request
+    try f.e.script(1, "{\"status\":400}");
+    try say(&f, "M1", "This turn is left out of the conversation");
+    // the step limit, with no text of the model's and with one
+    try f.e.script(2, "{\"content\":[{\"type\":\"tool_use\",\"id\":\"tu_2\",\"name\":\"read_file\",\"input\":{\"path\":\"none.txt\"}}],\"stop_reason\":\"tool_use\"}");
+    try say(&f, "M2", "harness: Stopped at the step limit (1). Say continue to go on.");
+    try f.e.script(3, model.toolReply("tu_3", "read_file", "{\"path\":\"none.txt\"}"));
+    try say(&f, "M3", "harness: Let me check.||Stopped at the step limit (1). Say continue to go on.");
+    // an empty answer
+    try f.e.script(4, model.textReply(""));
+    try say(&f, "M4", "The model gave an empty answer.");
+    // a rule stops the answer, and one that ended at the limit
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "deny send main\nallow read_file *\n" });
+    try t.expectEqualStrings("Settings reloaded.", try reloadWhenIdle(f.core));
+    try f.e.script(5, model.textReply("Here."));
+    try say(&f, "M5", "The answer was not posted: rule on line 1.");
+    try f.e.script(6, model.toolReply("tu_6", "read_file", "{\"path\":\"none.txt\"}"));
+    try say(&f, "M6", "Stopped at the step limit (1). Say continue to go on.");
+    const before = try deskSays(&f, "main");
+    try t.expectEqual(1, std.mem.count(u8, before, "harness: The answer was not posted: rule on line 1.\nharness: Stopped at the step limit (1)"));
+    try waitLog(&f, "\"after\":\"Stopped at the step limit (1). Say continue to go on.\"");
+    for (0..2) |_| {
+        try reopenAlone(&f, null);
+        try t.expectEqualStrings(before, try deskSays(&f, "main"));
+    }
+    // the other limits; and as a log of before had the time limit, without its seconds
+    const log = try logText(&f);
+    const why = "Step limit reached for this turn.";
+    const steps = "\"ended_by\":\"" ++ why ++ "\",\"limit_s\":null";
+    try t.expectEqual(3, std.mem.count(u8, log, steps));
+    for ([_][2][]const u8{
+        .{ "\"ended_by\":\"Time limit reached for this turn.\",\"limit_s\":600", "you: M2\nharness: Stopped at the time limit (600 s). Say continue to go on.\n" },
+        .{ "\"ended_by\":\"Time limit reached for this turn.\"", "you: M2\nharness: Time limit reached for this turn.\n" },
+        .{ "\"ended_by\":\"Token limit reached.\",\"limit_s\":null", "you: M2\nharness: Stopped at the token limit. Say continue to go on.\n" },
+    }) |x| {
+        // (with no text of the model's, the answer is why it ended)
+        const ended = try std.mem.replaceOwned(u8, a, log, steps, x[0]);
+        const other = x[0]["\"ended_by\":\"".len..std.mem.indexOf(u8, x[0], ".\"").? + 1];
+        try reopenAlone(&f, .{ .log = try std.mem.replaceOwned(u8, a, ended, why, other), .inbox = "" });
+        try expectHas(try deskSays(&f, "main"), x[1]);
+    }
 }
 
 test "desk_alone_a_message_that_waited_stands_once" {
@@ -55264,8 +55452,8 @@ test "a_waiting_message_changed_or_said_in_private_is_kept_as_its_turn_would_be"
     defer f.deinit();
     try addTopic(&f, "diary", 5013);
     const now = f.core.now();
-    // (no worker: the first is next, the second waits)
-    for ([_]struct { i64, []const u8 }{ .{ 1, "M1" }, .{ 2, "find flats" } }) |m|
+    // (no worker: the first is next, the others wait)
+    for ([_]struct { i64, []const u8 }{ .{ 1, "M1" }, .{ 2, "find flats" }, .{ 3, "M3" } }) |m|
         try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = m[1], .message_id = m[0], .date = now });
     try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "find houses", .message_id = 2, .edited = true, .date = now });
     try f.core.handleTextIn("diary", "/private on");
@@ -55274,8 +55462,178 @@ test "a_waiting_message_changed_or_said_in_private_is_kept_as_its_turn_would_be"
     try t.expect(std.mem.indexOf(u8, try logText(&f), "nobody") == null);
     try reopenAlone(&f, null);
     const h = try deskHistory(&f, "main");
-    try expectOrder(h, &.{ "\"text\":\"find houses\"", "\"text\":\"Not answered: harness stopped.\"" });
+    // and it keeps its place before the next
+    try expectOrder(h, &.{ "\"text\":\"find houses\"", "\"text\":\"Not answered: harness stopped.\"", "\"text\":\"M3\"", "\"text\":\"Not answered: harness stopped.\"" });
     try t.expect(std.mem.indexOf(u8, h, "find flats") == null);
+}
+
+/// What the chat of `conv` shows: a line "FROM: TEXT" for each message,
+/// with | for a line break in it.
+fn deskSays(f: *Fix, conv: []const u8) ![]const u8 {
+    const a = f.e.arena.allocator();
+    const v = jv.parse(a, try deskHistory(f, conv)) orelse return error.TestUnexpectedResult;
+    var out: std.ArrayList(u8) = .empty;
+    for (jv.arr(jv.get(v, "messages")) orelse &.{}) |m|
+        try out.print(a, "{s}: {s}\n", .{ jv.str(jv.get(m, "from")).?, try std.mem.replaceOwned(u8, a, jv.str(jv.get(m, "text")).?, "\n", "|") });
+    return out.items;
+}
+
+/// A text of `n` letters, longer than what a log's field keeps.
+fn longText(a: std.mem.Allocator, n: usize) ![]const u8 {
+    const out = try a.alloc(u8, n);
+    @memset(out, 'x');
+    return out;
+}
+
+test "desk_alone_harness_s_lines_behind_a_long_answer_are_there_after_a_restart_too" {
+    var f: Fix = undefined;
+    try f.initAlone("", "[check]\nevery = 5m\ndo = Check the disk.\n");
+    defer f.deinit();
+    try f.routinesOnHost();
+    const a = f.e.arena.allocator();
+    const long = try longText(a, log_mod.max_field + 500);
+    const cut = "The reply was cut at the model's output limit.";
+    const skipped = "Skipped (needs approval): Run a command (shell): echo disk-check";
+    // a long reply the model did not finish
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":\"{s}\"}}],\"stop_reason\":\"max_tokens\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":4096}}}}", .{long}));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    _ = try waitDesk(&f, "history", "conv=main", cut);
+    // a schedule's long answer, with what it skipped
+    try f.e.script(2, model.toolReply("d1", "shell", "{\"command\":\"echo disk-check\"}"));
+    try f.e.script(3, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":\"{s}\"}}],\"stop_reason\":\"end_turn\"}}", .{long}));
+    f.core.poller_on = true;
+    f.core.tick();
+    _ = try waitDesk(&f, "history", "conv=main", skipped);
+    try waitLog(&f, "\"after\":\"" ++ skipped);
+    try expectHas(try logText(&f), "\"after\":\"" ++ cut ++ "\"");
+    try t.expect((try log_mod.check(t.io, a, f.core.paths.log, null)).ok);
+    for (0..2) |_| {
+        try reopenAlone(&f, null);
+        const h = try deskSays(&f, "main");
+        const kept = try std.fmt.allocPrint(a, "{s}…||", .{long[0..log_mod.max_field]});
+        try expectOrder(h, &.{ "you: M1\n", "harness: ", kept, cut ++ "\n", "harness: [check] ", kept, skipped });
+    }
+    // a line of before: the text was the whole post
+    const was = try std.mem.replaceOwned(u8, a, try logText(&f), "\",\"after\":\"The reply", "\\n\\nThe reply");
+    try reopenAlone(&f, .{ .log = was, .inbox = "" });
+    try expectOrder(try deskSays(&f, "main"), &.{ "you: M1\n", "…||" ++ cut ++ "\n" });
+}
+
+test "a_message_edited_while_it_is_answered_is_kept_over_the_stop_too" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const now = f.core.now();
+    const late = "{\"delay_ms\":4000," ++ (comptime model.textReply("Late."))[1..];
+    try f.e.script(1, late);
+    try f.e.script(2, late);
+    try f.core.startWorker();
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "find flats", .message_id = 1, .date = now });
+    try waitAsked(&f, 1);
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "find houses", .message_id = 1, .edited = true, .date = now });
+    // it waits till that turn has stopped; killed then
+    const waits = "\"event\":\"queued\",\"conversation\":\"main\",\"text\":\"find houses\"";
+    try waitLog(&f, waits);
+    const log = try logText(&f);
+    const end = std.mem.indexOfScalarPos(u8, log, std.mem.indexOf(u8, log, waits).?, '\n').? + 1;
+    // (its turn's own line names it: it stands once)
+    try waitAsked(&f, 2);
+    try t.expectEqual(1, std.mem.count(u8, appCall(&f, "log", .GET, "log", "", "").body, "\"text\":\"find houses\""));
+    try reopenAlone(&f, .{ .log = log[0..end], .inbox = "" });
+    try expectOrder(try deskHistory(&f, "main"), &.{ "\"from\":\"you\",\"text\":\"find flats\"", "\"from\":\"you\",\"text\":\"find houses\"", "\"text\":\"Not answered: harness stopped.\"" });
+}
+
+test "desk_alone_an_open_log_page_gets_a_waiting_message_that_never_ran" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.script(1, "{\"delay_ms\":4000," ++ (comptime model.textReply("Late."))[1..]);
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    try waitAsked(&f, 1);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M2\"}");
+    // the page asks for what came after the last line it has
+    const m2 = "\"text\":\"M2\"";
+    var got = appCall(&f, "log", .GET, "log", "", "").body;
+    try t.expect(std.mem.indexOf(u8, got, m2) == null);
+    var last = jv.int(jv.get(jv.parse(a, got).?, "last")).?;
+    _ = f.core.stopAll();
+    try waitLog(&f, "\"event\":\"dropped\",\"queued\"");
+    var all: std.ArrayList(u8) = .empty;
+    for (0..2) |_| {
+        got = appCall(&f, "log", .GET, "log", try std.fmt.allocPrint(a, "after={d}", .{last}), "").body;
+        try all.appendSlice(a, got);
+        last = jv.int(jv.get(jv.parse(a, got).?, "last")).?;
+    }
+    // once, before the line that says it was dropped
+    try expectOrder(all.items, &.{ m2, "\"event\":\"dropped\",\"queued\"" });
+    try t.expectEqual(1, std.mem.count(u8, all.items, m2));
+}
+
+test "an_answer_kept_in_the_inbox_stands_in_the_chat_as_it_went" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const yet = "harness: The answer is not delivered yet.\n";
+    const lost = "harness: The answer was not delivered.\n";
+    const long = try longText(a, log_mod.max_field + 500);
+    // four answers that don't get through, the first a long one the model did not finish
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":\"{s}\"}}],\"stop_reason\":\"max_tokens\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":4096}}}}", .{long}));
+    try f.e.script(2, model.textReply("Second."));
+    try f.e.script(3, model.textReply("Third."));
+    try f.e.script(4, model.textReply("Fourth."));
+    f.rec.setFail(error.ConnectionClosed);
+    for ([_][]const u8{ "M1", "M2", "M3", "M4" }) |m| f.core.chatTurn(m);
+    try t.expectEqual(4, std.mem.count(u8, try logText(&f), "\"to\":\"main\",\"event\":\"kept\""));
+    f.rec.setFail(null);
+    // harness still sends them again
+    try reopenAlone(&f, null);
+    try t.expectEqualStrings("you: M1\n" ++ yet ++ "you: M2\n" ++ yet ++ "you: M3\n" ++ yet ++ "you: M4\n" ++ yet, try deskSays(&f, "main"));
+    // one gets through, one the owner sends again, one is dropped, one's 7 days are over
+    f.core.resendItem(1);
+    try t.expectEqual(Core.Took.taken, f.core.answerItem(2, "again", null, .bar));
+    try t.expectEqual(Core.Took.taken, f.core.answerItem(3, "drop", null, .bar));
+    f.core.expireDue(f.core.now() + 8 * 24 * 60 * 60);
+    // each delivery is one line, which ends no turn
+    const log = try logText(&f);
+    try t.expectEqual(2, std.mem.count(u8, log, "\"to\":\"main\",\"event\":\"sent\""));
+    try expectHas(log, "…\",\"after\":\"The reply was cut at the model's output limit.\",\"delivered\":true,\"item\":1,");
+    try expectHas(log, "\"to\":\"main\",\"event\":\"sent\",\"bytes\":7,\"text\":\"Second.\",\"after\":null,\"delivered\":true,\"item\":2,");
+    // each answer stands once, where it came, and only the lost ones have a line
+    const kept = try std.fmt.allocPrint(a, "harness: {s}…||The reply was cut at the model's output limit.\nharness: Second.\n", .{long[0..log_mod.max_field]});
+    const now = try std.mem.concat(a, u8, &.{ "you: M1\nyou: M2\nyou: M3\n", lost, "you: M4\n", lost, kept });
+    for (0..2) |_| {
+        try reopenAlone(&f, null);
+        try t.expectEqualStrings(now, try deskSays(&f, "main"));
+    }
+    try t.expect((try log_mod.check(t.io, a, f.core.paths.log, null)).ok);
+    // long after, when the inbox has none of them any more
+    try reopenAlone(&f, .{ .log = try logText(&f), .inbox = "" });
+    // (harness's warning about the log is behind them)
+    try t.expect(std.mem.startsWith(u8, try deskSays(&f, "main"), now));
+}
+
+test "a_private_answer_that_gets_through_later_leaves_no_words_in_the_log" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.core.handleText("/private on");
+    try f.e.script(1, model.textReply("Secret plan."));
+    f.rec.setFail(error.ConnectionClosed);
+    f.core.chatTurn("P1");
+    f.rec.setFail(null);
+    // written in private: it stays so when the conversation no longer is
+    try f.core.handleText("/private off");
+    f.core.resendItem(1);
+    try f.rec.waitFor("Secret plan.");
+    const log = try logText(&f);
+    try expectHas(log, "\"to\":\"main\",\"event\":\"sent\",\"bytes\":12,\"text\":{\"bytes\":12,");
+    try t.expect(std.mem.indexOf(u8, log, "Secret plan") == null);
+    try reopenAlone(&f, null);
+    try t.expect(std.mem.indexOf(u8, try deskSays(&f, "main"), "Secret plan") == null);
 }
 
 /// Waits for the model's `n`th request.

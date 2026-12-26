@@ -77,7 +77,20 @@ under `harness-vVERSION`.
   stopped.", or "Not answered: harness stopped before you answered." where a
   question was open. It stood there without a word. A message that still
   waited in line stays in the chat too, with the same line; it was gone. One
-  whose answer did not get through says "The answer was not delivered."
+  whose answer did not get through says "The answer is not delivered yet."
+  while harness still sends it again, else "The answer was not delivered."
+- An answer that got through later, sent again by harness or with "Send
+  again", is still in the desk's chat after a restart. It was gone.
+- What harness answered itself is still in the desk's chat after a restart:
+  an error, "Stopped at the step limit (20). Say continue to go on.", "The
+  model gave an empty answer.", or that a rule stopped the answer. The
+  message stood there without a word.
+- A message you edited while it was answered is still in the desk's chat when
+  harness stops before it answers it again. It was gone.
+- A waiting message you changed keeps its place in the desk's chat after a
+  restart. It stood behind those sent after it.
+- The Log page, left open, shows the words of a waiting message that was
+  dropped. They came only when you opened the page again.
 - The report of a job for later is no longer shown as your message in the
   desk's chat after a restart.
 - A helper's task no longer stands in the desk's chat as your message after a
@@ -86,7 +99,10 @@ under `harness-vVERSION`.
   same.", in Settings and with `/quiet`. A model's name that is too long says
   that: "A model's name is up to 100 characters."
 - What a schedule posted keeps its name in front ("[check] …") in the desk's
-  chat after a restart, and its lines on what was skipped or changed.
+  chat after a restart, and its lines on what was skipped or changed. The
+  same goes for harness's line behind any long answer: a limit, or a reply
+  that was cut. In the log such lines stand in a field of their own,
+  `after`.
 - A one-time schedule is shown with its weekday: "At 13:30 on 2026-12-25
   (fri), once". A wrong day shows before you allow it.
 - The list of triggers says what a reminder will say, where it had "says a
