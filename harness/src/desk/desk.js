@@ -6330,8 +6330,9 @@ for (const d of document.querySelectorAll(".side details.fold")) {
     const all = [...pane.querySelectorAll("button, input, select, textarea, summary, a[href]")];
     had = { on: e.target, above: all.filter((x) => x.tabIndex >= 0 && e.target.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_PRECEDING) };
   });
-  // (left by the owner; not when the window loses the keyboard)
-  dlg.addEventListener("focusout", (e) => { if (document.hasFocus() && there(e.target)) had = null; });
+  // (left by the owner, seen before the control hears of it: "Save words" is
+  // off then; not when the window loses the keyboard)
+  dlg.addEventListener("blur", (e) => { if (document.hasFocus() && there(e.target)) had = null; }, true);
   new MutationObserver(() => {
     const at = document.activeElement;
     if (!had || !dlg.open || there(had.on) || (at !== had.on && at !== document.body)) return;
