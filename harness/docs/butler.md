@@ -548,7 +548,9 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
 - To main, when it has something for tomorrow, followed by a line per
   topic with news (Topics); topic news alone no longer makes an evening
   message. In quiet hours without a sound.
-- `/evening` says when it runs; `/evening 21:30` writes the workflow and
+- `/evening` says when it runs, and that it is off when
+  `workflows/evening.wf` is gone or its start line doesn't name the
+  schedule; `/evening 21:30` writes the workflow and
   its schedule again at that time (the text it replaces is kept in
   `state/workflows/evening/versions/`); `/evening off` takes
   `[evening-at]` out of `triggers.ini` and the schedule out of the

@@ -201,7 +201,9 @@ under `harness-vVERSION`.
   `/bedtime` alone said only that it is off.
 - `/evening 21:00` during a run stays "written; it applies after /reload"
   when a `/task add` follows in the same run; it said "at 21:00", and nothing
-  would have been sent.
+  would have been sent. `/evening` and `/setup` say off too once
+  workflows/evening.wf was deleted, or its start line no longer names the
+  schedule.
 - `/Help` is `/help`: a command's word may have capitals. `/goals run NAME`,
   `/workflows run NAME`, `/tasks rm NAME` and `/triggers pause NAME` do what
   `/goal`, `/workflow`, `/task` and `/trigger` do; they showed the list.

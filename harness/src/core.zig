@@ -48575,23 +48575,25 @@ const Evening = struct {
     const usage = "Use /evening 21:00, /evening off or /evening now.";
 
     /// When [evening-at] sends the evening message; null: no such schedule,
-    /// or one whose workflow waits for a /reload (a `/task add` applies
-    /// triggers.ini whole, also while a run goes on).
+    /// or the workflow in force isn't there or doesn't let it start it.
     fn at(c: *Core) ?u16 {
-        var buf: std.heap.ArenaAllocator = .init(c.gpa);
-        defer buf.deinit();
-        const a = buf.allocator();
-        const live = c.workflowText(a, name) orelse "";
-        const m = blk: {
-            c.settings_mutex.lockUncancelable(c.io);
-            defer c.settings_mutex.unlock(c.io);
-            const tr = c.findTrigger(section) orelse return null;
-            for (c.wf_defs) |w| if (std.mem.eql(u8, w.name, name) and w.allows("schedule:" ++ section, false)) return tr.at;
-            break :blk tr.at;
-        };
+        c.settings_mutex.lockUncancelable(c.io);
+        defer c.settings_mutex.unlock(c.io);
+        const tr = c.findTrigger(section) orelse return null;
+        for (c.wf_defs) |w| if (std.mem.eql(u8, w.name, name) and w.allows("schedule:" ++ section, false)) return tr.at;
+        return null;
+    }
+
+    /// The time the files have for it: [evening-at]'s, where
+    /// workflows/evening.wf lets that start it; "": none.
+    fn written(c: *Core, a: std.mem.Allocator) []const u8 {
+        const m = mail_mod.fileValue(c.readOr(a, c.paths.triggers), section, "at");
         const path = std.fs.path.join(a, &.{ c.paths.workflows, name ++ ".wf" }) catch return m;
-        const file = Io.Dir.cwd().readFileAlloc(c.io, path, a, .limited(workflows.max_file + 1)) catch return m;
-        return if (std.mem.eql(u8, file, live)) m else null;
+        const text = Io.Dir.cwd().readFileAlloc(c.io, path, a, .limited(workflows.max_file + 1)) catch return "";
+        var diag: workflows.Diag = .{};
+        // (one that doesn't read: /reload names its line)
+        const w = workflows.parse(a, name, text, &diag) catch return m;
+        return if (w.allows("schedule:" ++ section, false)) m else "";
     }
 
     /// Whether workflows/evening.wf is read now.
@@ -48616,7 +48618,7 @@ const Evening = struct {
         if (c.poller_on) moveOld(c);
         var b: [5]u8 = undefined;
         if (rest.len == 0) {
-            const waits = try writtenOnly(a, at(c), mail_mod.fileValue(c.readOr(a, c.paths.triggers), section, "at"));
+            const waits = try writtenOnly(a, at(c), written(c, a));
             if (at(c) == null and waits.len > 0) return std.fmt.allocPrint(a, "The evening message is off.{s}", .{waits});
             const m = at(c) orelse return "The evening message is off. /evening 21:00 turns it on: one message about tomorrow (the first event and when to leave, the weather, the car, bills due).";
             return std.fmt.allocPrint(a, "The evening message: at {s}. /evening now tries it; /evening off stops it.{s}", .{ meds_mod.clock(&b, m), waits });
@@ -48624,7 +48626,7 @@ const Evening = struct {
         if (std.ascii.eqlIgnoreCase(rest, "now")) {
             if (!loaded(c)) {
                 // written while something ran: not read yet
-                const file = mail_mod.fileValue(c.readOr(a, c.paths.triggers), section, "at");
+                const file = written(c, a);
                 if (at(c) == null and (try writtenOnly(a, null, file)).len > 0)
                     return c.notApplied(a, try std.fmt.allocPrint(a, "Evening {s} is written", .{file}), Core.after_reload);
                 return "The evening message is off. /evening 21:00 turns it on.";
@@ -57120,6 +57122,38 @@ test "a_schedule_in_force_before_its_evening_workflow_is_not_said_to_be_on" {
     waitIdle(f.core);
     try expectHas(try f.core.reload(), "Settings reloaded.");
     try expectHas(try f.core.command(a, "/evening"), "The evening message: at 21:00.");
+}
+
+test "the_evening_is_on_only_while_its_workflow_lets_the_schedule_start_it" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withButler(&f, true);
+    _ = try f.core.command(a, "/evening 21:00");
+    try expectHas(try f.core.command(a, "/evening"), "The evening message: at 21:00.");
+    const off = "The evening message is off. /evening 21:00 turns it on: ";
+    const path = try std.fs.path.join(a, &.{ f.core.paths.workflows, "evening.wf" });
+    const whole = try Io.Dir.cwd().readFileAlloc(t.io, path, a, .unlimited);
+    // its start line changed by hand: [evening-at] starts nothing
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = (try butler.withoutStart(a, whole, "schedule:evening-at")).? });
+    try expectHas(try reloadIdle(&f), "Settings reloaded.");
+    try t.expect(f.core.findTrigger("evening-at") != null and Evening.loaded(f.core));
+    try expectHas(try f.core.command(a, "/evening"), off);
+    try expectHas(try f.core.command(a, "/setup"), "\nEvening: off: workflows/evening.wf has no schedule. /evening 21:00 turns it on.");
+    // written back, not read yet
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = whole });
+    try t.expectEqualStrings("The evening message is off. 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening"));
+    try expectHas(try reloadIdle(&f), "Settings reloaded.");
+    try expectHas(try f.core.command(a, "/evening"), "The evening message: at 21:00.");
+    // deleted: until /reload it still goes out
+    try Io.Dir.cwd().deleteFile(t.io, path);
+    try expectHas(try f.core.command(a, "/evening"), "The evening message: at 21:00.");
+    try expectHas(try reloadIdle(&f), "Settings reloaded.");
+    try t.expect(f.core.findTrigger("evening-at") != null and !Evening.loaded(f.core));
+    try expectHas(try f.core.command(a, "/evening"), off);
+    try expectHas(try f.core.command(a, "/evening now"), "The evening message is off. /evening 21:00 turns it on.");
+    try expectHas(try f.core.command(a, "/setup"), "\nEvening: off. /setup routines offers the evening message.");
 }
 
 test "a_run_by_hand_is_the_owners_in_every_line" {
