@@ -3229,6 +3229,13 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 0, left: 0, already: 2, failed: 0, why: '' }, 'Undo: nothing put back in notes; 2 undone already | Files · Run 15'],
     [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 2, left: 0, already: 0, failed: 1, why: '' }, 'Undone: 2 files in notes; 1 could not be put back | Files · Run 15'],
     [{ kind: 'files', event: 'undo', run: 15, folders: 'notes, site', undone: 0, left: 0, already: 0, failed: 0, why: 'notes: a symbolic link; site: its snapshots were pruned' }, 'Undo: nothing put back in notes, site; notes: a symbolic link; site: its snapshots were pruned | Files · Run 15'],
+    // what nobody changed, but harness keeps no copy of; a number that is 0 is left out
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 2, kept: 3 }, 'Undone: 2 files in notes; 3 left as they are: no copy of them is kept | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 0, left: 2, kept: 1, failed: 1 }, 'Undo: nothing put back in notes; 2 changed since, left as they are; 1 left as it is: no copy of it is kept; 1 could not be put back | Files · Run 15'],
+    // a restore's number of them is `left`
+    [{ kind: 'files', event: 'restore', folder: 'notes', id: 7, before_id: 9, written: 2, deleted: 1, left: 3 }, 'Restore · folder: notes · id: 7 · before id: 9 · written: 2 · deleted: 1 · 3 left as they are: no copy of them is kept | Files'],
+    [{ kind: 'files', event: 'restore', folder: 'notes', id: 7, before_id: 9, written: 2, deleted: 1, left: 1 }, 'Restore · folder: notes · id: 7 · before id: 9 · written: 2 · deleted: 1 · 1 left as it is: no copy of it is kept | Files'],
+    [{ kind: 'files', event: 'restore', folder: 'notes', id: 7, before_id: 9, written: 2, deleted: 1, left: 0 }, 'Restore · folder: notes · id: 7 · before id: 9 · written: 2 · deleted: 1 | Files'],
     // one name for a schedule: its own run by its name too, and the lines after the first, which don't say what started it
     [{ kind: 'task', name: 'check', event: 'done', sent: true }, 'Schedule done: check · sent: yes | Schedule'],
     [{ seq: 250, kind: 'turn', rid: 250, run: 'task check', by: 'schedule:check', text: 'Check them.' }, 'Check them. | Turn · Run 250 · Schedule: check · started by the schedule “check”'],
@@ -3249,7 +3256,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 8], ['kept', 1], ['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 8], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 8], ['kept bowl', 1], ['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });

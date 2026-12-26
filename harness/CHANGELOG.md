@@ -612,7 +612,9 @@ under `harness-vVERSION`.
   files in notes; 1 changed since, left as it is", "Undo: nothing put back in
   notes". The page of that run and `harness log session 15` say the same; an
   undo from before that run began isn't told of it (a log begun anew gives its
-  numbers again).
+  numbers again). Files that stay because harness keeps no copy of them are
+  named as such, after a restore too: "2 left as they are: no copy of them is
+  kept".
 - A log whose last lines are gone when harness starts gets a line that says so,
   and harness says in main which line that is. The message waits until it gets
   through, also where the first start is a single command such as

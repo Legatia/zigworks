@@ -409,7 +409,8 @@ fn undoes(l: Line) ?u64 {
 
 /// What an undo's line says: how many files were put back and where, and
 /// what was not. (The Log page says it in the same words: `undid` in
-/// apps/log/app.js. An older line has no `already`, `failed` and `why`.)
+/// apps/log/app.js. A line has no number that is 0; an older one has only
+/// `undone` and `left`.)
 fn undoSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, v: jv.Value) !void {
     const n = jv.int(jv.get(v, "undone")) orelse 0;
     var folders: std.ArrayList(u8) = .empty;
@@ -422,6 +423,9 @@ fn undoSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, v: jv.Value) !void {
     } else try out.appendSlice(a, "Undo: no changes to put back");
     const left = jv.int(jv.get(v, "left")) orelse 0;
     if (left > 0) try out.print(a, "; {d} changed since, left as {s}", .{ left, if (left == 1) "it is" else "they are" });
+    // changed by nobody: harness keeps no copy of what stands there
+    const kept = jv.int(jv.get(v, "kept")) orelse 0;
+    if (kept > 0) try out.print(a, "; {d} left as {s} is kept", .{ kept, if (kept == 1) "it is: no copy of it" else "they are: no copy of them" });
     const failed = jv.int(jv.get(v, "failed")) orelse 0;
     if (failed > 0) try out.print(a, "; {d} could not be put back", .{failed});
     const already = jv.int(jv.get(v, "already")) orelse 0;
@@ -718,6 +722,10 @@ test "an_undos_line_says_what_was_put_back_and_what_was_not" {
         .{ "\"folders\":\"notes\",\"undone\":0,\"left\":0,\"already\":2,\"failed\":0,\"why\":\"\"", "Undo: nothing put back in notes; 2 undone already" },
         .{ "\"folders\":\"notes\",\"undone\":2,\"left\":0,\"already\":0,\"failed\":1,\"why\":\"\"", "Undone: 2 files in notes; 1 could not be put back" },
         .{ "\"folders\":\"notes, site\",\"undone\":0,\"left\":0,\"already\":0,\"failed\":0,\"why\":\"notes: a symbolic link; site: its snapshots were pruned\"", "Undo: nothing put back in notes, site; notes: a symbolic link; site: its snapshots were pruned" },
+        // what nobody changed, but harness keeps no copy of; a number that is
+        // 0 is left out
+        .{ "\"folders\":\"notes\",\"undone\":2,\"kept\":3", "Undone: 2 files in notes; 3 left as they are: no copy of them is kept" },
+        .{ "\"folders\":\"notes\",\"undone\":0,\"left\":2,\"kept\":1,\"failed\":1", "Undo: nothing put back in notes; 2 changed since, left as they are; 1 left as it is: no copy of it is kept; 1 could not be put back" },
     }) |x| {
         const text = try std.fmt.allocPrint(a,
             \\{{"seq":15,"kind":"turn","rid":15,"run":"chat","by":"owner","agent":"main","conversation":"main","text":"hi"}}

@@ -397,9 +397,16 @@
     return l.rid != null ? l.rid : l.event === "undo" && typeof l.run === "number" ? l.run : null;
   }
 
+  // Files that an undo or a restore left as they are though nobody changed
+  // them: writing over them would lose what stands there.
+  function uncopied(n) {
+    return n + " left as " + (n === 1 ? "it is: no copy of it is kept" : "they are: no copy of them is kept");
+  }
+
   // What an undo's line says: how many files were put back and where, and what
   // was not. (`harness log session` says it in the same words: `undoSaid` in
-  // session.zig. An older line has no `already`, `failed` and `why`.)
+  // session.zig. A line has no number that is 0; an older one has only
+  // `undone` and `left`.)
   function undid(l) {
     var folders = text(l.folders)
       .split(", ")
@@ -410,6 +417,7 @@
     return [
       l.undone > 0 ? "Undone: " + l.undone + (l.undone === 1 ? " file" : " files") + " in " + folders : folders ? "Undo: nothing put back in " + folders : "Undo: no changes to put back",
       l.left > 0 ? l.left + " changed since, left as " + (l.left === 1 ? "it is" : "they are") : "",
+      l.kept > 0 ? uncopied(l.kept) : "",
       l.failed > 0 ? l.failed + " could not be put back" : "",
       l.already > 0 ? l.already + " undone already" : "",
       text(l.why),
@@ -506,7 +514,8 @@
     } else if (id === "files undo") {
       head = undid(left);
       left = {};
-    } else if (/^(chat|config) (context|conversation) /.test(id) && typeof left.name === "string") of = place(take("name"));
+    } else if (id === "files restore") ["left", "kept"].forEach(drop);
+    else if (/^(chat|config) (context|conversation) /.test(id) && typeof left.name === "string") of = place(take("name"));
     else if (l.kind === "model") {
       of = take(left.model != null ? "model" : "provider");
       if (left.provider != null) rest.push(take("provider"));
@@ -564,7 +573,8 @@
       if (left[k] == null) return;
       if (k === "conversation") {
         if (left[k] !== "main") add("in " + place(left[k]), false);
-      } else add((k === "is_error" ? "error" : spaced(k)) + ": " + value(k), !!SENTENCE[k]);
+      } else if (id === "files restore" && (k === "left" || k === "kept")) add(uncopied(left[k]), false);
+      else add((k === "is_error" ? "error" : spaced(k)) + ": " + value(k), !!SENTENCE[k]);
     });
     // (their last full stop may have gone with what came after it)
     [of, own].forEach(function (s) {
