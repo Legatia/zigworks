@@ -364,14 +364,32 @@ pub const History = struct {
         return null;
     }
 
-    /// The message the channel knows as `chan` (not 0), or the one that
-    /// shows an item in a conversation.
+    /// `conv`'s newest message with a button of data `data`, copied into
+    /// `a`.
+    pub fn withButton(h: *History, a: std.mem.Allocator, conv: []const u8, data: []const u8) !?Found {
+        h.mutex.lockUncancelable(h.io);
+        defer h.mutex.unlock(h.io);
+        for (h.convs.items) |c| if (std.mem.eql(u8, c.name, conv)) {
+            var i = c.msgs.items.len;
+            while (i > 0) {
+                i -= 1;
+                const m = c.msgs.items[i];
+                for (m.buttons) |b| if (std.mem.eql(u8, b[1], data)) return .{ .conv = try a.dupe(u8, c.name), .msg = try copyMsg(a, m) };
+            }
+        };
+        return null;
+    }
+
+    /// A message by its id, the one the channel knows as `chan` (not 0),
+    /// or the one that shows an item in a conversation.
     pub const Which = union(enum) {
+        id: u64,
         chan: i64,
         item: struct { conv: []const u8, id: u64 },
 
         fn is(w: Which, conv: []const u8, m: Msg) bool {
             return switch (w) {
+                .id => |n| m.id == n,
                 .chan => |n| n != 0 and m.chan == n,
                 .item => |i| i.id != 0 and m.item == i.id and std.mem.eql(u8, conv, i.conv),
             };

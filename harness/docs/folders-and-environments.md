@@ -143,8 +143,9 @@ snapshots were pruned ("Too old to undo: its snapshots were pruned.").
 Only your press counts, in a group too. The button carries the run's
 number and an HMAC of it with the log's key (`state/log-key`), so nothing
 is kept for it; a press whose HMAC doesn't match is out of date. Pressed,
-the message is edited with the outcome; while a run is going, it says so
-and the button stays. `/undo` undoes the newest run with changes in
+the message is edited with the outcome, in Telegram and on the desk,
+wherever you pressed; while a run is going, it says so and the button
+stays. `/undo` undoes the newest run with changes in
 the conversation you send it in, `/undo RUN` that run, and `harness undo
 RUN` does the same from the command line (refused while `harness run`
 holds the folder, like `harness snapshot restore`).

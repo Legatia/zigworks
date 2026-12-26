@@ -7,9 +7,11 @@ bot the only way in: replies, briefs, task results, items, urgent alerts
 all reach it, and a message's own buttons (quick replies,
 Undo, Taken, I'm on it) are pressed there; files a post carries are kept in
 `state/desk-files/` and named on the desk. Posts to a group or a member's
-chat aren't sent while Telegram is off. With a bot token stored and nobody
-paired yet, harness's posts go to the desk once you have written there,
-without a reply's buttons (quick replies, Undo), and a post's files aren't
+chat aren't sent while Telegram is off. With Telegram on, a run's Undo is
+under its message on the desk too: pressed in either, the outcome stands in
+both; quick replies and Taken are pressed in Telegram then. With a bot
+token stored and nobody paired yet, harness's posts go to the desk once you
+have written there, of their buttons only Undo, and a post's files aren't
 delivered until you pair. The avatar takes most
 of it, the chat runs along the bottom, and the side panel holds Needs you,
 Conversations, Apps and Lately. It's a small app of its own, `harness-desk`, that shows

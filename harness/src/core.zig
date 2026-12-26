@@ -361,6 +361,9 @@ pub const Place = struct {
     /// The review a save's question leads to (`inbox.Item.review`): the
     /// desk leaves the line about it out.
     review: []const u8 = "",
+    /// The run's Undo button of a post sent without its buttons: the desk
+    /// has it while nobody is paired.
+    undo: ?[2][]const u8 = null,
 };
 
 /// The messages a text went out in: the first one's id and how many.
@@ -672,7 +675,7 @@ const DeskTee = struct {
     /// shows is delivered there. Anything else stays the error it was.
     fn unpaired(d: *DeskTee, e: anyerror, place: Place, text: []const u8) anyerror!Sent {
         if (e != error.NotPaired or !d.core.desk_written.load(.acquire) or !d.core.deskShows(place.name)) return e;
-        d.keep(place, text, place.item, false, 0, &.{});
+        d.keep(place, text, place.item, false, 0, if (place.undo) |*u| @as(*const [1][2][]const u8, u) else &.{});
         return .{ .count = 1 };
     }
 
@@ -705,11 +708,19 @@ const DeskTee = struct {
 
     /// A post with buttons that got through: on the desk, an item's
     /// marked with its item, an urgent alert's as urgent; the desk alone
-    /// keeps the buttons an item's box doesn't show, to be pressed there.
+    /// keeps the buttons an item's box doesn't show, to be pressed there,
+    /// and beside a channel a run's Undo.
     fn noted(d: *DeskTee, place: Place, text: []const u8, bs: []const [2][]const u8, id: i64) void {
         const m = marks(bs);
-        const own: []const [2][]const u8 = if (d.core.alone and m.item == 0) bs else &.{};
+        const own: []const [2][]const u8 = if (m.item != 0) &.{} else if (d.core.alone) bs else undoOf(bs);
         d.keep(place, text, m.item, m.urgent, d.chanOf(id), own);
+        if (!d.core.alone and own.len > 0 and id != 0) d.core.undoShown(place, id, own[0][1], text);
+    }
+
+    /// The run's Undo among `bs`, alone; none: empty.
+    fn undoOf(bs: []const [2][]const u8) []const [2][]const u8 {
+        for (bs, 0..) |b, i| if (undo_mod.runOf(b[1]) != null) return bs[i..][0..1];
+        return &.{};
     }
 
     fn document(ctx: *anyopaque, place: Place, name: []const u8, data: []const u8) anyerror!i64 {
@@ -1382,6 +1393,10 @@ pub const Core = struct {
     /// The posts with quick replies, and the last post's number.
     quick_mutex: Io.Mutex = .init,
     quick: std.ArrayList(Quick) = .empty,
+    /// The channel's messages with a run's Undo, as sent, to be changed
+    /// when it is pressed on the desk; the oldest goes past `max_undos`.
+    undos_mutex: Io.Mutex = .init,
+    undos: std.ArrayList(UndoShown) = .empty,
     quick_seq: u32 = 0,
     /// /dryrun, /private: runs read them when they use them.
     switches: agent.Switches = .{},
@@ -1926,6 +1941,8 @@ pub const Core = struct {
         c.topic_mutex = .init;
         c.told_topics = .empty;
         c.quick_mutex = .init;
+        c.undos_mutex = .init;
+        c.undos = .empty;
         c.quick = .empty;
         c.quick_seq = 0;
         // main sets the store after open; the providers' keys are the ones
@@ -2261,6 +2278,8 @@ pub const Core = struct {
         c.wf_arena.deinit();
         for (c.quick.items) |q| q.deinit(c.gpa);
         c.quick.deinit(c.gpa);
+        for (c.undos.items) |*u| u.deinit(c.gpa);
+        c.undos.deinit(c.gpa);
         c.freeEdits();
         c.start_edits.deinit(c.gpa);
         c.inbox.deinit();
@@ -5881,8 +5900,9 @@ pub const Core = struct {
         r.place.written = whole;
         const id = ch.buttons(ch.ctx, r.place, parts[parts.len - 1], bs) orelse blk: {
             // nobody paired yet and the owner on the desk: the words go
-            // there without their buttons (DeskTee.unpaired)
+            // there, of their buttons a run's Undo alone (DeskTee.unpaired)
             if (c.alone or r.place.chat != 0 or !c.desk_written.load(.acquire)) return error.ButtonsNotSent;
+            r.place.undo = extra;
             const s = ch.send(ch.ctx, r.place, parts[parts.len - 1]) catch return error.ButtonsNotSent;
             break :blk s.first;
         };
@@ -5960,6 +5980,7 @@ pub const Core = struct {
         const conv = c.convAt(&buf, chat, thread);
         const got = c.undoRun(a, conv, rid, true) catch |e| return c.sayIn(conv, std.fmt.allocPrint(a, "Not undone: {s}.", .{@errorName(e)}) catch "Not undone.");
         if (!got.done) return c.sayIn(conv, got.text);
+        if (!c.alone) if (c.desk_history.withButton(a, conv, data) catch null) |f| c.deskUndone(a, f, got.text);
         const place: Place = .{ .name = conv, .chat = chat, .thread = thread };
         if (c.chan) |ch| {
             if (text.len > 0) if (ch.edit) |edit| {
@@ -5969,6 +5990,76 @@ pub const Core = struct {
             ch.clear(ch.ctx, place, message_id);
         }
         c.sayIn(conv, got.text);
+    }
+
+    /// A channel's message with a run's Undo: where it is, the button's
+    /// data and the text it went out with.
+    const UndoShown = struct {
+        chat: i64,
+        thread: i64,
+        msg: i64,
+        data: []u8,
+        text: []u8,
+
+        fn deinit(u: *UndoShown, gpa: std.mem.Allocator) void {
+            gpa.free(u.data);
+            gpa.free(u.text);
+        }
+    };
+
+    const max_undos = 64;
+
+    /// Notes message `id` at `place`, sent with the Undo `data` (one in a
+    /// conversation the desk shows).
+    fn undoShown(c: *Core, place: Place, id: i64, data: []const u8, text: []const u8) void {
+        if (!c.deskShows(place.name)) return;
+        const d = c.gpa.dupe(u8, data) catch return;
+        const x = c.gpa.dupe(u8, text) catch return c.gpa.free(d);
+        var u: UndoShown = .{ .chat = place.chat, .thread = place.thread, .msg = id, .data = d, .text = x };
+        c.undos_mutex.lockUncancelable(c.io);
+        defer c.undos_mutex.unlock(c.io);
+        if (c.undos.items.len >= max_undos) {
+            var old = c.undos.orderedRemove(0);
+            old.deinit(c.gpa);
+        }
+        c.undos.append(c.gpa, u) catch u.deinit(c.gpa);
+    }
+
+    /// The owner pressed a run's Undo (`data`) under the desk's message
+    /// `found`: undone, its outcome stands there and under the channel's
+    /// message; refused for now, it is said to the press and the button
+    /// stays.
+    fn deskUndo(c: *Core, a: std.mem.Allocator, found: deskwin.History.Found, data: []const u8) !appserver.Answer {
+        const key = if (c.log.key) |*k| k else return deskSaid(a, "That button is out of date.");
+        const rid = undo_mod.check(key, data) orelse return deskSaid(a, "That button is out of date.");
+        const got = c.undoRun(a, found.conv, rid, true) catch |e| return deskSaid(a, try std.fmt.allocPrint(a, "Not undone: {s}.", .{@errorName(e)}));
+        if (!got.done) return deskSaid(a, got.text);
+        c.deskUndone(a, found, got.text);
+        if (!c.alone) c.undoneThere(a, found.conv, data, got.text);
+        return .{ .body = "{\"ok\":true}" };
+    }
+
+    /// The outcome of an undo in the desk's message `found`, in place of
+    /// its buttons.
+    fn deskUndone(c: *Core, a: std.mem.Allocator, found: deskwin.History.Found, said: []const u8) void {
+        const new = undo_mod.edited(a, found.msg.text, said, deskwin.History.max_text) catch return;
+        c.deskEdited(.{ .id = found.msg.id }, new);
+    }
+
+    /// The same in the channel's messages with that button.
+    fn undoneThere(c: *Core, a: std.mem.Allocator, conv: []const u8, data: []const u8, said: []const u8) void {
+        const ch = c.chan orelse return;
+        while (true) {
+            var u = blk: {
+                c.undos_mutex.lockUncancelable(c.io);
+                defer c.undos_mutex.unlock(c.io);
+                for (c.undos.items, 0..) |u, i| if (std.mem.eql(u8, u.data, data)) break :blk c.undos.orderedRemove(i);
+                return;
+            };
+            defer u.deinit(c.gpa);
+            const place: Place = .{ .name = conv, .chat = u.chat, .thread = u.thread };
+            if (ch.edit) |edit| edit(ch.ctx, place, u.msg, undo_mod.edited(a, u.text, said, message_max) catch u.text) else ch.clear(ch.ctx, place, u.msg);
+        }
     }
 
     /// What an undo said; `done` false: refused for now (a run is going).
@@ -23676,21 +23767,34 @@ pub const Core = struct {
         return .{ .body = "{\"ok\":true}" };
     }
 
+    /// `{"said":TEXT}`: a press that did nothing, and why.
+    fn deskSaid(a: std.mem.Allocator, text: []const u8) !appserver.Answer {
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, "{\"said\":");
+        try util.jsonString(&out, a, text);
+        try out.append(a, '}');
+        return .{ .body = out.items };
+    }
+
     /// `POST press {"id":MESSAGE,"n":BUTTON}`: the owner presses button
-    /// `n` under the desk's message `id`, as a press in Telegram would; only
-    /// when the desk is the only way in (with Telegram, buttons are there).
+    /// `n` under the desk's message `id`, as a press in Telegram would: a
+    /// run's Undo always, any other only when the desk is the only way in
+    /// (with Telegram, those are there).
     fn deskPress(c: *Core, a: std.mem.Allocator, body: []const u8) !appserver.Answer {
         const shape = "{\"id\":MESSAGE,\"n\":BUTTON}";
         const v = jv.parse(a, body) orelse return deskErr(a, .bad_request, shape);
         const id = jv.int(jv.get(v, "id")) orelse return deskErr(a, .bad_request, shape);
         const n = jv.int(jv.get(v, "n")) orelse return deskErr(a, .bad_request, shape);
         if (id < 0 or n < 0) return deskErr(a, .bad_request, shape);
-        if (!c.alone) return deskErr(a, .conflict, "Buttons are pressed in Telegram.");
         const found = (try c.desk_history.find(a, @intCast(id))) orelse return deskErr(a, .not_found, "no such message");
         const m = found.msg;
-        if (m.chan == 0 or n >= m.buttons.len) return .{ .body = "{\"said\":\"That button is out of date.\"}" };
+        if (n >= m.buttons.len) return deskSaid(a, "That button is out of date.");
+        const data = m.buttons[@intCast(n)][1];
+        if (undo_mod.runOf(data) != null) return c.deskUndo(a, found, data);
+        if (!c.alone) return deskErr(a, .conflict, "Buttons are pressed in Telegram.");
+        if (m.chan == 0) return deskSaid(a, "That button is out of date.");
         const r = try c.placeOf(a, found.conv);
-        c.ownerPress(r.place.chat, r.place.thread, m.chan, m.buttons[@intCast(n)][1], m.text);
+        c.ownerPress(r.place.chat, r.place.thread, m.chan, data, m.text);
         return .{ .body = "{\"ok\":true}" };
     }
 
@@ -56537,6 +56641,97 @@ test "a_workflow_with_tag_no_asks_without_its_number" {
     try t.expectEqual(0, f.rec.count("[boiler#"));
     try t.expectEqual(0, f.rec.count("[water#"));
 }
+/// Presses button `n` of the desk's message `id`; the answer's body.
+fn pressDesk(f: *Fix, id: i64, n: u32) ![]const u8 {
+    return deskCall(f, .POST, "press", "", try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"id\":{d},\"n\":{d}}}", .{ id, n })).body;
+}
+
+test "a_runs_undo_is_on_the_desk_with_telegram_too" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Wrote *a*."));
+    f.core.chatTurn("write a");
+    const u = try undoButtonOf(&f, "Wrote a.");
+    const id = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    // while a run goes: said to the press alone, and the button stays
+    f.core.busy.store(true, .release);
+    try t.expectEqualStrings("{\"said\":\"Not now: a run is going. Press Undo again when nothing is running.\"}", try pressDesk(&f, id, 0));
+    f.core.busy.store(false, .release);
+    try t.expectEqual(0, f.rec.count("Not now: a run is going."));
+    try t.expect(isIn(&f, notes, "a.md"));
+    try t.expectEqual(id, try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]"));
+    // undone: the outcome stands under both messages, and no button
+    try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, id, 0));
+    try t.expect(!isIn(&f, notes, "a.md"));
+    const undid = try std.fmt.allocPrint(a, "Changed 1 file in notes/.\\n\\nUndid run {d}: removed notes/a.md.", .{u.rid});
+    const h = deskCall(&f, .GET, "history", "conv=main", "").body;
+    try expectHas(h, try std.fmt.allocPrint(a, "\"text\":\"Wrote *a*.\\n\\n{s}", .{undid}));
+    try t.expect(std.mem.indexOf(u8, h, "\"buttons\"") == null);
+    try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: Wrote a.\n\nChanged 1 file in notes/.\n\nUndid run {d}: removed notes/a.md.", .{ u.msg, u.rid })));
+    try t.expectEqualStrings("{\"said\":\"That button is out of date.\"}", try pressDesk(&f, id, 0));
+    // pressed in Telegram: the desk's message says so too
+    try f.e.script(3, try writesNote(&f, "b"));
+    try f.e.script(4, model.textReply("Wrote b."));
+    f.core.chatTurn("write b");
+    const b = try undoButtonOf(&f, "Wrote b.");
+    _ = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    f.core.handleCallbackText(42, 42, 0, b.msg, b.data, "Wrote b.\n\nChanged 1 file in notes/.");
+    try t.expect(!isIn(&f, notes, "b.md"));
+    const after = deskCall(&f, .GET, "history", "conv=main", "").body;
+    try expectHas(after, try std.fmt.allocPrint(a, "Wrote b.\\n\\nChanged 1 file in notes/.\\n\\nUndid run {d}: removed notes/b.md.", .{b.rid}));
+    try t.expect(std.mem.indexOf(u8, after, "\"buttons\"") == null);
+    // a post's quick replies stay in Telegram; its Undo is here
+    try f.e.script(5, try writesNote(&f, "c"));
+    try f.e.script(6, model.toolReply("tu_6", "send", "{\"text\":\"Wrote c. Go on?\",\"buttons\":[\"Go on\",\"Stop here\"],\"final\":true}"));
+    f.core.chatTurn("write c");
+    const c = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    try t.expect(isIn(&f, notes, "c.md"));
+    try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, c, 0));
+    try t.expect(!isIn(&f, notes, "c.md"));
+}
+test "until_an_owner_is_paired_a_runs_undo_is_on_the_desk" {
+    var f: Fix = undefined;
+    try f.open("", "", "");
+    defer f.deinit();
+    f.core.attach(f.rec.channel());
+    f.rec.setFail(error.NotPaired);
+    f.rec.buttons_fail = true;
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Wrote a."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"write a\"}");
+    const id = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    waitIdle(f.core);
+    try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, id, 0));
+    try t.expect(!isIn(&f, notes, "a.md"));
+    try expectHas(deskCall(&f, .GET, "history", "conv=main", "").body, "removed notes/a.md.");
+}
+test "desk_alone_undo_refused_while_a_run_goes_can_be_pressed_again" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Wrote a."));
+    f.core.chatTurn("write a");
+    const id = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    // (the page's row stays off for a press that was taken)
+    f.core.busy.store(true, .release);
+    try t.expectEqualStrings("{\"said\":\"Not now: a run is going. Press Undo again when nothing is running.\"}", try pressDesk(&f, id, 0));
+    f.core.busy.store(false, .release);
+    try t.expect(isIn(&f, notes, "a.md"));
+    try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, id, 0));
+    try t.expect(!isIn(&f, notes, "a.md"));
+    const h = deskCall(&f, .GET, "history", "conv=main", "").body;
+    try expectHas(h, "removed notes/a.md.");
+    try t.expect(std.mem.indexOf(u8, h, "\"buttons\"") == null);
+    try t.expect(std.mem.indexOf(u8, h, "Not now") == null);
+}
 /// The id of the desk's last message in `conv` with buttons (5 s).
 fn deskButtonsMsg(f: *Fix, conv: []const u8, label: []const u8) !i64 {
     const a = f.e.arena.allocator();
@@ -56605,7 +56800,10 @@ test "a_desk_press_with_telegram_is_refused" {
     try f.core.deliver("Hello.");
     const h = try waitDesk(&f, "history", "conv=main", "Hello.");
     try t.expect(std.mem.indexOf(u8, h, "\"buttons\"") == null);
-    try t.expectEqual(std.http.Status.conflict, deskCall(&f, .POST, "press", "", "{\"id\":1,\"n\":0}").status);
+    try expectHas(try pressDesk(&f, 1, 0), "That button is out of date.");
+    // one kept from before there was a channel
+    const id = try f.core.desk_history.add("main", .{ .from = .harness, .text = "Go on?", .at = 1, .chan = 5, .buttons = &.{.{ "Go on", "r1-0:1" }} });
+    try t.expectEqual(std.http.Status.conflict, deskCall(&f, .POST, "press", "", try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"id\":{d},\"n\":0}}", .{id})).status);
 }
 
 test "desk_alone_an_urgent_alert_is_taken_on_the_desk" {

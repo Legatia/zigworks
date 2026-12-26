@@ -2943,7 +2943,7 @@ function msgEl(m) {
       li.append(more);
     }
   }
-  // the desk alone: a message's own buttons (quick replies, Undo, Taken)
+  // a message's own buttons: a run's Undo; on the desk alone also quick replies and Taken
   if (!open && m.buttons && m.buttons.length) {
     const row = el("div", "choices");
     m.buttons.forEach((label, n) => {

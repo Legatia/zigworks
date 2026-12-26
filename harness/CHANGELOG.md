@@ -241,6 +241,9 @@ under `harness-vVERSION`.
 - Words typed for an item in the chat are no longer lost when you open
   another conversation: they stand in the item's field under Needs you, and
   its other answers stay off.
+- With Telegram on, "Changed 1 file in notes/." has its Undo on the desk
+  too, and the outcome stands in both. Undo pressed on the desk while a run
+  goes says so beside the button, which can be pressed again; it stayed off.
 - The floating window you close stays closed when harness can't save that;
   the desk says "Not changed" instead of nothing.
 - In the setup pages the reason beside a field goes once you change that
