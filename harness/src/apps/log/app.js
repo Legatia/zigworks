@@ -1014,6 +1014,30 @@
     }
   }
 
+  // The place in the page is kept with its address in the frame's history, as
+  // in Files: a page that is come back to from another one is loaded anew, and
+  // the browser puts back only what was drawn before the load was over.
+  var entry = win && win.history && win.history.state;
+  var left = entry && typeof entry.y === "number" ? entry.y : null;
+  var keeping = 0;
+  // the first drawing is whole: back to where the reader was
+  function putBack() {
+    var y = left;
+    left = null;
+    if (y !== null) win.scrollTo(0, y);
+    return y !== null;
+  }
+  if (win)
+    win.addEventListener("scroll", function () {
+      clearTimeout(keeping);
+      keeping = setTimeout(function () {
+        if (!loaded || asksFor() !== (run ? run.rid : 0)) return;
+        try {
+          win.history.replaceState({ y: win.scrollY }, "");
+        } catch (_) {}
+      }, 200);
+    });
+
   // A run opened from further down the list than the window is high: its
   // title and lines come into view, and the focus with them (one that opened
   // by itself, `later`, takes it from nothing that has it).
@@ -1073,7 +1097,8 @@
         mark();
         draw();
         busy(false);
-        reveal(!!again);
+        if (how !== "load" || again) left = null;
+        if (!putBack()) reveal(!!again);
       })
       .catch(function (e) {
         if (mine !== asked) return;
@@ -1124,7 +1149,10 @@
           live = got;
           older = got.length > 0 && got[0].seq > 1;
           loaded = true;
-          if (!run) draw();
+          if (!run) {
+            draw();
+            if (!asksFor()) putBack();
+          }
         } else if (got.length) {
           // written since the page was drawn: they wait; the runs' list is asked for again with them
           late = late.concat(got);

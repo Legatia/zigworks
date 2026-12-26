@@ -1482,7 +1482,7 @@ function framed(past = [{ url: '', state: null }]) {
   const win = {
     scrollY: 0, innerHeight: 700, moves: 0, list,
     scrollTo(x, y) { this.moves += 1; if (y !== this.scrollY) { this.scrollY = y; this.fire('scroll'); } },
-    scrollBy(x, y) { this.scrollTo(0, this.scrollY + y); },
+    scrollBy(x, y) { if (y) this.scrollTo(0, this.scrollY + y); },
     addEventListener(kind, fn) { (ears[kind] = ears[kind] || []).push(fn); },
     fire(kind) { (ears[kind] || []).forEach((fn) => fn({})); },
     location: { hash: list[at].url },
@@ -1847,7 +1847,7 @@ await check("log, inbox and shell.js know the same characters as Files, and writ
 // ---- the Log app: what the filter looks at, and what waits ----
 
 const L = (seq, o) => ({ seq, time: '2026-12-20T19:34:' + String(seq % 60).padStart(2, '0') + 'Z', ...o });
-async function log(more = {}, hash = '') {
+async function log(more = {}, hash = '', win = null) {
   const st = {
     down: false, error: '', verify: { ok: true, lines: 9, broken_at: 0 },
     runs: [
@@ -1879,7 +1879,7 @@ async function log(more = {}, hash = '') {
     const after = Number(/after=(\d+)/.exec(url)[1]);
     const lines = st.lines.filter((l) => l.seq > after);
     return { lines, last: lines.length ? lines[lines.length - 1].seq : after, utc_offset: 0, utc_changes: st.changes };
-  }, '', { location: { hash } });
+  }, '', win ? { window: win, location: win.location } : { location: { hash } });
   await p.settle();
   p.st = st;
   p.rows = () => p.el('lines').children;
@@ -1997,6 +1997,22 @@ await check('log/app.js: a run that ended says so in its row and in the bar over
   p.press(p.runs()[1]);
   await p.settle();
   eq(p.el('going').hidden, true, 'nor over one that ended before:');
+});
+
+await check('log/app.js: the place in the page is kept with its address, as in Files', async () => {
+  const win = framed(), p = await log({}, '', win);
+  eq(win.moves, 0, 'loaded for the first time, nothing is scrolled:');
+  win.scrollTo(0, 200);
+  p.press(p.runs()[1]);
+  await p.settle();
+  win.scrollTo(0, 90);
+  await p.elapse();
+  eq(JSON.stringify(win.list), '[{"url":"","state":null},{"url":"#run-1","state":{"y":90}}]', 'kept, and only with the address it was at:');
+  const again = framed(win.list), q = await log({}, '', again);
+  eq(plain(q.el('title').textContent).slice(0, 5) + ' ' + again.scrollY + ' ' + again.moves, 'Run 1 90 1', 'loaded anew, the same run at the same place, in one step:');
+  const all = framed([{ url: '', state: { y: 60 } }]);
+  await log({}, '', all);
+  eq(all.scrollY + ' ' + all.moves, '60 1', 'all lines:');
 });
 
 await check('log/app.js: every line says what it is about, by the names the desk has', async () => {
