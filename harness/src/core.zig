@@ -30229,6 +30229,13 @@ fn waitIdle(c: *Core) void {
     while ((c.bg_active.load(.acquire) > 0 or c.away.job.load(.acquire) or c.trips.job.load(.acquire)) and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
 }
 
+/// Waits until the chat worker has ended its run too, a moment after the
+/// run's last words: a message sent before that waits, and harness says so.
+fn waitChatIdle(c: *Core) void {
+    var waited: u32 = 0;
+    while (c.busy.load(.acquire) and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+}
+
 /// /reload once nothing is running: the chat worker clears `busy` a moment
 /// after a run's last words, which waitIdle doesn't wait for. Busy for 8
 /// seconds is the answer.
@@ -55824,6 +55831,7 @@ test "desk_alone_a_run_that_changed_files_says_how_to_undo_it_after_a_restart" {
     for ([_][2][]const u8{ .{ "M1", "Did A." }, .{ "M2", "Did B." }, .{ "M3", "Did none." } }) |m| {
         _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{m[0]}));
         _ = try waitDesk(&f, "history", "conv=main", m[1]);
+        waitChatIdle(f.core);
     }
     waitIdle(f.core);
     const changed = "||Changed 1 file in notes/.";
