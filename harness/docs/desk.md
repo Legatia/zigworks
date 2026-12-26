@@ -183,7 +183,9 @@ A message that still waited in line is there too, with the first line under
 it; only a voice note that waited is not, since it has no words yet. One
 whose answer did not get through, and waits in the inbox or failed, has "The
 answer was not delivered." What
-you stopped yourself has no such line. An open
+you stopped yourself has no such line. What harness answered itself (an
+error, a limit, an empty answer) stands there again, without what the run
+changed and its Undo. An open
 page keeps up to 200 while you read further up; where older ones are left
 out it says "Earlier messages aren't shown." The
 microphone ("Record a message") shows when `[voice]` is set: what you say

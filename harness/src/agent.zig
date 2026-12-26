@@ -3898,10 +3898,29 @@ pub const Limit = enum { steps, time, tokens };
 /// Harness's line after the model's last words when a turn ended at a
 /// limit: which one, and how to go on.
 pub fn limitLine(r: *const Run, a: std.mem.Allocator, l: Limit) ![]const u8 {
+    return limitText(a, l, switch (l) {
+        .steps => r.limits.steps_per_turn,
+        .time => r.limits.turn_seconds,
+        .tokens => 0,
+    });
+}
+
+/// `limitLine` from the limit's own number (steps, seconds).
+pub fn limitText(a: std.mem.Allocator, l: Limit, n: i64) ![]const u8 {
     return switch (l) {
-        .steps => std.fmt.allocPrint(a, "Stopped at the step limit ({d}). Say continue to go on.", .{r.limits.steps_per_turn}),
-        .time => std.fmt.allocPrint(a, "Stopped at the time limit ({d} s). Say continue to go on.", .{r.limits.turn_seconds}),
+        .steps => std.fmt.allocPrint(a, "Stopped at the step limit ({d}). Say continue to go on.", .{n}),
+        .time => std.fmt.allocPrint(a, "Stopped at the time limit ({d} s). Say continue to go on.", .{n}),
         .tokens => a.dupe(u8, "Stopped at the token limit. Say continue to go on."),
+    };
+}
+
+/// Why a turn ended at a limit, as the log has it (`ended_by`).
+pub fn limitWhy(l: Limit) []const u8 {
+    return switch (l) {
+        .steps => "Step limit reached for this turn.",
+        // (model.zig says the same of a call the time ran out in)
+        .time => "Time limit reached for this turn.",
+        .tokens => "Token limit reached.",
     };
 }
 
@@ -4392,19 +4411,19 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             break;
         }
         if (result.steps >= r.limits.steps_per_turn) {
-            result.ended_by = try r.gpa.dupe(u8, "Step limit reached for this turn.");
+            result.ended_by = try r.gpa.dupe(u8, limitWhy(.steps));
             result.limit = .steps;
             break;
         }
         // in milliseconds (whole seconds would see a second that has
         // almost run out as a whole one); under 0.1 s nothing is started
         if (deadline * 1000 - util.nowMs(r.io) < 100) {
-            result.ended_by = try r.gpa.dupe(u8, "Time limit reached for this turn.");
+            result.ended_by = try r.gpa.dupe(u8, limitWhy(.time));
             result.limit = .time;
             break;
         }
         if (r.token_cap > 0 and used_tokens >= r.token_cap) {
-            result.ended_by = try r.gpa.dupe(u8, "Token limit reached.");
+            result.ended_by = try r.gpa.dupe(u8, limitWhy(.tokens));
             result.limit = .tokens;
             break;
         }
@@ -4835,7 +4854,8 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     // kept for after a restart: the turn, or the whole conversation anew
     conv.save(r.io, if (r.masks) |m| try m.snapshot(a) else r.env.secrets) catch |e|
         try r.logRun(.turn, false, .{ .event = "context not saved", .why = @errorName(e) });
-    try r.logRun(.turn, r.isPrivate(), .{ .answer = result.text, .cut = if (result.cut) @as(?bool, true) else null, .steps = result.steps, .ended_by = result.ended_by, .dropped_turns = dropped });
+    const at_time = if (result.limit) |l| l == .time else false;
+    try r.logRun(.turn, r.isPrivate(), .{ .answer = result.text, .cut = if (result.cut) @as(?bool, true) else null, .steps = result.steps, .ended_by = result.ended_by, .limit_s = if (at_time) @as(?u32, r.limits.turn_seconds) else null, .dropped_turns = dropped });
     return result;
 }
 
@@ -10254,6 +10274,8 @@ test "a_slow_model_call_ends_with_the_turn" {
     try t.expect(start.durationTo(Io.Clock.awake.now(t.io)).toMilliseconds() < 4500);
     try t.expectEqualStrings("Time limit reached for this turn.", r.text);
     try t.expectEqual(1, f.e.server.modelRequests());
+    // the log says which limit it was, for its line in the chat after a restart
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "\"ended_by\":\"Time limit reached for this turn.\",\"limit_s\":2,") != null);
 }
 
 test "the_models_thinking_goes_back_within_its_turn_and_not_after" {

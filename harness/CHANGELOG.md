@@ -78,6 +78,10 @@ under `harness-vVERSION`.
   question was open. It stood there without a word. A message that still
   waited in line stays in the chat too, with the same line; it was gone. One
   whose answer did not get through says "The answer was not delivered."
+- What harness answered itself is still in the desk's chat after a restart:
+  an error, "Stopped at the step limit (20). Say continue to go on.", "The
+  model gave an empty answer.", or that a rule stopped the answer. The
+  message stood there without a word.
 - A message you edited while it was answered is still in the desk's chat when
   harness stops before it answers it again. It was gone.
 - A waiting message you changed keeps its place in the desk's chat after a
