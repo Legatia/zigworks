@@ -918,7 +918,7 @@ label.block { display: block; margin: 2px 0 6px; }
    one line of its own there, cut, with "Show all": no row moves. */
 #chgList li { position: relative; }
 /* (the script keeps the place when the list is read again: see drawList) */
-#paneChanges { overflow-anchor: none; }
+#paneConn, #paneChanges { overflow-anchor: none; }
 /* (its height is held from there on: see undoSaid) */
 #chgList li.refused:not(.whole) { display: flex; flex-direction: column; justify-content: center; padding-block: 0; }
 /* undone, its words have the button's room too, as in the list drawn next;
