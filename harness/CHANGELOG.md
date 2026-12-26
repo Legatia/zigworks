@@ -251,6 +251,9 @@ under `harness-vVERSION`.
 - Undo pressed twice at once, on the desk and in Telegram, leaves the first
   press's outcome in both messages; "undone already" was written under it.
   After `/undo` the run's button is gone too.
+- A mail sign-in's renewed token reaches mailmcp as soon as nothing runs.
+  One renewed while a turn went on never did: mail stopped for up to an
+  hour, and the next change made to a settings file by hand wasn't told.
 - The floating window you close stays closed when harness can't save that;
   the desk says "Not changed" instead of nothing.
 - In the setup pages the reason beside a field goes once you change that

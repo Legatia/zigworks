@@ -1342,6 +1342,8 @@ pub const Core = struct {
     mcp_names: []const []const u8,
     /// mcp.ini's sections as read at the last start (in `mcp_arena`).
     mcp_cfgs: []const mcp.ServerConfig,
+    /// mcp.ini as read at the last start (in `mcp_arena`).
+    mcp_text: []const u8,
     /// The servers that failed to start: tried again in the background
     /// (`mcp_retry_ms`) until /reload (in `mcp_arena`).
     mcp_retry: []McpRetry,
@@ -1608,6 +1610,9 @@ pub const Core = struct {
     /// The look at the mail sign-ins' tokens: running, and when next (s).
     mail_tokens_running: std.atomic.Value(bool),
     mail_tokens_next: std.atomic.Value(i64),
+    /// A renewed mail token is stored and mailmcp hasn't started with it
+    /// (mailTokensDue tries as soon as nothing runs).
+    mail_token_owed: std.atomic.Value(bool),
     /// Away mode: state/away (on or off, why, what happened meanwhile).
     away: away_mod.Store,
     /// Trips: state/trips/ (a file a trip), what was said of them.
@@ -1920,6 +1925,7 @@ pub const Core = struct {
         c.proxy_wait_ms = 3000;
         c.mcp_names = &.{};
         c.mcp_cfgs = &.{};
+        c.mcp_text = "";
         c.mcp_retry = &.{};
         c.mcp_keeper = null;
         c.mcp_keeper_stop = .init(false);
@@ -2044,6 +2050,7 @@ pub const Core = struct {
         c.mail_signin_running = .init(false);
         c.mail_tokens_running = .init(false);
         c.mail_tokens_next = .init(0);
+        c.mail_token_owed = .init(false);
         c.away = .init(gpa, io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "away" }));
         errdefer c.away.deinit();
         c.away.load() catch |e| c.log.write(.config, false, .{ .event = "away not read", .why = @errorName(e) }) catch {};
@@ -2509,6 +2516,12 @@ pub const Core = struct {
         return null;
     }
 
+    /// Whether anything runs that new settings or a restart of the MCP
+    /// servers would meet. Called with queue_mutex held.
+    fn somethingRuns(c: *const Core) bool {
+        return c.busy.load(.acquire) or c.queue.items.len > 0 or c.bg_active.load(.acquire) > 0 or c.proxy_active.load(.acquire) > 0 or c.restarting.load(.acquire) or c.polling.load(.acquire) or c.diary.reading.load(.acquire) or c.errands.running.load(.acquire);
+    }
+
     /// Re-reads the settings files; refused while anything runs.
     pub fn reload(c: *Core) ![]const u8 {
         // the desk's writes the files read below have in them
@@ -2548,7 +2561,7 @@ pub const Core = struct {
         c.queue_mutex.lockUncancelable(c.io);
         var queue_locked = true;
         defer if (queue_locked) c.queue_mutex.unlock(c.io);
-        if (c.busy.load(.acquire) or c.queue.items.len > 0 or c.bg_active.load(.acquire) > 0 or c.proxy_active.load(.acquire) > 0 or c.restarting.load(.acquire) or c.polling.load(.acquire) or c.diary.reading.load(.acquire) or c.errands.running.load(.acquire)) return "Busy; send /reload again when nothing is running.";
+        if (c.somethingRuns()) return "Busy; send /reload again when nothing is running.";
         var fresh: std.heap.ArenaAllocator = .init(c.gpa);
         const saved_cfg = c.cfg;
         const saved_rules = c.rule_list;
@@ -2641,7 +2654,7 @@ pub const Core = struct {
         c.loadPersona();
         // topics switched on or off in @BotFather meanwhile
         c.readTopicsOn();
-        const said = try c.restartMcp();
+        const said = try c.restartMcp(null);
         // the voice agent's address or token changed: it starts again
         if (std.mem.eql(u8, c.role, "run")) c.startVoiceAgent();
         if (std.mem.eql(u8, c.role, "run")) c.startPhone();
@@ -2666,16 +2679,17 @@ pub const Core = struct {
         return out.items;
     }
 
-    /// The second half of reload, outside its locks.
-    fn restartMcp(c: *Core) ![]const u8 {
+    /// The second half of reload, outside its locks; with `kept`, the
+    /// servers of that mcp.ini only (mailTokenOver).
+    fn restartMcp(c: *Core, kept: ?[]const u8) ![]const u8 {
         defer c.restartDone();
         c.stopMcp();
-        c.startMcp();
+        c.startMcp(kept);
         // other agents' proxy, before their requests are let in again
         c.startProxy();
         // the calendar's server may be new: read it again at the next tick
         c.diary.next_read.store(0, .release);
-        try c.log.write(.config, false, .{ .event = "reload" });
+        try c.log.write(.config, false, .{ .event = if (kept == null) "reload" else "mail token in use" });
         // the desk's settings may have changed
         c.desk_feed.push("facts", "");
         return "Settings reloaded.";
@@ -8690,7 +8704,7 @@ pub const Core = struct {
         c.findBrowser();
         c.findOcr();
         c.stopMcp();
-        c.startMcp();
+        c.startMcp(null);
         // Home Assistant's conversation agent: with `harness run` only
         if (std.mem.eql(u8, c.role, "run")) c.startVoiceAgent();
         if (std.mem.eql(u8, c.role, "run")) c.startPhone();
@@ -8889,10 +8903,13 @@ pub const Core = struct {
     /// `start_seconds`; one that fails is noted and skipped, and tried
     /// again in the background (`mcpKeeper`). A section that doesn't read
     /// is noted with its line; the others start. /stop and a signal cut
-    /// the starts short.
-    fn startMcp(c: *Core) void {
+    /// the starts short. `kept`: mcp.ini as it was read before, not the
+    /// file.
+    fn startMcp(c: *Core, kept: ?[]const u8) void {
         c.mcp_starting.store(true, .release);
         defer c.mcp_starting.store(false, .release);
+        // the secrets are read below: a token renewed until now is among them
+        c.mail_token_owed.store(false, .release);
         {
             c.mcp_mutex.lockUncancelable(c.io);
             defer c.mcp_mutex.unlock(c.io);
@@ -8912,7 +8929,8 @@ pub const Core = struct {
         c.mcp_note = "";
         c.mcp_warn = "";
         const a = c.mcp_arena.allocator();
-        const text = Io.Dir.cwd().readFileAlloc(c.io, c.paths.mcp, a, .limited(1 << 20)) catch return;
+        const text = if (kept) |x| a.dupe(u8, x) catch return else Io.Dir.cwd().readFileAlloc(c.io, c.paths.mcp, a, .limited(1 << 20)) catch return;
+        c.mcp_text = text;
         const read = mcpSections(a, text) catch return;
         const cfgs = read.cfgs;
         c.mcp_cfgs = cfgs;
@@ -9763,6 +9781,7 @@ pub const Core = struct {
         c.mcp_tools = &.{};
         c.mcp_names = &.{};
         c.mcp_cfgs = &.{};
+        c.mcp_text = "";
         c.mcp_retry = &.{};
         c.mcp_note = "";
         c.mcp_warn = "";
@@ -17645,11 +17664,17 @@ pub const Core = struct {
     }
 
     /// Tick: once a minute, on a thread of its own, a look at the mail
-    /// sign-ins (mailTokens).
+    /// sign-ins (mailTokens); before that when mailmcp is owed a token and
+    /// nothing runs.
     fn mailTokensDue(c: *Core) void {
         if (c.store == null or c.restarting.load(.acquire)) return;
         const now_s = util.nowSeconds(c.io);
-        if (now_s < c.mail_tokens_next.load(.acquire)) return;
+        if (now_s < c.mail_tokens_next.load(.acquire)) {
+            if (!c.mail_token_owed.load(.acquire)) return;
+            c.queue_mutex.lockUncancelable(c.io);
+            defer c.queue_mutex.unlock(c.io);
+            if (c.somethingRuns()) return;
+        }
         if (c.mail_tokens_running.swap(true, .acq_rel)) return;
         c.mail_tokens_next.store(now_s + 60, .release);
         const th = std.Thread.spawn(.{}, mailTokensThread, .{c}) catch {
@@ -17666,18 +17691,24 @@ pub const Core = struct {
 
     /// Each mail sign-in that expires within five minutes is renewed with
     /// its refresh token; the new access token becomes the mailbox's
-    /// secret, and the MCP servers start again with it (mailmcp reads its
-    /// token at start). A renewal the provider refuses is said once.
+    /// secret, and is owed to mailmcp until it has it (mailTokenOver). A
+    /// renewal the provider refuses is said once.
     fn mailTokens(c: *Core) void {
         const st = c.store orelse return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        var changed = false;
+        defer c.mailTokenOver();
         for ([_][]const u8{ "mine", "butler" }) |box| {
             const secret = mail_mod.signinSecret(box);
             const tk = (oauth_mod.load(c.io, a, st, secret) catch null) orelse continue;
-            if (tk.expires_at == 0 or util.nowSeconds(c.io) < tk.expires_at - 300) continue;
+            if (tk.expires_at == 0) continue;
+            if (util.nowSeconds(c.io) < tk.expires_at - 300) {
+                // renewed, but not kept as the mailbox's secret then
+                const has = (st.get(c.io, a, mail_mod.tokenSecret(box)) catch null) orelse continue;
+                if (!std.mem.eql(u8, has, tk.access_token)) c.keepMailToken(st, box, tk.access_token);
+                continue;
+            }
             const ended = c.mailEndedPath(a, box) catch continue;
             const told = if (Io.Dir.cwd().statFile(c.io, ended, .{})) |_| true else |_| false;
             if (told) continue;
@@ -17691,20 +17722,42 @@ pub const Core = struct {
                     c.log.write(.config, false, .{ .event = "mail signin ended", .box = box }) catch {};
                     c.say(std.fmt.allocPrint(a, "The sign-in for {s} ended: the provider refused to renew it. Sign in again: /setup mail signin {s} google|microsoft CLIENT_ID.", .{ if (std.mem.eql(u8, box, "mine")) "your mailbox" else "the butler's mailbox", box }) catch continue);
                 },
-                .renewed => {
-                    const fresh = k.held(a) catch continue;
-                    c.masks.add(mail_mod.tokenSecret(box), fresh) catch {};
-                    st.putLong(c.io, c.gpa, mail_mod.tokenSecret(box), fresh) catch |e| {
-                        c.log.write(.config, false, .{ .event = "mail token not kept", .box = box, .why = @errorName(e) }) catch {};
-                        continue;
-                    };
-                    c.log.write(.config, false, .{ .event = "mail token renewed", .box = box }) catch {};
-                    changed = true;
-                },
+                .renewed => c.keepMailToken(st, box, k.held(a) catch continue),
             }
         }
-        // mailmcp reads its token when it starts
-        if (changed and c.mcpHas(a, "mail")) if (c.applySetup()) |why| c.log.write(.config, false, .{ .event = "mail token waits for a reload", .why = why }) catch {};
+    }
+
+    /// `box`'s renewed access token as its secret: owed to mailmcp now.
+    /// One that isn't kept is tried again at the next look.
+    fn keepMailToken(c: *Core, st: store_mod.Store, box: []const u8, fresh: []const u8) void {
+        c.masks.add(mail_mod.tokenSecret(box), fresh) catch {};
+        st.putLong(c.io, c.gpa, mail_mod.tokenSecret(box), fresh) catch |e| {
+            c.log.write(.config, false, .{ .event = "mail token not kept", .box = box, .why = @errorName(e) }) catch {};
+            return;
+        };
+        c.log.write(.config, false, .{ .event = "mail token renewed", .box = box }) catch {};
+        c.mail_token_owed.store(true, .release);
+    }
+
+    /// mailmcp reads its token when it starts: owed a renewed one, the MCP
+    /// servers start again, once nothing runs. Not a /reload: a settings
+    /// file changed by hand, mcp.ini too, waits for its own.
+    fn mailTokenOver(c: *Core) void {
+        if (!c.mail_token_owed.load(.acquire)) return;
+        const kept = blk: {
+            c.settings_mutex.lockUncancelable(c.io);
+            defer c.settings_mutex.unlock(c.io);
+            c.queue_mutex.lockUncancelable(c.io);
+            defer c.queue_mutex.unlock(c.io);
+            if (c.somethingRuns() or c.quitting.load(.acquire)) return;
+            // no mailmcp yet: it starts with the token it finds then
+            if (c.mcpCfg("mail") == null) return c.mail_token_owed.store(false, .release);
+            const text = c.gpa.dupe(u8, c.mcp_text) catch return;
+            c.restarting.store(true, .release);
+            break :blk text;
+        };
+        defer c.gpa.free(kept);
+        _ = c.restartMcp(kept) catch {};
     }
 
     const mail_token_pasted = "That looks like a password, not an address: I kept nothing of it. Delete that message, and store passwords in a terminal where harness runs: harness secret add mail-butler (or mail-mine).";
@@ -17798,7 +17851,7 @@ pub const Core = struct {
         try c.writeSetting(c.paths.rules, rules_text);
         try c.writeSetting(c.paths.config, config_text);
         c.log.write(.config, false, .{ .event = "setup mail", .butler = own != null, .mine = mine != null }) catch {};
-        if (c.applySetup()) |why| return .{ .said = try notApplied(a, "mail.ini, mcp.ini, rules and config.ini are written", why) };
+        if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, "mail.ini, mcp.ini, rules and config.ini are written", why) };
         // your mailbox: the evening message says tomorrow's bills from now
         if (eql(u8, run, "mail mine")) Evening.refresh(c, a, evening_was);
         if (eql(u8, run, "mail setup")) return .{ .said = try std.fmt.allocPrint(a, "The butler's address is on. Write, forward or CC mail to {s}; I answer in the same thread.", .{own.?.address}) };
@@ -18645,7 +18698,7 @@ pub const Core = struct {
         _ = rules.parse(a, text) catch return "Those lines didn't read as rules (a bug: please send harness report).";
         try c.writeSetting(c.paths.rules, text);
         c.log.write(.config, false, .{ .event = "away lights", .lights = names.items.len }) catch {};
-        if (c.applySetup()) |why| return Core.notApplied(a, "rules is written", why);
+        if (c.applySetup()) |why| return c.notApplied(a, "rules is written", why);
         if (names.items.len == 0) return "While you're away, nothing goes on in the evening.";
         return std.fmt.allocPrint(a, "While you're away, {s} {s} on and off in the evening.", .{ try c.lightsText(a, names.items), if (names.items.len == 1) "goes" else "go" });
     }
@@ -19038,7 +19091,7 @@ pub const Core = struct {
         try c.writeSetting(c.paths.rules, rules_text);
         Io.Dir.cwd().deleteFile(c.io, try c.setupPath(a, "calendar.ini")) catch {};
         c.log.write(.config, false, .{ .event = "setup calendar", .calendars = std.mem.count(u8, text, "\n[calendar ") }) catch {};
-        if (c.applySetup()) |why| return .{ .said = try notApplied(a, "calendar.ini, mcp.ini and rules are written", why) };
+        if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, "calendar.ini, mcp.ini and rules are written", why) };
         // the evening message reads tomorrow's first event from now
         Evening.refresh(c, a, evening_was);
         const running = for (c.mcp_tools) |m| {
@@ -19300,7 +19353,7 @@ pub const Core = struct {
         try c.writeSetting(c.paths.config, got.text.?);
         c.log.write(.config, false, .{ .event = "escalate", .value = value, .via = "setup" }) catch {};
         const said = if (steps.len == 0) "Escalation is off: an urgent alert stays with you." else try std.fmt.allocPrint(a, "Escalation is on: {s}.", .{try escalateWords(a, steps)});
-        if (c.applySetup()) |w| return .{ .said = try notApplied(a, if (steps.len == 0) "Escalation off is written" else try std.fmt.allocPrint(a, "Escalation is written: {s}", .{try escalateWords(a, steps)}), w) };
+        if (c.applySetup()) |w| return .{ .said = try c.notApplied(a, if (steps.len == 0) "Escalation off is written" else try std.fmt.allocPrint(a, "Escalation is written: {s}", .{try escalateWords(a, steps)}), w) };
         return .{ .said = said };
     }
 
@@ -19505,18 +19558,16 @@ pub const Core = struct {
             // persona.md's note after it is no failure
             if (std.mem.startsWith(u8, r, "Settings reloaded.")) return null;
             if (!std.mem.startsWith(u8, r, "Busy")) return r;
-            if (tries >= 80 or (tries >= 2 and c.turnGoing())) {
-                // said with the answer: the scheduler doesn't say it again
-                c.told_settings_changed = true;
-                return after_reload;
-            }
+            if (tries >= 80 or (tries >= 2 and c.turnGoing())) return after_reload;
             c.io.sleep(.fromMilliseconds(250), .awake) catch {};
         }
     }
 
     /// What was written (`what`, "Evening is written") and why it isn't
-    /// applied (applySetup's answer).
-    fn notApplied(a: std.mem.Allocator, what: []const u8, why: []const u8) ![]const u8 {
+    /// applied (applySetup's answer). With this the owner is told: the
+    /// scheduler doesn't say it again.
+    fn notApplied(c: *Core, a: std.mem.Allocator, what: []const u8, why: []const u8) ![]const u8 {
+        if (std.mem.eql(u8, why, after_reload)) c.told_settings_changed = true;
         return std.fmt.allocPrint(a, "{s}{s} {s}", .{ what, if (std.mem.eql(u8, why, after_reload)) ";" else ".", why });
     }
 
@@ -19559,7 +19610,7 @@ pub const Core = struct {
             try c.writeSetting(c.paths.rules, rules_text);
             Io.Dir.cwd().deleteFile(c.io, try c.setupPath(a, "home.ini")) catch {};
             c.log.write(.config, false, .{ .event = "setup home", .devices = (try butler.parseHome(a, text)).devices.len }) catch {};
-            if (c.applySetup()) |why| return .{ .said = try notApplied(a, "home.ini, mcp.ini and rules are written", why) };
+            if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, "home.ini, mcp.ini and rules are written", why) };
             const h = try butler.parseHome(a, text);
             const running = for (c.mcp_tools) |m| {
                 if (eql(u8, m.server.name, "home")) break true;
@@ -19581,7 +19632,7 @@ pub const Core = struct {
             try c.writeSetting(c.paths.rules, rules_text);
             Io.Dir.cwd().deleteFile(c.io, try c.setupPath(a, "car.ini")) catch {};
             c.log.write(.config, false, .{ .event = "setup car" }) catch {};
-            if (c.applySetup()) |why| return .{ .said = try notApplied(a, "car.ini, mcp.ini and rules are written", why) };
+            if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, "car.ini, mcp.ini and rules are written", why) };
             // the evening message reads the car from now
             Evening.refresh(c, a, evening_was);
             if (!c.homeOn(a)) return .{ .said = "The car is connected. /setup home connects the home; its routines come then." };
@@ -19652,7 +19703,7 @@ pub const Core = struct {
         if (c.applySetup()) |why| {
             var b: [5]u8 = undefined;
             const at: []const u8 = if (r == .evening) meds_mod.clock(&b, butler.eveningAt(p)) else "";
-            return try notApplied(a, try std.fmt.allocPrint(a, "{s}{s}{s} is written", .{ r.title(), if (at.len > 0) " " else "", at }), why);
+            return try c.notApplied(a, try std.fmt.allocPrint(a, "{s}{s}{s} is written", .{ r.title(), if (at.len > 0) " " else "", at }), why);
         }
         return null;
     }
@@ -43050,7 +43101,7 @@ const Emergency = struct {
         _ = workflows.parse(a, "leak", with.workflow, &d) catch return error.RoutineDoesNotRead;
         try c.writeSetting(path, with.workflow);
         c.log.write(.config, false, .{ .event = "routine on", .name = "leak-fallback" }) catch {};
-        if (c.applySetup()) |why| return .{ .said = try Core.notApplied(a, "The leak's fallback is written", why), .offer = .next };
+        if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, "The leak's fallback is written", why), .offer = .next };
         return .{ .said = try butler.fallbackOnText(a, p), .offer = .next };
     }
 
@@ -43522,6 +43573,120 @@ test "setup_mail_signs_in_with_the_owners_own_client_and_renews" {
     try t.expectEqual(1, f.rec.count("The sign-in for your mailbox ended"));
     // the mail file a setup writes after a sign-in logs in with the token
     try t.expect(f.core.mailSignedIn(a, "mine") and !f.core.mailSignedIn(a, "butler"));
+}
+
+/// What the server `mail` was started with (`FAKE_SECRET`).
+fn mailServerSecret(f: *Fix) ![]const u8 {
+    const a = f.e.arena.allocator();
+    f.core.mcp_mutex.lockUncancelable(t.io);
+    defer f.core.mcp_mutex.unlock(t.io);
+    for (f.core.mcp_servers.items) |srv| if (std.mem.eql(u8, srv.name, "mail"))
+        return (try srv.call(a, "echo", "{\"text\":\"env\"}", &f.core.stop, 5000, 4096)).text;
+    return "";
+}
+
+/// A tick, and what it started for the mail sign-ins is over.
+fn mailTokensTick(f: *Fix) !void {
+    f.core.tick();
+    var i: usize = 0;
+    while (f.core.mail_tokens_running.load(.acquire)) : (i += 1) {
+        if (i > 1000) return error.StillRunning;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+}
+
+test "a_renewed_mail_token_is_owed_to_mailmcp_until_it_has_it" {
+    const oauth = @import("oauth.zig");
+    const fake = @import("fake.zig");
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    f.core.store = st;
+    f.e.server.mcp.setExpiresIn(3600);
+    try t.expectEqualStrings("", try f.core.command(a, try std.fmt.allocPrint(a, "/setup mail signin mine google mail-client http://127.0.0.1:{d}", .{f.e.server.port})));
+    try f.rec.waitFor("Open this link in a browser");
+    const said = try lineWith(&f, "/auth/authorize?");
+    const link = said[std.mem.indexOf(u8, said, "http://127.0.0.1").?..];
+    _ = try fake.browse(t.io, a, std.mem.trim(u8, link[0 .. std.mem.indexOfAny(u8, link, " \n") orelse link.len], " \n"), .{});
+    try f.rec.waitFor("Signed in to Google for your mailbox.");
+    const program = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[mail]\ncommand = \"{s}\" --mcp\nsecret = FAKE_SECRET:mail-mine\n", .{program}) });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    const first = (try oauth.load(t.io, a, st, "oauth-mail-mine")).?;
+    try expectHas(try mailServerSecret(&f), first.access_token);
+    f.core.poller_on = true;
+    try mailTokensTick(&f);
+    // renewed while a turn goes on: the server keeps the old one, for now
+    f.core.busy.store(true, .release);
+    Core.deskGoing(f.core, 77, true);
+    var soon = first;
+    soon.expires_at = util.nowSeconds(t.io) + 120;
+    try oauth.save(t.io, t.allocator, st, "oauth-mail-mine", soon);
+    f.core.mail_tokens_next.store(0, .release);
+    const began = Io.Clock.awake.now(t.io).nanoseconds;
+    try mailTokensTick(&f);
+    const second = (try st.get(t.io, a, "mail-mine")).?;
+    try t.expect(!std.mem.eql(u8, second, first.access_token));
+    try expectHas(try mailServerSecret(&f), first.access_token);
+    // the next minute's look finds a fresh token: the old one is still there
+    f.core.mail_tokens_next.store(0, .release);
+    try mailTokensTick(&f);
+    try expectHas(try mailServerSecret(&f), first.access_token);
+    // (nothing was waited for)
+    try t.expect(Io.Clock.awake.now(t.io).nanoseconds - began < 5 * std.time.ns_per_s);
+    // a file changed by hand meanwhile is told, and not applied by it
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}\n[desk]\navatar_size = small\n", .{f.core.readOr(a, f.core.paths.config)}) });
+    f.core.checkSettingsChanged();
+    try t.expectEqual(1, f.rec.count("The settings files changed."));
+    // the turn ends: the server has the new one at once, no minute's look needed
+    Core.deskGoing(f.core, 77, false);
+    f.core.busy.store(false, .release);
+    try mailTokensTick(&f);
+    try expectHas(try mailServerSecret(&f), second);
+    try t.expectEqual(.large, f.core.cfg.desk.avatar_size);
+    // owed no more: it isn't started again
+    const starts = std.mem.count(u8, try logText(&f), "\"event\":\"mcp started\",\"server\":\"mail\"");
+    try mailTokensTick(&f);
+    f.core.mail_tokens_next.store(0, .release);
+    try mailTokensTick(&f);
+    try t.expectEqual(starts, std.mem.count(u8, try logText(&f), "\"event\":\"mcp started\",\"server\":\"mail\""));
+    // renewed with nothing running: at once; a change by hand after it is told
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    var again = (try oauth.load(t.io, a, st, "oauth-mail-mine")).?;
+    again.expires_at = util.nowSeconds(t.io) + 120;
+    try oauth.save(t.io, t.allocator, st, "oauth-mail-mine", again);
+    f.core.mail_tokens_next.store(0, .release);
+    try mailTokensTick(&f);
+    try t.expect(!std.mem.eql(u8, second, (try st.get(t.io, a, "mail-mine")).?));
+    try expectHas(try mailServerSecret(&f), (try st.get(t.io, a, "mail-mine")).?);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}\n; by hand\n", .{f.core.readOr(a, f.core.paths.config)}) });
+    f.core.checkSettingsChanged();
+    try t.expectEqual(2, f.rec.count("The settings files changed."));
+    // renewed, but harness ended before mailmcp's secret was written: the
+    // look finds the older one there
+    try st.put(t.io, "mail-mine", first.access_token);
+    f.core.mail_tokens_next.store(0, .release);
+    try mailTokensTick(&f);
+    const last = (try oauth.load(t.io, a, st, "oauth-mail-mine")).?.access_token;
+    try t.expectEqualStrings(last, (try st.get(t.io, a, "mail-mine")).?);
+    try expectHas(try mailServerSecret(&f), last);
+    // the renewals themselves say nothing in the chat
+    try t.expectEqual(0, f.rec.count("/reload, when nothing is running"));
+}
+
+test "what_a_setup_wrote_counts_as_told_once_its_answer_says_so" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.busy.store(true, .release);
+    Core.deskGoing(f.core, 77, true);
+    const why = f.core.applySetup().?;
+    try t.expect(!f.core.told_settings_changed);
+    try t.expectEqualStrings("Evening is written; it applies after /reload, when nothing is running.", try f.core.notApplied(a, "Evening is written", why));
+    try t.expect(f.core.told_settings_changed);
 }
 
 /// The stand-ins' home with a smoke alarm and a speaker that may announce.
@@ -47042,7 +47207,7 @@ fn setButler(c: *Core, a: std.mem.Allocator, key: []const u8, value: []const u8)
     const text = try mail_mod.setKey(a, c.readOr(a, c.paths.config), "butler", key, value);
     c.writeSetting(c.paths.config, text) catch |e| return try std.fmt.allocPrint(a, "Not changed: config.ini could not be written ({s}).", .{@errorName(e)});
     c.log.write(.config, false, .{ .event = "butler setting", .key = key, .value = value }) catch {};
-    if (c.applySetup()) |why| return try Core.notApplied(a, try std.fmt.allocPrint(a, "{s} {s} is written", .{ try butler.capital(a, key), value }), why);
+    if (c.applySetup()) |why| return try c.notApplied(a, try std.fmt.allocPrint(a, "{s} {s} is written", .{ try butler.capital(a, key), value }), why);
     return null;
 }
 
@@ -47961,7 +48126,7 @@ const Habits = struct {
         o.said = "yes";
         try c.habits.put(d);
         c.log.write(.config, false, .{ .event = "routine on", .name = name, .by = "habits" }) catch {};
-        if (c.applySetup()) |why| return .{ .said = try Core.notApplied(a, try std.fmt.allocPrint(a, "{s} is written", .{name}), why) };
+        if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, try std.fmt.allocPrint(a, "{s} is written", .{name}), why) };
         return .{ .said = try habits_mod.onText(a, p) };
     }
 };
@@ -48264,7 +48429,7 @@ const Evening = struct {
         };
         if (refused) |why| return why;
         c.log.write(.config, false, .{ .event = "evening", .at = "off" }) catch {};
-        if (c.applySetup()) |why| return Core.notApplied(a, "Evening off is written", why);
+        if (c.applySetup()) |why| return c.notApplied(a, "Evening off is written", why);
         if (wf_old == null) return "The evening message is off.";
         return "The evening message is off. workflows/evening.wf stays: /evening now still sends it; /evening 21:00 turns it on again.";
     }
@@ -48417,7 +48582,7 @@ const Evening = struct {
             reads = butler.eveningReads(p);
             said.* = (try c.writeRoutine(a, .evening, p)) orelse "";
         } else if (carried != null) {
-            if (c.applySetup()) |why| said.* = try Core.notApplied(a, "rules is written", why);
+            if (c.applySetup()) |why| said.* = try c.notApplied(a, "rules is written", why);
         }
         // tonight's went already: not again (before its minute, the
         // evening due last is yesterday's: a late window goes on past
@@ -51432,7 +51597,7 @@ const Topics = struct {
             c.log.write(.chat, false, .{ .event = "conversation added", .name = name, .thread = thread, .subject = name }) catch {};
         }
         try fileRoutines(c, a);
-        if (c.applySetup()) |why| return .{ .said = try Core.notApplied(a, "The topics are made", why), .offer = .next };
+        if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, "The topics are made", why), .offer = .next };
         return .{ .said = "Topics are on: House, Travel, Errands, Mail and diary, and Work. Their posts go there from now on; main keeps the summaries, urgent alerts and what waits on you. /overview lists them.", .offer = .next };
     }
 
