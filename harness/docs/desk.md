@@ -113,7 +113,9 @@ A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
 going (your message's first words, "Private message" in a private
 conversation, or "Schedule: NAME", "Goal: NAME" and so
-on for one that started by itself), its helpers and how long; the app a live session is in and until when ("Safari until
+on for one that started by itself; `said` in the state's `runs` is true
+for your words only),
+its helpers and how long; the app a live session is in and until when ("Safari until
 14:02"; with the small avatar "Until 14:02"); how many items are open ("2
 open items", "1 urgent item"), or "Nothing needs you."; the next thing
 coming. When the chosen avatar can't be loaded or drawn, the stage says

@@ -509,7 +509,8 @@ const RunFlag = struct {
 };
 
 /// A run going, as the desk's status card shows it.
-const DeskRun = struct { id: u64, label: []u8, by: []u8, conv: []u8, started: i64, helpers: i32 = 0 };
+/// (`said`: its label is the words of the owner's message)
+const DeskRun = struct { id: u64, label: []u8, said: bool, by: []u8, conv: []u8, started: i64, helpers: i32 = 0 };
 
 /// When the owner last opened a conversation on the desk.
 const DeskSeen = struct { name: []u8, at: i64 };
@@ -21711,6 +21712,7 @@ pub const Core = struct {
                 try util.jsonString(&out, a, r.by);
                 try out.appendSlice(a, ",\"conversation\":");
                 try util.jsonString(&out, a, r.conversation);
+                try out.print(a, ",\"said\":{}", .{try r.start.says(a)});
                 try out.appendSlice(a, ",\"parent\":");
                 if (r.parent) |x| try out.print(a, "{d}", .{x}) else try out.appendSlice(a, "null");
                 try out.appendSlice(a, ",\"steps\":");
@@ -22357,19 +22359,21 @@ pub const Core = struct {
     }
 
     /// A top-level run started (agent.Live): kept for the status card.
-    fn deskBegin(ctx: *anyopaque, by: []const u8, conv: []const u8, text: []const u8, private: bool) u64 {
+    fn deskBegin(ctx: *anyopaque, by: []const u8, conv: []const u8, text: []const u8, private: bool, note: bool) u64 {
         const c: *Core = @ptrCast(@alignCast(ctx));
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         // masked before its words are cut: half a value would pass
         const masked = c.masks.scrubAlloc(arena.allocator(), text) catch return 0;
         const label = deskwin.runLabel(arena.allocator(), by, masked, private) catch return 0;
+        const said = !note and deskwin.runSaid(arena.allocator(), by, masked, private) catch return 0;
         const id = blk: {
             c.desk_mutex.lockUncancelable(c.io);
             defer c.desk_mutex.unlock(c.io);
             const r: DeskRun = .{
                 .id = c.desk_next_run,
                 .label = c.gpa.dupe(u8, label) catch return 0,
+                .said = said,
                 .by = c.gpa.dupe(u8, by) catch return 0,
                 .conv = c.gpa.dupe(u8, conv) catch return 0,
                 .started = c.now(),
@@ -22452,7 +22456,7 @@ pub const Core = struct {
             try util.jsonString(out, a, r.by);
             try out.appendSlice(a, ",\"conv\":");
             try util.jsonString(out, a, r.conv);
-            try out.print(a, ",\"started\":{d},\"helpers\":{d}}}", .{ r.started, r.helpers });
+            try out.print(a, ",\"started\":{d},\"helpers\":{d},\"said\":{}}}", .{ r.started, r.helpers, r.said });
         }
         try out.append(a, ']');
         return c.desk_runs.items.len;
@@ -53743,7 +53747,13 @@ test "the_desk_and_the_log_title_a_run_by_its_message" {
     try expectHas(ev, "\"runs\":[{\"label\":\"The code of the door at number twelve is [secret:door]\",\"by\":\"owner\"");
     try expectHas(ev, "\"runs\":[{\"label\":\"Private message\",\"by\":\"owner\"");
     try t.expect(std.mem.indexOf(u8, ev, "\"label\":\"The doctor") == null);
-    try expectHas(appCall(&f, "log", .GET, "log/runs", "", "").body, "\"label\":\"Private message\",\"by\":\"owner\"");
+    runs = appCall(&f, "log", .GET, "log/runs", "", "").body;
+    try expectHas(runs, "\"label\":\"Private message\",\"by\":\"owner\"");
+    // which of the titles are the message's words
+    try expectHas(runs, "\"label\":\"Private message\",\"by\":\"owner\",\"conversation\":\"main\",\"said\":false,");
+    try expectHas(runs, "\"label\":\"The code of the door at number twelve is [secret:door]\",\"by\":\"owner\",\"conversation\":\"main\",\"said\":true,");
+    try t.expect(std.mem.count(u8, ev, "\"said\":true}") >= 1);
+    try expectHas(ev, "\"helpers\":0,\"said\":false}");
 }
 
 test "the_run_view_has_label_helpers_and_start" {
@@ -53763,7 +53773,7 @@ test "the_run_view_has_label_helpers_and_start" {
     try f.rec.waitFor("BUTTONS Allow this? [2]");
     // while both helpers wait: the owner's first line, 2 helpers, when it started
     const st = try waitDesk(&f, "state", "", "\"helpers\":2");
-    try expectHas(st, "\"runs\":[{\"label\":\"Find me a two-bedroom near Kazimierz\",\"by\":\"owner\",\"conv\":\"main\",\"started\":1795356180,\"helpers\":2}]");
+    try expectHas(st, "\"runs\":[{\"label\":\"Find me a two-bedroom near Kazimierz\",\"by\":\"owner\",\"conv\":\"main\",\"started\":1795356180,\"helpers\":2,\"said\":true}]");
     try expectHas(st, "\"state\":\"needs\"");
     // the log's runs say which are going: the run and its two helpers
     const going = appCall(&f, "log", .GET, "log/runs", "", "").body;
@@ -53861,7 +53871,7 @@ test "the_state_follows_harness_facts" {
     f.core.fixed_now = day0 + 2 * 3600;
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"state\":\"quiet\"");
     // a run going
-    const id = Core.deskBegin(f.core, "owner", "main", "look", false);
+    const id = Core.deskBegin(f.core, "owner", "main", "look", false, false);
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"state\":\"working\"");
     // an item open
     _ = try f.core.addItem(.{ .kind = "question", .by = "owner", .conversation = "main", .waiter = "harness", .title = "Order milk?", .body = "Order milk?", .choices = &.{.{ .key = "yes", .label = "Yes" }} });
@@ -56162,6 +56172,7 @@ test "a_task_for_later_becomes_a_job_and_its_answer_starts_a_turn" {
     try f.core.handleText("compare them when you can");
     try f.rec.waitFor("It is under way.");
     // the call answered at once with the job's number, and nothing of it ran
+    const start = f.core.desk_feed.last();
     try expectHas(try f.e.request(2), "started as job 1");
     const kept = try jobState(&f, 1);
     try t.expectEqual(jobs_mod.Status.submitted, kept.status);
@@ -56173,6 +56184,13 @@ test "a_task_for_later_becomes_a_job_and_its_answer_starts_a_turn" {
     // the tick starts it in a background slot; its end starts a turn here
     f.core.tick();
     try f.rec.waitFor("The comparison is done: A beats B.");
+    // the turn on its report is called by harness's note, not by a message
+    const ev = deskCall(&f, .GET, "events", try std.fmt.allocPrint(a, "after={d}&wait=0", .{start}), "").body;
+    try expectHas(ev, "\"runs\":[{\"label\":\"Job 1 ");
+    try t.expect(std.mem.indexOf(u8, ev, "\"said\":true") == null);
+    const runs = appCall(&f, "log", .GET, "log/runs", "", "").body;
+    try expectHas(runs, "\"label\":\"compare them when you can\",\"by\":\"owner\",\"conversation\":\"main\",\"said\":true,");
+    try t.expectEqual(1, std.mem.count(u8, runs, "\"said\":true"));
     // the job is marked told just after its turn is queued, so the turn's
     // reply can come first (it did in a ReleaseSafe run)
     var done = try jobState(&f, 1);

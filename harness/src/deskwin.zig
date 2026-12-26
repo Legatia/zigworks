@@ -574,6 +574,11 @@ pub fn runLabel(a: std.mem.Allocator, by: []const u8, text: []const u8, private:
     return std.fmt.allocPrint(a, "Run: {s}", .{by});
 }
 
+/// Whether that label is the words of the owner's message.
+pub fn runSaid(a: std.mem.Allocator, by: []const u8, text: []const u8, private: bool) !bool {
+    return std.mem.eql(u8, by, "owner") and try (session.Start{ .label = "chat", .by = by, .text = text, .private = private }).says(a);
+}
+
 // ---- files ----
 
 /// A file's ETag: its SHA-256's first 16 bytes, quoted.
@@ -912,6 +917,11 @@ test "run_labels_name_who_started_it" {
     try t.expectEqualStrings("Workflow: water", try runLabel(a, "workflow:water/ask", "x", false));
     try t.expectEqualStrings("App: notes", try runLabel(a, "app:notes", "x", false));
     try t.expectEqualStrings("Run: member:anna", try runLabel(a, "member:anna", "x", false));
+    // only the owner's words are said to be theirs
+    try t.expect(try runSaid(a, "owner", "Private message", false));
+    try t.expect(!try runSaid(a, "owner", "Private message", true));
+    try t.expect(!try runSaid(a, "owner", " \n", false));
+    try t.expect(!try runSaid(a, "schedule:morning", "Check the price.", false));
 }
 
 test "desk_json_names_binary_port_home_version" {

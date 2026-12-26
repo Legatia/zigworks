@@ -90,6 +90,8 @@ pub const Start = struct {
     private: bool = false,
     /// Delegated by another run.
     helper: bool = false,
+    /// Its text is harness's own note (a job's report).
+    job: bool = false,
 
     fn of(a: std.mem.Allocator, v: jv.Value) Start {
         const text = jv.get(v, "text");
@@ -99,7 +101,15 @@ pub const Start = struct {
             .text = jv.str(text) orelse "",
             .private = jv.get(text, "bytes") != null,
             .helper = jv.get(v, "parent") != null,
+            .job = outside_mod.ofJob(a, v),
         };
+    }
+
+    /// Whether its title is the words of the message it started with: where
+    /// it is shown they stand in quotation marks, so they never read as
+    /// harness's.
+    pub fn says(s: Start, a: std.mem.Allocator) !bool {
+        return std.mem.eql(u8, s.label, "chat") and !s.private and !s.job and (try firstWords(a, s.text)).len > 0;
     }
 
     /// What the run is called where it is shown: a conversation's by the
@@ -330,13 +340,16 @@ pub fn lastRunIn(a: std.mem.Allocator, text: []const u8, conversation: []const u
     return null;
 }
 
-/// A line per run, the last `n`: id, time, title, who started it, its
-/// conversation, its steps, how it ended (`harness log runs`).
+/// A line per run, the last `n`: id, time, title (a message's words in
+/// quotation marks), who started it, its conversation, its steps, how it
+/// ended (`harness log runs`).
 pub fn runsText(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
     const all = try runs(a, text);
     var out: std.ArrayList(u8) = .empty;
     for (all[all.len -| n ..]) |r| {
-        try out.print(a, "{d}  {s}  {s}  by {s}  in {s}", .{ r.rid, r.time, try r.start.title(a, null), if (r.by.len > 0) r.by else "?", if (r.conversation.len > 0) r.conversation else "-" });
+        const title = try r.start.title(a, null);
+        const said = try r.start.says(a);
+        try out.print(a, "{d}  {s}  {s}{s}{s}  by {s}  in {s}", .{ r.rid, r.time, if (said) "“" else "", title, if (said) "”" else "", if (r.by.len > 0) r.by else "?", if (r.conversation.len > 0) r.conversation else "-" });
         if (r.steps) |s| try out.print(a, "  {d} step{s}", .{ s, if (s == 1) "" else "s" });
         if (r.end.len > 0) try out.print(a, "  {s}", .{r.end});
         try out.append(a, '\n');
@@ -631,7 +644,7 @@ test "a_conversations_run_is_titled_by_the_first_words_of_its_message" {
         \\{"seq":4,"time":"2026-12-20T10:00:03Z","kind":"turn","rid":3,"conversation":"main","run":"chat","answer":{"bytes":3},"steps":1,"ended_by":null}
     ;
     const list = try runsText(a, text, 9);
-    try expectHas(list, "  Find \"flats\"  by owner  in main\n");
+    try expectHas(list, "  “Find \"flats\"”  by owner  in main\n");
     try expectHas(list, "  Helper 1: Look at site a  by owner  in main\n");
     try expectHas(list, "  Private message  by owner  in main  1 step  answered\n");
     var lines: std.ArrayList([]const u8) = .empty;

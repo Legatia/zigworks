@@ -3813,8 +3813,9 @@ pub const PageCache = struct {
 /// end, and each helper `delegate` starts and ends under it.
 pub const Live = struct {
     ctx: *anyopaque,
-    /// Returns the run's id (0: not tracked).
-    begin: *const fn (ctx: *anyopaque, by: []const u8, conversation: []const u8, text: []const u8, private: bool) u64,
+    /// Returns the run's id (0: not tracked). `note`: `text` is harness's
+    /// own (a job's report), not a message.
+    begin: *const fn (ctx: *anyopaque, by: []const u8, conversation: []const u8, text: []const u8, private: bool, note: bool) u64,
     end: *const fn (ctx: *anyopaque, id: u64, outcome: Outcome) void,
     helpers: *const fn (ctx: *anyopaque, id: u64, delta: i32) void,
     /// A turn, a helper's too, has its run id in the log (`on`), or ended.
@@ -4156,7 +4157,12 @@ pub fn turn(r: *Run, conv: *Conversation, said: []const u8) !TurnResult {
     const user_text = try typedText(r, typed_arena.allocator(), said);
     // the desk's run view: a top-level run, reported by its start and end
     const lv = if (r.helper) null else r.live;
-    if (lv) |l| r.live_id = l.begin(l.ctx, r.who.by, r.conversation, user_text, r.isPrivate());
+    if (lv) |l| {
+        const note = for (r.start_marks) |m| {
+            if (std.mem.eql(u8, m, "job")) break true;
+        } else false;
+        r.live_id = l.begin(l.ctx, r.who.by, r.conversation, user_text, r.isPrivate(), note);
+    }
     const res = turnRun(r, conv, user_text) catch |e| {
         if (lv) |l| if (r.live_id != 0) l.end(l.ctx, r.live_id, .failed);
         return e;
