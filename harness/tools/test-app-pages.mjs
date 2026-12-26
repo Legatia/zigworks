@@ -3452,5 +3452,16 @@ await check("the desk's bubbles name files of docs/ that have what they are name
   eq(named.join(), Object.keys(parts).join(), 'the bubbles that name one:');
 });
 
+await check('a workflow is said by its name alone, without its step: the bar, the Inbox, the Log', async () => {
+  const by = 'workflow:boiler/ask';
+  const p = await bar([approval(11, { by, conversation: 'main' })], () => ({ took: 'taken', said: '' }));
+  await p.poll();
+  eq(plain(p.parts(p.rows()[0]).meta.textContent), 'Approval · started by the workflow “boiler”', 'the bar:');
+  const i = await inbox([item(11, 'open', { by })], { offset: 0, conversations: [] });
+  eq(plain(i.el('open').children[0].children[0].querySelector('.meta').textContent).includes('started by the workflow “boiler” · '), true, 'the Inbox:');
+  const l = await log({ runs: [{ rid: 19, time: '2026-12-20T19:34:19Z', label: 'Workflow: boiler/ask', by, conversation: 'main', parent: null, steps: 1, end: 'answered', running: false }] });
+  eq(plain(l.runs()[0].textContent).includes('the workflow “boiler”'), true, 'the Log:');
+});
+
 console.log(failed ? failed + ' failed' : 'all ' + n + ' ok');
 process.exit(failed ? 1 : 0);

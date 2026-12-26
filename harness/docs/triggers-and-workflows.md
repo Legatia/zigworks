@@ -297,7 +297,8 @@ night` starts it when your whole message (or voice note) is one of them,
 without a model call; case, spaces and punctuation don't count, a phrase
 starts one workflow only, and `start` must name `owner`. `tag no` sends
 its posts and questions without `[NAME#N]` in front (the butler's
-routines use it). `escalate 5m anna, 15m piotr` (urgent only) says who is
+routines use it); a step that failed is then "Workflow NAME, step STEP
+failed". `escalate 5m anna, 15m piotr` (urgent only) says who is
 told when you don't answer its alert, `escalate no` no one (see
 Emergencies).
 

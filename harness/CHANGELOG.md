@@ -201,6 +201,9 @@ under `harness-vVERSION`.
   sent the whole file.
 - A message with no address for the model says how it is set, and that the
   provider is chosen in Settings, System, as the notice at start does.
+- An item a workflow asks is "started by the workflow “boiler”", without its
+  step, and the line in Main has its words without "[boiler#1]". A workflow
+  with `tag no` says its name when a step fails, never its number.
 - The log's lines about an item have its title and the answer ("allowed
   once"), where they had its number, and a model call's has the model's name
   beside the provider's.

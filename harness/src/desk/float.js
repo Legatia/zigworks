@@ -712,7 +712,7 @@ function putAway(id) {
 function starter(by) {
   if (by === "owner") return "you";
   const colon = by.indexOf(":");
-  return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1) + "”";
+  return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1).split("/")[0] + "”";
 }
 
 function renderNeed() {

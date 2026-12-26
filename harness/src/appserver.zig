@@ -2505,6 +2505,11 @@ test "a_failure_in_the_desks_bar_is_whole_and_written_once" {
     try expectHas(desk_css, ".top.lost .live-last.bad { white-space: normal;");
 }
 
+test "the_pages_name_a_workflow_without_its_step" {
+    const pages = [_][]const u8{ deskFile("desk.js").?, deskFile("float.js").?, @embedFile("apps/common/shell.js"), @embedFile("apps/inbox/app.js"), @embedFile("apps/log/app.js") };
+    for (pages) |js| try expectHas(js, "return colon < 0 ? by : \"the \" + by.slice(0, colon) + \" “\" + by.slice(colon + 1).split(\"/\")[0] + \"”\";");
+}
+
 test "the_pages_place_a_moment_by_the_offset_of_that_moment" {
     // one rule on every page that says a time: the last change of harness's clocks up to that moment, else today's offset
     const desk_js, const float_js = .{ deskFile("desk.js").?, deskFile("float.js").? };

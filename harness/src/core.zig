@@ -6533,9 +6533,10 @@ pub const Core = struct {
     }
 
     /// main's pointer to a question filed in `topic`: "Waiting on you in
-    /// Errands: TITLE." (the topic's title a link; the item's title text).
+    /// Errands: TITLE." (the topic's title a link; the item's title text,
+    /// without a workflow's "[NAME#N] ", which the item itself has).
     fn pointerLine(c: *Core, a: std.mem.Allocator, topic: []const u8, title_in: []const u8) !Linked {
-        const title = std.mem.trim(u8, c.fillLinks(a, title_in), " \t\r\n");
+        const title = std.mem.trim(u8, c.fillLinks(a, untagged(title_in)), " \t\r\n");
         var l: Linked = .{};
         try l.text(a, "Waiting on you in ");
         try l.topic(c, a, topic);
@@ -24526,9 +24527,17 @@ const InstRun = struct {
         return std.fmt.allocPrint(r.a, "workflow:{s}/{s}", .{ r.w.name, step }) catch "workflow";
     }
 
-    /// "[NAME#N] ", in front of its posts and items.
+    /// "[NAME#N] ", in front of its posts and items ("" with `tag no`).
     fn tag(r: *const InstRun) []const u8 {
+        if (!r.w.tag) return "";
         return std.fmt.allocPrint(r.a, "[{s}] ", .{r.id}) catch "";
+    }
+
+    /// "[NAME#N] Step STEP", where harness speaks of a step; with `tag no`
+    /// by the workflow's name, "Workflow NAME, step STEP".
+    fn stepNamed(r: *const InstRun, step: []const u8) []const u8 {
+        if (!r.w.tag) return std.fmt.allocPrint(r.a, "Workflow {s}, step {s}", .{ r.w.name, step }) catch "A step";
+        return std.fmt.allocPrint(r.a, "[{s}] Step {s}", .{ r.id, step }) catch "A step";
     }
 
     /// Writes the state (the values in it) whole, then keeps it in the list.
@@ -24637,7 +24646,8 @@ const InstRun = struct {
     fn failNoItem(r: *InstRun, why: []const u8) !void {
         try r.end(.failed, why);
         const where = if (r.c.isShared(r.w.to)) "main" else r.w.to;
-        r.c.sayIn(where, try std.fmt.allocPrint(r.a, "{s}Failed at step {s}: {s}.", .{ r.tag(), r.st.step, why }));
+        const it = if (r.w.tag) try std.fmt.allocPrint(r.a, "[{s}] Failed", .{r.id}) else try std.fmt.allocPrint(r.a, "Workflow {s} failed", .{r.w.name});
+        r.c.sayIn(where, try std.fmt.allocPrint(r.a, "{s} at step {s}: {s}.", .{ it, r.st.step, why }));
     }
 
     /// A step failed after its tries, with no `on fail`: the instance
@@ -24645,7 +24655,7 @@ const InstRun = struct {
     /// step again or stop, for 7 days.
     fn failWithItem(r: *InstRun, s: workflows.Step, why: []const u8, tries_made: u32) !void {
         const tries = if (tries_made > 1) try std.fmt.allocPrint(r.a, " after {d} tries", .{tries_made}) else "";
-        const body = try std.fmt.allocPrint(r.a, "{s}Step {s} failed{s}: {s}\nRun again runs the step again; Stop ends the instance.", .{ r.tag(), s.name, tries, util.cut(why, 2000) });
+        const body = try std.fmt.allocPrint(r.a, "{s} failed{s}: {s}\nRun again runs the step again; Stop ends the instance.", .{ r.stepNamed(s.name), tries, util.cut(why, 2000) });
         // the item first, then the state that waits on it: a crash between
         // leaves the step under way, and the next start takes the item up
         const lbl = r.label(s.name);
@@ -25261,9 +25271,9 @@ const InstRun = struct {
             }
         }
         const body = if (begun)
-            try std.fmt.allocPrint(r.a, "{s}Step {s} was under way {s} and may have been done: {s}\nRun again runs it again; Skip goes on as if it failed; Stop ends the instance.", .{ r.tag(), s.name, when, r.callText(s) })
+            try std.fmt.allocPrint(r.a, "{s} was under way {s} and may have been done: {s}\nRun again runs it again; Skip goes on as if it failed; Stop ends the instance.", .{ r.stepNamed(s.name), when, r.callText(s) })
         else
-            try std.fmt.allocPrint(r.a, "{s}Step {s} had not begun {s}.\nRun again goes on with it; Skip goes on as if it failed; Stop ends the instance.", .{ r.tag(), s.name, when });
+            try std.fmt.allocPrint(r.a, "{s} had not begun {s}.\nRun again goes on with it; Skip goes on as if it failed; Stop ends the instance.", .{ r.stepNamed(s.name), when });
         // the item first, then the state that waits on it: a crash between
         // leaves the step under way, and the next start takes the item up
         const item = r.newItem(.{
@@ -25311,8 +25321,10 @@ const InstRun = struct {
         };
     }
 
-    /// "[NAME#N STEP] ", in front of a step's gate questions.
+    /// "[NAME#N STEP] ", in front of a step's gate questions; with
+    /// `tag no` "Workflow NAME: ".
     fn askTag(r: *const InstRun, step: []const u8) []const u8 {
+        if (!r.w.tag) return std.fmt.allocPrint(r.a, "Workflow {s}: ", .{r.w.name}) catch "";
         return std.fmt.allocPrint(r.a, "[{s} {s}] ", .{ r.id, step }) catch "";
     }
 
@@ -25360,7 +25372,7 @@ const InstRun = struct {
         defer client.deinit();
         var ask = try r.asker(s);
         var run = r.stepRun(&client, s, &ask);
-        var out: Core.RunOut = .{ .core = r.c, .tag = if (r.w.tag) r.tag() else "", .agent = "", .run = &run, .subject = r.w.subject, .lately = true };
+        var out: Core.RunOut = .{ .core = r.c, .tag = r.tag(), .agent = "", .run = &run, .subject = r.w.subject, .lately = true };
         run.outbox = out.outbox();
         try run.logRun(.workflow, false, .{ .instance = r.id, .event = "step", .step = s.name, .@"try" = r.st.try_n });
         r.rid = run.rid;
@@ -25517,7 +25529,7 @@ const InstRun = struct {
                 .private = private,
             });
         } else blk: {
-            const body = try std.fmt.allocPrint(r.a, "{s}Step {s}: use this, drop it, or reply with your own version.{s}{s}", .{ r.tag(), s.name, nl, line });
+            const body = try std.fmt.allocPrint(r.a, "{s}: use this, drop it, or reply with your own version.{s}{s}", .{ r.stepNamed(s.name), nl, line });
             break :blk r.newItem(.{
                 .kind = "draft",
                 .by = r.by(s.name),
@@ -25666,6 +25678,17 @@ fn askHash(a: std.mem.Allocator, body: []const u8, tag: []const u8) ![]const u8 
 
 fn firstLine(s: []const u8) []const u8 {
     return s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
+}
+
+/// `s` without a workflow instance's "[NAME#N] " or "[NAME#N STEP] ".
+fn untagged(s: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, s, "[")) return s;
+    const end = std.mem.indexOf(u8, s, "] ") orelse return s;
+    const id = s[1 .. std.mem.indexOfScalar(u8, s[0..end], ' ') orelse end];
+    const hash = std.mem.indexOfScalar(u8, id, '#') orelse return s;
+    if (hash == 0) return s;
+    _ = std.fmt.parseInt(u32, id[hash + 1 ..], 10) catch return s;
+    return s[end + 2 ..];
 }
 
 /// `text` with `line` after its line `n` (1-based).
@@ -56482,6 +56505,38 @@ test "setup_home_twice_asks_once" {
     try t.expectEqual(1, open(f.core));
 }
 
+test "a_workflow_with_tag_no_asks_without_its_number" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.setBot("harness_test_bot", true);
+    try butlerTopics(&f);
+    try setWorkflow(&f, "boiler", "workflow boiler\nsubject errands\ntag no\nstep ask\napprove Book the yearly boiler service for Monday at 9?\nstep draft\nreview Please come on Monday.\n");
+    try t.expectEqualStrings("Started boiler#1.", try f.core.command(a, "/workflow start boiler"));
+    runWorkflows(&f);
+    // its question is its words alone, in its topic and in main's pointer
+    try f.rec.waitIn("errands", "]\nBook the yearly boiler service for Monday at 9? [");
+    try f.rec.waitIn("main", "BUTTONS Waiting on you in Errands: Book the yearly boiler service for Monday at 9? [");
+    try f.press("approve");
+    runWorkflows(&f);
+    try f.rec.waitIn("errands", "]\nWorkflow boiler, step draft: use this, drop it, or reply with your own version.");
+    try f.press("drop");
+    runWorkflows(&f);
+    // a step that fails says whose it is by its name
+    try setWorkflow(&f, "water", "workflow water\ntag no\nstep look\ntool nothere/echo {}\n");
+    try t.expectEqualStrings("Started water#1.", try f.core.command(a, "/workflow start water"));
+    runWorkflows(&f);
+    try f.rec.waitFor("Workflow water, step look failed");
+    // with its number in front, main's pointer still names the topic alone
+    try setWorkflow(&f, "stove", "workflow stove\nsubject errands\nstep ask\napprove Sweep the chimney?\n");
+    try t.expectEqualStrings("Started stove#1.", try f.core.command(a, "/workflow start stove"));
+    runWorkflows(&f);
+    try f.rec.waitIn("errands", "]\n[stove#1] Sweep the chimney? [");
+    try f.rec.waitIn("main", "BUTTONS Waiting on you in Errands: Sweep the chimney? [");
+    try t.expectEqual(0, f.rec.count("[boiler#"));
+    try t.expectEqual(0, f.rec.count("[water#"));
+}
 /// The id of the desk's last message in `conv` with buttons (5 s).
 fn deskButtonsMsg(f: *Fix, conv: []const u8, label: []const u8) !i64 {
     const a = f.e.arena.allocator();

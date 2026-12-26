@@ -262,7 +262,7 @@
     by = String(by);
     var colon = by.indexOf(":");
     if (by === "owner") return "you";
-    return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1) + "”";
+    return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1).split("/")[0] + "”";
   }
 
   // a value as the log keeps it: its words, or for a private line its size
