@@ -300,6 +300,7 @@
     "app read": "read data",
     "app refused": "request refused",
     "chat reply shape": "Reply's shape",
+    "config ending": "Harness stopping",
     "config reload": "Configuration reloaded",
     "config start": "Harness started",
     "config stop": "Harness stopped",
@@ -325,7 +326,7 @@
   // what a line is about: the first of these it has
   var ABOUT = ["title", "name", "text", "skill", "command", "key", "signal", "preset", "server", "instance"];
   // the log's own fields, and those the row's second line says
-  var ASIDE = { seq: 1, time: 1, kind: 1, event: 1, prev: 1, rid: 1, parent: 1, run: 1, by: 1, sha256: 1 };
+  var ASIDE = { seq: 1, time: 1, kind: 1, event: 1, prev: 1, rid: 1, parent: 1, run: 1, by: 1, started_by: 1, sha256: 1 };
   // fields that are sentences
   var SENTENCE = { title: 1, text: 1, why: 1, detail: 1, note: 1 };
 
@@ -423,6 +424,8 @@
       drop("cache_read");
       drop("cache_write");
     } else if (l.kind === "send") {
+      // (what stood in front of it, "[check]")
+      if (left.tag != null) head += ": " + take("tag");
       of = take("text");
       sentence = true;
       // (how a message was cut and handed over says nothing of it)
@@ -443,7 +446,7 @@
       });
       if (id === "app read" && left.read === of) delete left.read;
     }
-    add(head + (of ? ": " + of : ""), sentence);
+    add(head + (of ? (l.kind === "send" && l.tag ? " " : ": ") + of : ""), sentence);
     rest.forEach(function (s) {
       add(s, false);
     });
@@ -481,10 +484,13 @@
       // a run's last line: its answer, or why it ended without one
       if (l.ended_by) add("ended: " + text(l.ended_by), true);
       else if (l.answer != null) add("answered" + (l.answer === "" ? "" : ": " + text(l.answer)), true);
+      if (l.cut) add("cut at the model's output limit", false);
       if (l.steps != null) add(l.steps + TIE + (l.steps === 1 ? "step" : "steps"), false);
     }
     var label = named(l.run, l.by || whose[l.rid]);
-    var meta = [when(l.time, true), l.kind === "task" ? NOUN.task : cap(l.kind), l.rid ? "Run" + TIE + l.rid : "", label, l.by ? (l.rid ? "started by " : "by ") + starter(l.by) : ""].filter(Boolean);
+    // (a schedule's own run that was started by hand names both)
+    var by = l.started_by || l.by;
+    var meta = [when(l.time, true), l.kind === "task" ? NOUN.task : cap(l.kind), l.rid ? "Run" + TIE + l.rid : "", label, by ? (l.rid ? "started by " : "by ") + starter(by) : ""].filter(Boolean);
     var d = { l: l, what: what.join(SEP) || cap(l.kind), of: of, meta: meta.join(SEP), names: [label] };
     var hay = [d.what, d.meta, l.kind, l.event || "", l.state || "", text(l.run)].join(" ");
     var read = plain(hay);

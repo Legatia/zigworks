@@ -114,9 +114,11 @@ asked for again by itself: each such call is a line of the log.
 
 **What Log says of a line.** Its event and what it is about, then its other
 fields by their names in the log: an item by its number, title and answer, a
-model call by its model, a command as typed. No line is left out. The run
-of a schedule is "Schedule: NAME", of a goal "Goal: NAME", of a trigger
-"Trigger: NAME". The filter looks at these words and at the log's own kind and
+model call by its model, a command as typed, a message with what stood in
+front of it ("[check]"). A reply that is not whole says "cut at the model's
+output limit". No line is left out. The run of a schedule is
+"Schedule: NAME", of a goal "Goal: NAME", of a trigger "Trigger: NAME"; one
+you started by hand says "started by you". The filter looks at these words and at the log's own kind and
 event.
 
 These pages and the built-in apps are set in the desk's fonts, served
