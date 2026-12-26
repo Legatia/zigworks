@@ -104,8 +104,9 @@ under `harness-vVERSION`.
 - An answer that allows something, and "Send" of a draft, takes no press
   until the first and the last line of the item's title, text and draft
   have been in view: on the desk, in the bar and in the floating window.
-  "Show all" leads to them. What was read stays read. "Deny" can always be
-  pressed.
+  "Show all" leads to them. What was read stays read, on the desk also when
+  the window changes its size and the text is wrapped otherwise. "Deny" can
+  always be pressed.
 - On the desk a line counts as in view once it stands in the part of the
   window you see, zoomed in too. Blank lines around a text are no line of
   it.
@@ -443,7 +444,8 @@ under `harness-vVERSION`.
   in the floating window and in the desk app's own questions. It counted
   from the moment the page had made it: in a window that was hidden, or slow
   to draw, a click already on its way could land on an answer nobody had
-  seen yet.
+  seen yet. The answers look ready the moment they can be pressed again,
+  also on a busy computer.
 - When the window changes its size, or a phone is turned, the field or
   button you are at stays in view, or else the item or line you were
   reading; making the window as it was brings back what it showed. The page
