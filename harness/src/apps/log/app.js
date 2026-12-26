@@ -349,6 +349,7 @@
     "memory known": "known already",
     "memory lesson": "Lesson added",
     "model ": "Model call",
+    "send kept": "Not sent yet",
     "send refused": "Not sent",
     "send sent": "Sent",
     "task start": "started",
@@ -357,6 +358,30 @@
     "workflow start": "started",
     "workflow wait": "waits",
   };
+  // The event of these lines is what was tried, and a field says whether it
+  // came to that. If not, that is what the row says first, and the filter
+  // doesn't find it by the event.
+  var CAME = { delivered: true, placed: true, shown: true, is_error: false };
+  var FAILED = {
+    "alert announced": "not announced",
+    "alert escalated": "not delivered",
+    "alert rang": "not placed",
+    "chat away summary": "Away summary not delivered",
+    "chat diary": "Diary not delivered",
+    "chat held before, sent": "Still not sent",
+    "workflow told": "Workflow message not delivered",
+    "workflow told done": "Workflow message not delivered",
+  };
+  function failed(l) {
+    var says = FAILED[l.kind + " " + l.event];
+    var no =
+      says &&
+      Object.keys(CAME).some(function (k) {
+        return l[k] === !CAME[k];
+      });
+    return no ? says : "";
+  }
+
   // what a line is about: the first of these it has
   var ABOUT = ["title", "name", "text", "skill", "command", "key", "signal", "preset", "server", "instance"];
   // the log's own fields, and those the row's second line says
@@ -418,7 +443,9 @@
     drop("is_error");
     var number = NUMBER[l.kind] ? take(NUMBER[l.kind]) : "";
     var noun = NOUN[l.kind] || "";
-    var says = SAYS[id] || event;
+    var not = failed(l);
+    if (not) for (var had in CAME) delete left[had];
+    var says = not || SAYS[id] || event;
     // (an event that has the noun in it, or is a goal's, says it all)
     var whole = !noun || /^[A-Z]/.test(says) || new RegExp("\\b" + noun + "s?\\b", "i").test(says) || (l.kind === "task" && /^goal /.test(says));
     var head = whole ? cap(says || l.kind) + (number ? SEP + noun.toLowerCase() + TIE + number : "") : [noun, number, says].filter(Boolean).join(" ");
@@ -469,6 +496,8 @@
       drop("cache_read");
       drop("cache_write");
     } else if (l.kind === "send") {
+      // (its words went out before a file of it didn't)
+      if (event === "failed" && left.parts > 0) head = Array.isArray(left.files) && left.files.length > 1 ? "Sent without all its files" : "Sent without its file";
       // (what stood in front of it, "[check]")
       if (left.tag != null) head += ": " + take("tag");
       of = take("text");
@@ -480,7 +509,7 @@
       }
       sentence = true;
       // (how a message was cut and handed over says nothing of it)
-      left = { why: left.why, files: left.files, to: left.to === "main" ? null : left.to };
+      left = { why: left.why, files: left.files, to: left.to === "main" ? null : left.to, item: left.item };
     } else {
       if (l.kind === "inbox") {
         // (its key where the answer's own words are not in the log)
@@ -548,7 +577,7 @@
     var by = l.started_by || l.by;
     var meta = [when(l.time, true), l.kind === "task" ? NOUN.task : cap(l.kind), rid ? "Run" + TIE + rid : "", label, by ? (l.rid ? "started by " : "by ") + starter(by) : ""].filter(Boolean);
     var d = { l: l, what: what.join("") || cap(l.kind), of: of, meta: meta.join(SEP), names: [label] };
-    var hay = [d.what, d.meta, l.kind, l.event || "", l.state || "", text(l.run)].join(" ");
+    var hay = [d.what, d.meta, l.kind, (!failed(l) && l.event) || "", l.state || "", text(l.run)].join(" ");
     var read = plain(hay);
     d.hay = (read === hay ? hay : hay + " " + read).toLowerCase();
     return d;

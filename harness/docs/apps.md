@@ -142,8 +142,13 @@ answer that isn't there after a minute is given up, and asked for again.
 fields by their names in the log: an item by its number, title and answer, a
 model call by its model, a command as typed, a message with what stood in
 front of it ("[check]"). Of a message that was sent it says the text, harness's
-own lines behind it as "added by harness: …", its files, whom it went to and why
-it did not go; its other fields (how it was cut and handed over) are left out. A
+own lines behind it as "added by harness: …", its files, whom it went to, why
+it did not go and the item it is kept as; its other fields (how it was cut and
+handed over) are left out. "Not sent yet" is a message kept to be sent again,
+"Held" one over its conversation's hourly limit, "Sent without its file" one
+whose words arrived alone. Where the event is what was tried, the row says
+first what came of it: "Alert 2 not placed", "Workflow message not delivered",
+"Still not sent". Such a line isn't found by its event (`rang`). A
 long text opened with "Show all" keeps its paragraphs; harness's own lines are
 one of them. A reply that is not whole says "cut at the model's output limit".
 No line is left out. The line of an undo names the run whose changes were put

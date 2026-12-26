@@ -565,6 +565,12 @@ under `harness-vVERSION`.
   and the place. It led back to the list.
 - "Not opened: harness isn't answering." in the Log stands above the page's own
   line at the foot of a narrow window. That line covered it.
+- The Log says first what happened, also where it didn't: "Alert 2 not placed",
+  "Workflow message not delivered", "Still not sent". It said "Alert 2 rang",
+  "Workflow told" and "Held before, sent" with "no" further on in the line. A
+  message whose file didn't arrive is "Sent without its file", not "Failed".
+- A message kept to be sent again is "Not sent yet" in the Log, with the number
+  of its item, which failed ones have too. It said "Kept", without the item.
 - Files reads the open folder or file again when you come back to it, and
   every 20 seconds while you see it. What you read stays in its place, and a
   screen reader is told only of what you opened yourself.

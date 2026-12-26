@@ -2934,6 +2934,25 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'send', event: 'sent', after: 'Skipped: 4 mails.', to: 'main' }, 'Sent: Skipped: 4 mails. | Send'],
     [{ kind: 'send', event: 'sent', text: '', after: 'Skipped: 5 mails.', to: 'main' }, 'Sent: Skipped: 5 mails. | Send'],
     [{ kind: 'send', event: 'sent', text: { bytes: 44 }, after: { bytes: 40 }, to: 'main' }, 'Sent: Private, 44 bytes\n· added by harness: Private, 40 bytes | Send'],
+    // (a message that didn't get through: what became of it, and the item it is kept as)
+    [{ kind: 'send', event: 'kept', text: 'And bring the bowl.', bytes: 19, to: 'family', final: false, implicit: false, delivered: false, message: 0, parts: 0, why: 'ConnectionRefused', item: 12 }, 'Not sent yet: And bring the bowl · why: ConnectionRefused · to: family · item: 12 | Send'],
+    [{ kind: 'send', event: 'failed', text: 'Dinner at 7.', to: 'family', delivered: false, parts: 0, why: 'the chat is gone', item: 13 }, 'Failed: Dinner at 7 · why: the chat is gone · to: family · item: 13 | Send'],
+    [{ kind: 'send', event: 'held', text: 'Dinner at 7.', to: 'family', delivered: false, parts: 0, why: '20 posts this hour', item: 14 }, 'Held: Dinner at 7 · why: 20 posts this hour · to: family · item: 14 | Send'],
+    [{ kind: 'send', event: 'sent', text: 'Dinner at 7.', to: 'family', delivered: true, item: 13 }, 'Sent: Dinner at 7 · to: family · item: 13 | Send'],
+    // (its words arrived, a file of it didn't)
+    [{ kind: 'send', event: 'failed', text: 'Here are the quotes.', files: ['quotes.pdf'], to: 'main', delivered: false, message: 5, parts: 1, why: 'quotes.pdf was not delivered (too large)' }, 'Sent without its file: Here are the quotes · why: quotes.pdf was not delivered (too large) · files: quotes.pdf | Send'],
+    [{ kind: 'send', event: 'failed', text: 'Here are the quotes.', files: ['a.pdf', 'b.pdf'], to: 'main', delivered: false, message: 5, parts: 1, why: 'b.pdf was not delivered (too large)' }, 'Sent without all its files: Here are the quotes · why: b.pdf was not delivered (too large) · files: a.pdf, b.pdf | Send'],
+    // the first words say what happened, also where the log's event is what was tried
+    [{ kind: 'alert', event: 'rang', alert: 2, step: 1, to: '4711', placed: false, why: 'Twilio answered 401' }, 'Alert 2 not placed · step: 1 · to: 4711 · why: Twilio answered 401 | Alert'],
+    [{ kind: 'alert', event: 'rang', alert: 2, step: 1, to: '4711', placed: true }, 'Alert 2 rang · step: 1 · to: 4711 · placed: yes | Alert'],
+    [{ kind: 'alert', event: 'escalated', alert: 2, member: 'anna', delivered: false, step: 2, why: 'no chat of hers is known' }, 'Alert 2 not delivered · member: anna · step: 2 · why: no chat of hers is known | Alert'],
+    [{ kind: 'alert', event: 'announced', alert: 2, step: 1, is_error: true, output: 'no speaker' }, 'Alert 2 not announced · step: 1 · output: no speaker | Alert'],
+    [{ kind: 'workflow', event: 'told', instance: 'trips#3', step: 'tell', member: 'anna', delivered: false, why: 'ConnectionRefused' }, 'Workflow message not delivered: trips#3 · step: tell · member: anna · why: ConnectionRefused | Workflow'],
+    [{ kind: 'workflow', event: 'told done', instance: 'trips#3', step: 'tell', member: 'anna', delivered: false }, 'Workflow message not delivered: trips#3 · step: tell · member: anna | Workflow'],
+    [{ kind: 'workflow', event: 'told', instance: 'trips#3', step: 'tell', member: 'anna', delivered: true }, 'Workflow told: trips#3 · step: tell · member: anna · delivered: yes | Workflow'],
+    [{ kind: 'chat', event: 'held before, sent', conversation: 'family', delivered: false, why: 'ConnectionRefused', item: 9 }, 'Still not sent · in family · why: ConnectionRefused · item: 9 | Chat'],
+    [{ kind: 'chat', event: 'held before, sent', item: 9, shown: false }, 'Still not sent · item: 9 | Chat'],
+    [{ kind: 'chat', event: 'away summary', delivered: false, why: 'ConnectionRefused', item: 9 }, 'Away summary not delivered · why: ConnectionRefused · item: 9 | Chat'],
     [{ kind: 'inbox', event: 'answered', item: 3, title: title, answer: 'denied with your reason', key: 'text', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: denied with your reason · via: bar | Inbox'],
     [{ kind: 'config', event: 'ending' }, 'Harness stopping | Config'],
     [{ kind: 'config', event: 'goal added', name: 'garden', by: 'owner', agent: 'main', sha256: 'd6' }, 'Goal added: garden | Config · by you'],
@@ -2964,7 +2983,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 2], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 4], ['kept', 1], ['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 2], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
