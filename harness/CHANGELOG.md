@@ -105,6 +105,10 @@ under `harness-vVERSION`.
   stop ended says it in the desk's chat after the next start, behind "Not
   answered: harness stopped."; a task's or trigger's run has the line
   "[check] Not finished: harness stopped." there. They said nothing of it.
+- The same after harness was killed or the power went: the run's changes are
+  found at the next start, by the files' times, and Undo takes them back. It
+  said "Too old to undo". Where that can't be known any more it says "Can't be
+  undone: harness stopped before it kept what the run changed."
 - A schedule's or trigger's line at a limit or an error that is sent later
   still says what the run changed.
 - After a restart the desk's chat says how to undo a run ("Changed 1 file in

@@ -121,8 +121,16 @@ when the run ended on a limit or an error, or you stopped it. In the terminal `/
 printed under it instead (RUN is the run's number in the log), and so it is
 in the desk's chat after a restart, while the run can still be undone. A run that
 posts nothing (a task's NOTHING, a workflow's agent step) gets no button;
-`/undo RUN` still undoes it. A run that harness's own stop ended says what it
+`/undo RUN` still undoes it. A run that harness's own stop ended, or that
+was going when harness was killed or the power went, says what it
 changed in the desk's chat after the next start.
+
+A run cut off like that has its "before" and no "after" snapshot. The next
+start takes the "after" as the folder was when harness was last at work, by
+the files' times: what was changed, made or removed later isn't the run's.
+Harness knows when that was to within half a minute if a command or a file
+tool was going, else to within 2 s; a change of yours in that time counts as
+the run's.
 
 Undo undoes that run's changes file by file, from its "before" and
 "after" snapshots (a helper's changes are its run's): a file as the run
@@ -140,7 +148,10 @@ databases reached through an MCP server or over the network keep what the
 run did to them.
 
 Undo is refused while a run is going, as `/restore` is, and once the run's
-snapshots were pruned ("Too old to undo: its snapshots were pruned.").
+snapshots were pruned ("Too old to undo: its snapshots were pruned."). A run
+without an "after" can't be undone ("Can't be undone: harness stopped before
+it kept what the run changed."); `/restore FOLDER ID` with its "before" still
+puts the whole folder back.
 Only your press counts, in a group too. The button carries the run's
 number and an HMAC of it with the log's key (`state/log-key`), so nothing
 is kept for it; a press whose HMAC doesn't match is out of date. Pressed,

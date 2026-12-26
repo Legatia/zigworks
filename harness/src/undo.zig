@@ -88,7 +88,8 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
         if (pressed) return "Too old to undo: its snapshots were pruned.";
         return std.fmt.allocPrint(a, "Nothing kept for run {d}: too old to undo, or it changed no folder that keeps snapshots.", .{rid});
     }
-    if (res.folders.len == 0 and res.pruned.len > 0) return "Too old to undo: its snapshots were pruned.";
+    if (res.folders.len == 0 and res.cut.len > 0 and res.pruned.len == 0) return "Can't be undone: harness stopped before it kept what the run changed.";
+    if (res.folders.len == 0 and res.pruned.len > 0 and res.cut.len == 0) return "Too old to undo: its snapshots were pruned.";
     var put_back: std.ArrayList([]const u8) = .empty;
     var removed: std.ArrayList([]const u8) = .empty;
     var left: std.ArrayList([]const u8) = .empty;
@@ -130,7 +131,7 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
             try names(&out, a, removed.items);
         }
         try out.append(a, '.');
-    } else if (left.items.len + failed.items.len == 0 and res.pruned.len == 0 and !refusedAny(res)) {
+    } else if (left.items.len + failed.items.len == 0 and res.pruned.len == 0 and res.cut.len == 0 and !refusedAny(res)) {
         if (res.already > 0) return std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{rid});
         return std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{rid});
     } else try out.print(a, "Nothing of run {d} was undone.", .{rid});
@@ -147,6 +148,7 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
     } else if (failed.items.len > 0) try out.print(a, "\nNot put back: {s}.", .{failed.items});
     for (res.folders) |uf| if (uf.refused) |why| try out.print(a, "\n{s}: not undone, {s}.", .{ shown(uf.name), why });
     for (res.pruned) |p| try out.print(a, "\n{s}: too old to undo, its snapshots were pruned.", .{shown(p)});
+    for (res.cut) |p| try out.print(a, "\n{s}: can't be undone, harness stopped before it kept what the run changed.", .{shown(p)});
     if (restores.items.len > 0) {
         try out.append(a, '\n');
         try names(&out, a, restores.items);
@@ -286,6 +288,8 @@ test "what_an_undo_says" {
     try t.expectEqualStrings("Run 41 changed no files in folders that keep snapshots.", try outcome(x, 41, .{ .found = true }, false));
     try t.expectEqualStrings("Too old to undo: its snapshots were pruned.", try outcome(x, 41, .{ .found = true, .pruned = &.{"notes"} }, false));
     try t.expectEqualStrings("Too old to undo: its snapshots were pruned.", try outcome(x, 41, .{}, true));
+    try t.expectEqualStrings("Can't be undone: harness stopped before it kept what the run changed.", try outcome(x, 41, .{ .found = true, .cut = &.{"notes"} }, true));
+    try t.expectEqualStrings("Nothing of run 41 was undone.\nsite: too old to undo, its snapshots were pruned.\nnotes: can't be undone, harness stopped before it kept what the run changed.", try outcome(x, 41, .{ .found = true, .pruned = &.{"site"}, .cut = &.{"notes"} }, false));
     try t.expectEqualStrings("Nothing kept for run 41: too old to undo, or it changed no folder that keeps snapshots.", try outcome(x, 41, .{}, false));
     try t.expectEqualStrings("Nothing of run 41 was undone.\nnotes: not undone, it is a symbolic link.", try outcome(x, 41, .{ .found = true, .folders = &.{.{ .name = "notes", .refused = "it is a symbolic link" }} }, true));
 }
