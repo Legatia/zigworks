@@ -3218,21 +3218,28 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'config', event: 'grant added', key: 'shell', until: Date.UTC(2026, 11, 21, 9) / 1000 }, 'Grant added: shell · until: 21 Dec 09:00 | Config'],
     [{ kind: 'something', event: 'new here', of_it: [1, 'two'], ok: false, none: null }, 'New here · of it: 1, two · ok: no | Something'],
     // an undo is no line of the run whose changes it takes back, and says which run that is
-    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 3, left: 1 }, 'Undo · folders: notes · undone: 3 files · left: 1 file | Files · Run 15'],
-    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes, /', undone: 1, left: 0 }, 'Undo · folders: notes, / · undone: 1 file · left: 0 files | Files · Run 15'],
+    // (in the words of `harness log session`: src/session.zig has these lines too)
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 3, left: 0 }, 'Undone: 3 files in notes | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes, /', undone: 1, left: 2 }, 'Undone: 1 file in notes, the workspace; 2 changed since, left as they are | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 0, left: 0 }, 'Undo: nothing put back in notes | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 0, left: 1 }, 'Undo: nothing put back in notes; 1 changed since, left as it is | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: '', undone: 0, left: 0 }, 'Undo: no changes to put back | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 0, left: 0, already: 2, failed: 0, why: '' }, 'Undo: nothing put back in notes; 2 undone already | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 2, left: 0, already: 0, failed: 1, why: '' }, 'Undone: 2 files in notes; 1 could not be put back | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes, site', undone: 0, left: 0, already: 0, failed: 0, why: 'notes: a symbolic link; site: its snapshots were pruned' }, 'Undo: nothing put back in notes, site; notes: a symbolic link; site: its snapshots were pruned | Files · Run 15'],
     // one name for a schedule: its own run by its name too, and the lines after the first, which don't say what started it
     [{ kind: 'task', name: 'check', event: 'done', sent: true }, 'Schedule done: check · sent: yes | Schedule'],
-    [{ seq: 150, kind: 'turn', rid: 150, run: 'task check', by: 'schedule:check', text: 'Check them.' }, 'Check them. | Turn · Run 150 · Schedule: check · started by the schedule “check”'],
-    [{ kind: 'tool', rid: 150, run: 'task check', tool: 'read_file', arg: 'a.md' }, 'read_file · arg: a.md | Tool · Run 150 · Schedule: check'],
+    [{ seq: 250, kind: 'turn', rid: 250, run: 'task check', by: 'schedule:check', text: 'Check them.' }, 'Check them. | Turn · Run 250 · Schedule: check · started by the schedule “check”'],
+    [{ kind: 'tool', rid: 250, run: 'task check', tool: 'read_file', arg: 'a.md' }, 'read_file · arg: a.md | Tool · Run 250 · Schedule: check'],
     // started by hand; a reply that is not whole says so
-    [{ seq: 160, kind: 'turn', rid: 160, run: 'task check', by: 'schedule:check', started_by: 'owner', text: 'Check them.' }, 'Check them. | Turn · Run 160 · Schedule: check · started by you'],
+    [{ seq: 260, kind: 'turn', rid: 260, run: 'task check', by: 'schedule:check', started_by: 'owner', text: 'Check them.' }, 'Check them. | Turn · Run 260 · Schedule: check · started by you'],
     // what a workflow waits on and which call of a worker was judged; an older log has both as a second `kind`
     [{ kind: 'workflow', instance: 'trips#3', event: 'wait', step: 'choose', waits_on: 'item', item: 16 }, 'Workflow waits: trips#3 · step: choose · waits on: item · item: 16 | Workflow'],
     [{ kind: 'item', instance: 'trips#3', event: 'wait', step: 'choose', item: 16 }, 'Workflow waits: trips#3 · step: choose · item: 16 · waits on: item | Workflow'],
     [{ kind: 'timer', instance: 'nap#1', event: 'wait', step: 'rest', until: Date.UTC(2026, 11, 21, 9) / 1000 }, 'Workflow waits: nap#1 · step: rest · until: 21 Dec 09:00 · waits on: timer | Workflow'],
     [{ kind: 'gate', run: 'job 4', by: 'job:4', agent: 'coder', tool: 'worker', call: 'edit', decision: 'deny', why: 'out of its copy', arg: 'notes/a.md' }, 'worker · call: edit · decision: deny · why: out of its copy · arg: notes/a.md | Gate · job 4 · by the job “4”'],
     [{ kind: 'edit', run: 'job 4', by: 'job:4', agent: 'coder', tool: 'worker', decision: 'deny', why: 'out of its copy', arg: 'notes/a.md' }, 'worker · call: edit · decision: deny · why: out of its copy · arg: notes/a.md | Gate · job 4 · by the job “4”'],
-    [{ kind: 'turn', rid: 160, run: 'task check', answer: 'The first of the', cut: true, steps: 1 }, "answered: The first of the · cut at the model's output limit · 1 step | Turn · Run 160 · Schedule: check"],
+    [{ kind: 'turn', rid: 260, run: 'task check', answer: 'The first of the', cut: true, steps: 1 }, "answered: The first of the · cut at the model's output limit · 1 step | Turn · Run 260 · Schedule: check"],
   ];
   for (const [l, said] of lines) eq(await say(l), said, l.kind + ' ' + (l.event || '') + ':');
   // an alert's own steps are no run's last line
@@ -3240,7 +3247,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 8], ['kept', 1], ['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 2], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 8], ['kept', 1], ['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 8], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
@@ -3383,7 +3390,7 @@ await check('log/app.js: a line written after the page was drawn waits behind "N
   await p.next();
   eq(p.el('fresh').textContent, '1 new line', 'the undo of its changes waits:');
   p.press(p.el('fresh'));
-  eq(plain(p.rows()[0].children[0].textContent), 'Undo · folders: notes · undone: 2 files · left: 0 files', 'and is on its page:');
+  eq(plain(p.rows()[0].children[0].textContent), 'Undone: 2 files in notes', 'and is on its page:');
   // "All lines": everything written meanwhile is there, the focus on the run that was open
   p.press(p.el('back'));
   eq(p.rows().length, 14, 'all lines:');

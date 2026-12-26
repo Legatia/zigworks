@@ -397,6 +397,27 @@
     return l.rid != null ? l.rid : l.event === "undo" && typeof l.run === "number" ? l.run : null;
   }
 
+  // What an undo's line says: how many files were put back and where, and what
+  // was not. (`harness log session` says it in the same words: `undoSaid` in
+  // session.zig. An older line has no `already`, `failed` and `why`.)
+  function undid(l) {
+    var folders = text(l.folders)
+      .split(", ")
+      .map(function (f) {
+        return f === "/" ? "the workspace" : f;
+      })
+      .join(", ");
+    return [
+      l.undone > 0 ? "Undone: " + l.undone + (l.undone === 1 ? " file" : " files") + " in " + folders : folders ? "Undo: nothing put back in " + folders : "Undo: no changes to put back",
+      l.left > 0 ? l.left + " changed since, left as " + (l.left === 1 ? "it is" : "they are") : "",
+      l.failed > 0 ? l.failed + " could not be put back" : "",
+      l.already > 0 ? l.already + " undone already" : "",
+      text(l.why),
+    ]
+      .filter(Boolean)
+      .join("; ");
+  }
+
   function spaced(k) {
     return k.replace(/_/g, " ").trim();
   }
@@ -483,9 +504,8 @@
       Object.keys(left).forEach(drop);
       if (!Object.keys(left).length) of = "nothing was running";
     } else if (id === "files undo") {
-      ["undone", "left"].forEach(function (k) {
-        if (typeof left[k] === "number") left[k] += left[k] === 1 ? " file" : " files";
-      });
+      head = undid(left);
+      left = {};
     } else if (/^(chat|config) (context|conversation) /.test(id) && typeof left.name === "string") of = place(take("name"));
     else if (l.kind === "model") {
       of = take(left.model != null ? "model" : "provider");

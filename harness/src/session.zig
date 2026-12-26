@@ -407,6 +407,29 @@ fn undoes(l: Line) ?u64 {
     return if (run < l.seq) run else null;
 }
 
+/// What an undo's line says: how many files were put back and where, and
+/// what was not. (The Log page says it in the same words: `undid` in
+/// apps/log/app.js. An older line has no `already`, `failed` and `why`.)
+fn undoSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, v: jv.Value) !void {
+    const n = jv.int(jv.get(v, "undone")) orelse 0;
+    var folders: std.ArrayList(u8) = .empty;
+    var it = std.mem.splitSequence(u8, field(a, v, "folders"), ", ");
+    while (it.next()) |f| try folders.print(a, "{s}{s}", .{ if (folders.items.len > 0) ", " else "", if (std.mem.eql(u8, f, "/")) "the workspace" else f });
+    if (n > 0) {
+        try out.print(a, "Undone: {d} file{s} in {s}", .{ n, if (n == 1) "" else "s", folders.items });
+    } else if (folders.items.len > 0) {
+        try out.print(a, "Undo: nothing put back in {s}", .{folders.items});
+    } else try out.appendSlice(a, "Undo: no changes to put back");
+    const left = jv.int(jv.get(v, "left")) orelse 0;
+    if (left > 0) try out.print(a, "; {d} changed since, left as {s}", .{ left, if (left == 1) "it is" else "they are" });
+    const failed = jv.int(jv.get(v, "failed")) orelse 0;
+    if (failed > 0) try out.print(a, "; {d} could not be put back", .{failed});
+    const already = jv.int(jv.get(v, "already")) orelse 0;
+    if (already > 0) try out.print(a, "; {d} undone already", .{already});
+    const why = field(a, v, "why");
+    if (why.len > 0) try out.print(a, "; {s}", .{why});
+}
+
 /// The lines of run `rid` and of the helpers it delegated, and those of an
 /// undo of its changes, as they are.
 pub fn raw(a: std.mem.Allocator, text: []const u8, rid: u64) ![]const u8 {
@@ -476,10 +499,7 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize) !?[]
     for (lines) |l| {
         const r = l.rid orelse {
             if (!has(mine, undoes(l) orelse continue)) continue;
-            const n = jv.int(jv.get(l.v, "undone")) orelse 0;
-            const left = jv.int(jv.get(l.v, "left")) orelse 0;
-            try out.print(a, "Undone: {d} file{s} in {s}", .{ n, if (n == 1) "" else "s", field(a, l.v, "folders") });
-            if (left > 0) try out.print(a, "; {d} left as {s}", .{ left, if (left == 1) "it is" else "they are" });
+            try undoSaid(&out, a, l.v);
             try out.append(a, '\n');
             continue;
         };
@@ -679,6 +699,32 @@ test "a_conversations_run_is_titled_by_the_first_words_of_its_message" {
     try expectHas(got[0], ",\"run\":\"Find \\\"flats\\\"\",\"by\":\"owner\",");
     try expectHas(got[1], ",\"run\":\"Helper 1: Look at site a\",");
     try expectHas(got[3], ",\"run\":\"Private message\",\"answer\":{\"bytes\":3},");
+}
+
+// The Log page says it in the same words: tools/test-app-pages.mjs has these
+// lines too.
+test "an_undos_line_says_what_was_put_back_and_what_was_not" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][2][]const u8{
+        .{ "\"folders\":\"notes\",\"undone\":3,\"left\":0", "Undone: 3 files in notes" },
+        .{ "\"folders\":\"notes, /\",\"undone\":1,\"left\":2", "Undone: 1 file in notes, the workspace; 2 changed since, left as they are" },
+        // (all a line of today has of one that put nothing back)
+        .{ "\"folders\":\"notes\",\"undone\":0,\"left\":0", "Undo: nothing put back in notes" },
+        .{ "\"folders\":\"notes\",\"undone\":0,\"left\":1", "Undo: nothing put back in notes; 1 changed since, left as it is" },
+        .{ "\"folders\":\"\",\"undone\":0,\"left\":0", "Undo: no changes to put back" },
+        // and why, where the line has it
+        .{ "\"folders\":\"notes\",\"undone\":0,\"left\":0,\"already\":2,\"failed\":0,\"why\":\"\"", "Undo: nothing put back in notes; 2 undone already" },
+        .{ "\"folders\":\"notes\",\"undone\":2,\"left\":0,\"already\":0,\"failed\":1,\"why\":\"\"", "Undone: 2 files in notes; 1 could not be put back" },
+        .{ "\"folders\":\"notes, site\",\"undone\":0,\"left\":0,\"already\":0,\"failed\":0,\"why\":\"notes: a symbolic link; site: its snapshots were pruned\"", "Undo: nothing put back in notes, site; notes: a symbolic link; site: its snapshots were pruned" },
+    }) |x| {
+        const text = try std.fmt.allocPrint(a,
+            \\{{"seq":15,"kind":"turn","rid":15,"run":"chat","by":"owner","agent":"main","conversation":"main","text":"hi"}}
+            \\{{"seq":16,"kind":"files","event":"undo","run":15,{s}}}
+        , .{x[0]});
+        try expectHas((try render(a, text, 15, 0)).?, try std.fmt.allocPrint(a, "\n{s}\n", .{x[1]}));
+    }
 }
 
 // (the log was removed, so its numbers are given again; the snapshots of the

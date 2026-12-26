@@ -604,9 +604,12 @@ under `harness-vVERSION`.
 - In the Log a workflow that waits is a line of kind "Workflow" ("Workflow
   waits: trips#3 · waits on: item"), and a refused call of a job's worker one
   of kind "Gate"; the filter finds them by those words, in older logs too.
-- The Log's line of an undo names its run ("Files · Run 15") and counts files
-  ("undone: 3 files"). `run 15` in the filter finds it, and the page of that
-  run and `harness log session 15` say that its changes were put back.
+- The Log's line of an undo names its run ("Files · Run 15"), and `run 15` in
+  the filter finds it. It says what was put back and what wasn't: "Undone: 3
+  files in notes; 1 changed since, left as it is", "Undo: nothing put back in
+  notes". The page of that run and `harness log session 15` say the same; an
+  undo from before that run began isn't told of it (a log begun anew gives its
+  numbers again).
 - A log whose last lines are gone when harness starts gets a line that says so,
   and harness says in main which line that is. The message waits until it gets
   through, also where the first start is a single command such as

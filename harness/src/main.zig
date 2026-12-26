@@ -5088,7 +5088,7 @@ test "log_runs_and_log_session_read_runs_back" {
         "Posted to house-search: Three flats match. (final)\n",
         "Posted to house-search: Stopped at the step limit (2). Say continue to go on. Changed 1 file in notes/. (harness's own line)\n",
         "Ended: answered in 2 steps\n",
-        "Undone: 1 file in notes, /; 2 left as they are\n",
+        "Undone: 1 file in notes, the workspace; 2 changed since, left as they are\n",
     }) |want| {
         if (std.mem.indexOf(u8, shown, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, shown });
         try t.expect(std.mem.indexOf(u8, shown, want) != null);

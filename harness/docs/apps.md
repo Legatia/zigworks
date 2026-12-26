@@ -154,8 +154,10 @@ first what came of it: "Alert 2 not placed", "Workflow message not delivered",
 "Still not sent". Such a line isn't found by its event (`rang`). A
 long text opened with "Show all" keeps its paragraphs; harness's own lines are
 one of them. A reply that is not whole says "cut at the model's output limit".
-No line is left out. The line of an undo names the run whose changes were put
-back ("Files · Run 15"), is found by `run 15` and stands on that run's page. The
+No line is left out. The line of an undo names the run it was for ("Files · Run
+15"), is found by `run 15` and stands on that run's page. It says what was put
+back and what wasn't, in the words of `harness log session`: "Undone: 3 files in
+notes; 1 changed since, left as it is", "Undo: nothing put back in notes". The
 run of a schedule is
 "Schedule: NAME", of a goal "Goal: NAME", of a trigger "Trigger: NAME"; one
 you started by hand says "started by you". A run's title stands in quotation
