@@ -61031,7 +61031,8 @@ test "an_answer_on_the_desk_counts_when_the_question_s_message_fails_after_it" {
     defer th.join();
     try f.core.handleText("Say hi.");
     try f.rec.waitFor("It said hi.");
-    try expectHas(try f.e.request(2), "hi\\n");
+    // (cmd ends the line with \r\n)
+    try expectHas(try f.e.request(2), "exit code 0\\nhi");
     // it says how it was answered, and nothing of a message not sent
     const says = try deskNotes(&f, "main");
     try expectLacks(says, "elivered to Telegram");

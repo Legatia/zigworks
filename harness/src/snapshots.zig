@@ -2556,7 +2556,8 @@ test "an_undo_s_line_says_what_was_not_undone_and_why" {
     try f.tmp.dir.createDirPath(t.io, "site/d");
     for ([_][]const u8{ "site/a.md", "site/d/b.md" }) |p| try f.tmp.dir.writeFile(t.io, .{ .sub_path = p, .data = "1" });
     const u = try f.store.undo(a, 41, f.root, null);
-    try expectNames(&.{"src/a.md"}, u.folders[u.folders.len - 1].undone);
+    // (on Windows src/d can be written in)
+    try expectNames(if (posix) &.{"src/a.md"} else &.{ "src/a.md", "src/d/b.md" }, u.folders[u.folders.len - 1].undone);
     if (posix) try expectHas(try f.logText(), "\"event\":\"undo\",\"run\":41,\"folders\":\"src\",\"undone\":1,\"already\":2,\"failed\":1,\"refused\":1,\"why\":\"link: it is a symbolic link; old: its snapshots were pruned; cut: no snapshot was taken after the run\",\"prev\":");
     // a folder too big to be snapshotted first; the workspace by its name
     try f.put("a.md", "2");
