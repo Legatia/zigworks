@@ -19,6 +19,20 @@
   var unread = false;
   // the picture drawn last
   var drawn = null;
+  // harness's last answer for `here`, as it came and read (null: it refused),
+  // its lines when it is a text, and what it says since instead ("": nothing)
+  var raw = "";
+  var shown = null;
+  var wrote = [];
+  var trouble = "";
+  // a path is being asked for; one is not in the app's reach (each such call is a line of the log)
+  var waits = false;
+  var barred = false;
+  // the names of each folder drawn, in their order, and this one's before it was drawn last
+  var orders = Object.create(null);
+  var before = null;
+  // the trail's last part
+  var mark = null;
 
   // between the facts of a line: the dot stays with what follows it when the line wraps
   var SEP = " ·\u00a0";
@@ -114,6 +128,7 @@
   }
 
   function clear() {
+    wrote = [];
     entries.textContent = "";
     text.textContent = "";
     text.hidden = true;
@@ -133,6 +148,11 @@
   // where the page itself was moved.
   var stood = 0;
   var movedAt = -HOLD;
+  // `page`: the page itself was moved, the trail with it
+  function hold(page) {
+    drawnAt = Date.now();
+    if (page) movedAt = drawnAt;
+  }
   function stray(e) {
     return e.detail > 1 || Date.now() - movedAt < HOLD;
   }
@@ -154,7 +174,7 @@
     if (still || !e.matches(":focus-visible")) return;
     var y = win.scrollY;
     e.scrollIntoView({ block: "nearest" });
-    if (win.scrollY !== y) drawnAt = movedAt = Date.now();
+    if (win.scrollY !== y) hold(true);
   }
   // Enter held down is one press
   document.addEventListener("keydown", function (e) {
@@ -174,12 +194,12 @@
 
   // The way to `path`: each folder above it opens; the last part is where
   // this is (when it could not be opened it is a button too: once more).
-  // Returns that last part, which takes the focus after a press.
+  // That last part (`mark`) takes the focus after a press.
   function trail(path, again) {
     var parts = path.split("/").filter(Boolean);
     var last = null;
     var at = "";
-    drawnAt = Date.now();
+    hold(false);
     if (win) stood = win.scrollY;
     crumbs.textContent = "";
     [""].concat(parts).forEach(function (part, i) {
@@ -201,7 +221,66 @@
       pair.append(last);
       crumbs.append(pair);
     });
-    return last;
+    mark = last;
+  }
+
+  // the rows by their names
+  function named() {
+    var all = Object.create(null);
+    Array.prototype.forEach.call(entries.querySelectorAll("button"), function (b) {
+      all[b.getAttribute("data-name")] = b;
+    });
+    return all;
+  }
+
+  // The row in the place of the one called `name`, in the order they had: that
+  // one, else the next that is there still, else the one before it.
+  function inPlace(order, name, there) {
+    var at = order.indexOf(name);
+    if (at < 0) return null;
+    var i;
+    for (i = at; i < order.length; i++) if (there[order[i]]) return there[order[i]];
+    for (i = at - 1; i >= 0; i--) if (there[order[i]]) return there[order[i]];
+    return null;
+  }
+
+  // the first of `all`, rows or lines one under the other, that shows in the window
+  function inView(all) {
+    var from = 0;
+    var to = all.length;
+    while (from < to) {
+      var half = (from + to) >> 1;
+      if (all[half].getBoundingClientRect().bottom > 0) to = half;
+      else from = half + 1;
+    }
+    return all[from] || null;
+  }
+
+  // the row with the focus
+  function focused() {
+    var on = document.activeElement;
+    return on && entries.contains(on) ? on : null;
+  }
+
+  // What the reader has before them: the row under the pointer, the one with
+  // the focus, else the first row or line in view (at the page's top none: that
+  // top stays).
+  function reading() {
+    if (!win) return null;
+    var first = win.scrollY > 0 ? inView(text.hidden ? entries.querySelectorAll("button") : text.children) : null;
+    return entries.querySelector("button:hover") || focused() || first;
+  }
+
+  // `change` is made, and `now` stands where `was` stood in the window. Where
+  // rows moved, came or went (`change` returns whether they did), a press waits.
+  function keep(was, now, change) {
+    var y = win ? win.scrollY : 0;
+    var top = was ? was.getBoundingClientRect().top : 0;
+    var first = entries.getBoundingClientRect().top;
+    var other = change();
+    if (now) win.scrollBy(0, now.getBoundingClientRect().top - top);
+    var page = !!win && win.scrollY !== y;
+    if (page || other || entries.getBoundingClientRect().top !== first) hold(page);
   }
 
   // not shown here: said with where it lies, so it can be opened outside
@@ -214,61 +293,163 @@
     note.hidden = false;
   }
 
-  // What harness answered for a path, drawn. Returns what takes the focus.
-  function show(data) {
+  // what is shown, in the line under the trail; the same words are left alone
+  function tell(words) {
+    if (state.className !== "state" || state.textContent !== plain(words)) say(words, false);
+  }
+
+  // a row of the folder at `path`: the whole of it is the button, the name and what it is at the right
+  function row(path, e, what) {
+    var li = el("li");
+    var b = el("button", "open");
+    b.type = "button";
+    b.setAttribute("data-name", e.name);
+    b.append(bidi.name(put(el("span", "name"), e.name)), el("span", "meta", what));
+    b.addEventListener("click", function (press) {
+      if (!early(press)) open((path ? path + "/" : "") + e.name, "press");
+    });
+    li.append(b);
+    return li;
+  }
+
+  // The rows of a folder. Those that stand there already stay the same elements
+  // (one may have the focus): the ones that went are taken out, the new ones
+  // put in between.
+  function rows(data) {
     var path = data.path || "";
-    var mark = trail(path, false);
-    clear();
-    if (data.kind === "folder") {
-      var list = data.entries || [];
+    var list = data.entries || [];
+    var had = named();
+    var there = Object.create(null);
+    list.forEach(function (e) {
+      if (had[e.name]) there[e.name] = had[e.name];
+    });
+    before = orders[path] || null;
+    orders[path] = list.map(function (e) {
+      return e.name;
+    });
+    function instead(b) {
+      return b && inPlace(before, b.getAttribute("data-name"), there);
+    }
+    var at = reading();
+    var on = focused();
+    keep(at, instead(at), function () {
+      var other = false;
+      Object.keys(had).forEach(function (name) {
+        if (there[name]) return;
+        had[name].parentNode.remove();
+        other = true;
+      });
+      var next = entries.children[0] || null;
       var folders = 0;
       list.forEach(function (e) {
         var folder = e.kind === "folder";
         if (folder) folders += 1;
-        var li = el("li");
-        // the whole row is the button: the name, and what it is at the right
-        var b = el("button", "open");
-        b.type = "button";
-        b.setAttribute("data-name", e.name);
-        b.append(bidi.name(put(el("span", "name"), e.name)), el("span", "meta", folder ? "Folder" : size(e.size)));
-        b.addEventListener("click", function (press) {
-          if (!early(press)) open((path ? path + "/" : "") + e.name, "press");
-        });
-        li.append(b);
-        entries.append(li);
+        var what = folder ? "Folder" : size(e.size);
+        var b = there[e.name];
+        var li = b ? b.parentNode : row(path, e, what);
+        if (b && b.children[1].textContent !== what) b.children[1].textContent = what;
+        if (li === next) next = next.nextElementSibling;
+        else {
+          entries.insertBefore(li, next);
+          other = true;
+        }
       });
       var facts = [count(folders, "folder", "folders"), count(list.length - folders, "file", "files")];
       if (data.more) facts.push("not all are listed (the folder has more than " + list.length + ")");
       if (data.links) facts.push(count(data.links, "link", "links") + ", not shown");
-      say(facts.filter(Boolean).join(SEP) || "This folder is empty.", false);
-    } else if (data.kind === "file") {
-      var body = typeof data.text === "string" ? data.text : "";
-      if (!body) {
-        say("This file is empty.", false);
-        return mark;
+      tell(facts.filter(Boolean).join(SEP) || "This folder is empty.");
+      return other;
+    });
+    if (on && document.activeElement !== on && document.hasFocus()) go(instead(on) || mark, false);
+  }
+
+  function numbered(line, no) {
+    var e = el("div", "line");
+    // (an empty one holds a line break, or a copy would leave the line out)
+    var words = put(el("span"), line);
+    if (!line) words.append(el("br"));
+    e.append(el("span", "no", String(no)), words);
+    return e;
+  }
+
+  // the lines that stand once in a text's part, with their places
+  function once(part) {
+    var at = Object.create(null);
+    part.forEach(function (words, i) {
+      at[words] = words in at ? -1 : i;
+    });
+    return at;
+  }
+
+  // The lines of a text. Those it begins and ends with as before stay the same
+  // elements (a selection may be in them); between them all are new. The first
+  // line in view that is in both stays where it is.
+  function lines(data) {
+    var all = Array.prototype.slice.call(text.children);
+    var was = wrote;
+    // (a line ends with "\n" or "\r\n"; the last one's own end starts no line after it)
+    var now = data.text ? data.text.replace(/\r?\n$/, "").split(/\r?\n/) : [];
+    var most = Math.min(was.length, now.length);
+    var head = 0;
+    var tail = 0;
+    while (head < most && was[head] === now[head]) head += 1;
+    while (tail < most - head && was[was.length - 1 - tail] === now[now.length - 1 - tail]) tail += 1;
+    wrote = now;
+    var end = was.length - tail;
+    var fresh = now.slice(head, now.length - tail).map(function (words, i) {
+      return numbered(words, head + i + 1);
+    });
+    var at = null;
+    var as = null;
+    var i = all.indexOf(reading());
+    if (i >= 0) {
+      var olds = once(was.slice(head, end));
+      var news = once(now.slice(head, now.length - tail));
+      for (; !as && i < all.length && all[i].getBoundingClientRect().top < win.innerHeight; i += 1) {
+        at = all[i];
+        if (i < head || i >= end) as = at;
+        else if (olds[was[i]] >= 0 && news[was[i]] >= 0) as = fresh[news[was[i]]];
       }
-      // (a line ends with "\n" or "\r\n"; the last one's own end starts no line after it)
-      var lines = body.replace(/\r?\n$/, "").split(/\r?\n/);
-      lines.forEach(function (line, i) {
-        var row = el("div", "line");
-        // (an empty one holds a line break, or a copy would leave the line out)
-        var words = put(el("span"), line);
-        if (!line) words.append(el("br"));
-        row.append(el("span", "no", String(i + 1)), words);
-        text.append(row);
+    }
+    keep(at, as, function () {
+      all.slice(head, end).forEach(function (e) {
+        e.remove();
       });
-      text.hidden = false;
-      say(size(data.size) + SEP + count(lines.length, "line", "lines"), false);
-    } else if (data.kind === "image") {
+      fresh.forEach(function (e) {
+        text.insertBefore(e, all[end] || null);
+      });
+      if (now.length !== was.length)
+        all.slice(end).forEach(function (e, n) {
+          e.children[0].textContent = String(now.length - tail + n + 1);
+        });
+      text.hidden = !now.length;
+      tell(now.length ? size(data.size) + SEP + count(now.length, "line", "lines") : "This file is empty.");
+      return false;
+    });
+  }
+
+  // what harness answered for a path, under its trail
+  function body(data) {
+    if (data.kind === "folder") rows(data);
+    else if (data.kind === "file") lines(data);
+    else if (data.kind === "image") {
       drawn = data;
       image.src = "data:" + data.mime + ";base64," + data.data;
-      image.alt = plain(path);
+      image.alt = plain(data.path || "");
       image.hidden = false;
-      say(size(data.size), false);
-    } else {
-      outside("Not shown here: " + (data.kind === "big" ? "over 1 MB" : "not text"), data, false);
-    }
-    return mark;
+      tell(size(data.size));
+    } else outside("Not shown here: " + (data.kind === "big" ? "over 1 MB" : "not text"), data, false);
+  }
+
+  // the same, for a path that is opened
+  function show(got) {
+    raw = got.raw;
+    shown = got.data;
+    trouble = "";
+    barred = unread = waits = false;
+    trail(shown.path || "", false);
+    clear();
+    body(shown);
   }
 
   // The reader is still in the trail, where a press left the focus: only then
@@ -288,9 +469,8 @@
 
   // After a path is drawn: the address, the place in the page, the focus.
   // `how`: "load" (the page's first), "press" (a row or the trail), "back"
-  // (Back or Forward). `mark`: the trail's last part. `still`: the focus stays
-  // where it is.
-  function arrive(from, how, mark, still) {
+  // (Back or Forward). `still`: the focus stays where it is.
+  function arrive(from, how, still) {
     if (!win) return;
     if (how === "press" && pathOf() !== here) {
       try {
@@ -303,24 +483,29 @@
     var up = from !== null && from !== here && (here === "" || from.indexOf(here + "/") === 0);
     var known = (how !== "press" || up) && places[here] != null;
     if (known || how !== "load") win.scrollTo(0, known ? places[here] : 0);
-    if (win.scrollY !== stood) movedAt = Date.now();
+    if (win.scrollY !== stood) hold(true);
     if (how === "load" || still) return;
-    // The focus: on the folder the reader came out of, else on where this
-    // is in the trail; never left on the page's body. (With the keyboard not
-    // here, the reader typing under Needs you say, it stays where it is.)
-    var target = mark;
-    if (up) {
-      var name = from.slice(here ? here.length + 1 : 0).split("/")[0];
-      Array.prototype.forEach.call(entries.querySelectorAll("button"), function (b) {
-        if (b.getAttribute("data-name") === name) target = b;
-      });
+    if (!document.hasFocus()) return;
+    // The focus: on the row the reader came out of, or, where that is gone, on
+    // the one in its place (after a load, which knows none: the first in view
+    // when the trail isn't); else on where this is in the trail; never left on
+    // the page's body. (With the keyboard not here, the reader typing under
+    // Needs you say, it stays where it is.)
+    var name = up ? from.slice(here ? here.length + 1 : 0).split("/")[0] : "";
+    var all = named();
+    var target = all[name];
+    if (target) go(target, known);
+    else {
+      if (up && before) target = inPlace(before, name, all);
+      if (up && !target && crumbs.getBoundingClientRect().bottom <= 0) target = inView(entries.querySelectorAll("button"));
+      go(target || mark, !target);
     }
-    if (target && document.hasFocus()) go(target, known || target === mark);
   }
 
   function open(path, how) {
     var from = here;
     if (from !== null && win && !unread) places[from] = win.scrollY;
+    waits = true;
     ask(path, how, from, ++asked, false);
   }
 
@@ -358,6 +543,15 @@
     return d.kind === "big" || d.kind === "binary";
   }
 
+  // What harness answers for a path: as it came, and read.
+  function read(path) {
+    return fetch("api/files?path=" + encodeURIComponent(path)).then(function (r) {
+      return r.text().then(function (t) {
+        return { raw: t, data: answered(r, t) };
+      }, away);
+    }, away);
+  }
+
   // What harness answered, `t` its whole text. What is none of these (a page
   // of something between, another shape) is not a file that can't be shown: it
   // is said, in harness's own words where it has any, and nothing of it is shown.
@@ -372,6 +566,9 @@
     // (harness could not answer, a 5xx, or something between answered for it:
     // the same as no answer; a refusal, a 4xx, is one)
     e.gone = r.ok || r.status >= 500;
+    // (that this page is signed out, its header says)
+    e.own = !!own && !e.gone && r.status !== 401;
+    e.barred = r.status === 403;
     throw e;
   }
 
@@ -383,20 +580,15 @@
       : setTimeout(function () {
           if (mine === asked) busy(true);
         }, 300);
-    fetch("api/files?path=" + encodeURIComponent(path))
-      .then(function (r) {
-        return r.text().then(function (t) {
-          return answered(r, t);
-        }, away);
-      }, away)
-      .then(function (data) {
+    read(path)
+      .then(function (got) {
         if (mine !== asked) return;
         clearTimeout(slow);
         busy(false);
-        unread = false;
-        here = data.path || "";
+        here = got.data.path || "";
         var still = again && !inTrail();
-        arrive(from, how, show(data), still);
+        show(got);
+        arrive(from, how, still);
       })
       .catch(function (e) {
         if (mine !== asked) return;
@@ -416,12 +608,67 @@
         // in the trail and its last part asking once more
         here = path;
         unread = true;
+        // (still asked for, where no answer came)
+        waits = !!e.gone;
+        raw = "";
+        shown = null;
+        trouble = e.message;
+        barred = !!e.barred;
         var still = again && !inTrail();
-        var last = trail(path, true);
+        trail(path, true);
         clear();
         say(line, true);
-        arrive(from, how, last, still);
+        arrive(from, how, still);
       });
+  }
+
+  // What is open may change meanwhile, or go: it is read again when the page
+  // is shown again, and every 20 s in sight. Not beside an opening, nor twice
+  // at a time (`rereads`: the opening whose path is being read again).
+  var rereads = 0;
+  function reread() {
+    if (here === null || waits || barred || rereads === asked || document.hidden) return;
+    var mine = (rereads = asked);
+    read(here)
+      .then(function (got) {
+        if (mine === asked) renew(got);
+      })
+      .catch(function (e) {
+        // (no answer changes nothing here: the page's header says it)
+        if (mine === asked && e.own) lost(e);
+      })
+      .then(function () {
+        if (rereads === mine) rereads = 0;
+      });
+  }
+
+  // The same answer draws nothing. Another one is drawn into what stands there;
+  // where that is of another kind, or there is nothing, as if come back to.
+  function renew(got) {
+    if (got.raw === raw && !trouble) return;
+    if (shown && shown.kind === got.data.kind) {
+      raw = got.raw;
+      shown = got.data;
+      trouble = "";
+      body(shown);
+      return;
+    }
+    if (win && !unread) places[here] = win.scrollY;
+    var still = !inTrail() && !(focused() && document.hasFocus());
+    show(got);
+    arrive(null, "back", still);
+  }
+
+  // harness has it no longer: said over what was read
+  function lost(e) {
+    barred = e.barred;
+    if (e.message === trouble) return;
+    trouble = e.message;
+    var at = reading();
+    keep(at, at, function () {
+      say(because("Not shown", trouble), true);
+      return false;
+    });
   }
 
   // a picture the web view can't draw is said, not left as a broken frame
@@ -475,5 +722,7 @@
       var name = e.source === win.parent && e.data && e.data.theme;
       if (/^(system|bright|dark)$/.test(name)) document.documentElement.setAttribute("data-theme", name);
     });
+  setInterval(reread, 20000);
+  document.addEventListener("visibilitychange", reread);
   open(pathOf(), "load");
 })();

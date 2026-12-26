@@ -100,7 +100,14 @@ since wait behind "1 new run". A run of the list that ended, or was cut off
 by a restart, says so in its own row. A run or a file the page's address
 names (Back, Forward, a reload) that could not be read because harness did
 not answer is asked for again until it does. Both stand where they were
-left when an address is come back to, over a load of the page too.
+left when an address is come back to, over a load of the page too. Where the
+row that was opened is gone by then, the focus is on the one in its place.
+
+**What is open in Files** is read again when the page is shown again, and
+every 20 s in sight. Rows and lines that are there still stay where they are,
+with the focus. A file or folder that is gone is said ("Not shown: no such
+file or folder.") over what was read of it. A path the app may not read is not
+asked for again by itself: each such call is a line of the log.
 
 **What Log says of a line.** Its event and what it is about, then its other
 fields by their names in the log: an item by its number, title and answer, a

@@ -26,7 +26,7 @@ function node(doc, tag) {
   const e = {
     tagName: String(tag || 'div').toUpperCase(), className: '', children: [], parentNode: null, attrs: {}, listeners: {},
     hidden: false, disabled: false, value: '', open: false, text: '',
-    style: {}, scrollTop: 0, offsetHeight: 0, getBoundingClientRect: () => doc.place,
+    style: {}, scrollTop: 0, offsetHeight: 0, getBoundingClientRect() { return doc.placeOf ? doc.placeOf(this) : doc.place; },
     get textContent() { return this.text + this.children.map((c) => c.textContent).join(''); },
     set textContent(v) { for (const c of this.children) c.parentNode = null; this.children = []; this.text = String(v); },
     classList: {
@@ -95,6 +95,7 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     activeElement: null,
     scrolled: [],
     // where every element is that a check gives no place of its own
+    // (`placeOf(e)`: a check that lays the page out itself)
     place: { top: 0, bottom: 0, left: 0, right: 0 },
     get hidden() { return p.hidden; },
     // `elsewhere`: the keyboard is in another part of the window
@@ -1830,6 +1831,207 @@ await check('files/app.js: the place in the page is kept with its address, so a 
   again.scrollTo(0, 30);
   await q.elapse();
   eq(JSON.stringify(again.list[1]), '{"url":"#b.txt","state":null}', 'not read:');
+});
+
+// Files laid out as in a window: the trail, then rows or lines of 40 px from 80 px on
+function laid(p, win) {
+  const box = (top, height) => ({ top, bottom: top + height, left: 0, right: 800 });
+  p.document.placeOf = (e) => {
+    for (const id of ['entries', 'text']) {
+      if (e === p.el(id)) return box(80 - win.scrollY, 40 * e.children.length);
+      for (let x = e; x; x = x.parentNode) if (x.parentNode === p.el(id)) return box(80 + 40 * x.parentNode.children.indexOf(x) - win.scrollY, 40);
+    }
+    return box(-win.scrollY, 30);
+  };
+}
+const many = (n) => folder(...Array.from({ length: n }, (_, i) => ['f-' + String(i).padStart(2, '0'), 5]));
+const without = (e, ...names) => ({ ...e, entries: e.entries.filter((x) => !names.includes(x.name)) });
+
+await check('files/app.js: come back to a folder whose row is gone, the focus is on the one in its place', async () => {
+  const tree = { '': many(30) };
+  for (const e of tree[''].entries) tree[e.name] = { kind: 'file', size: 5, text: 'one\n' };
+  const win = framed(), p = await files(tree, win), on = () => p.document.activeElement && (p.document.activeElement.getAttribute('data-name') || p.document.activeElement.textContent);
+  laid(p, win);
+  p.document.keyboard = true;
+  const visit = async (name, change) => { win.scrollTo(0, 400); await p.open(name); eq(on(), name, 'opened:'); change(); p.document.scrolled.length = 0; win.history.back(); await p.settle(); };
+  await visit('f-15', () => {});
+  eq(on(), 'f-15', 'still there:');
+  eq(p.document.scrolled.length, 0, 'the page as it was left:');
+  await visit('f-15', () => { tree[''] = without(tree[''], 'f-15'); });
+  eq(on(), 'f-16', 'gone: the next one:');
+  eq(p.document.scrolled.includes(p.document.activeElement), true, 'in view:');
+  await visit('f-29', () => { tree[''] = without(tree[''], 'f-29', 'f-28'); });
+  eq(on(), 'f-27', 'none after it: the one before:');
+  await visit('f-20', () => { tree[''] = folder(['new']); });
+  eq(on(), 'Workspace', 'none of them left: the trail:');
+  // loaded anew the page does not know what stood there: the first row in view
+  tree[''] = without(many(30), 'f-15');
+  const again = framed([{ url: '', state: { y: 400 } }, { url: '#f-15', state: null }]), q = await files(tree, again);
+  laid(q, again);
+  again.history.back();
+  await q.settle();
+  eq(again.scrollY + ' ' + q.document.activeElement.getAttribute('data-name'), '400 f-08', 'after a load:');
+});
+
+await check('files/app.js: the file that is open is read again, every 20 s in sight and when the page is shown again; what is read stays in its place', async () => {
+  const text = (...l) => ({ kind: 'file', size: l.length, text: l.map((x) => x + '\n').join('') });
+  const body = Array.from({ length: 40 }, (_, i) => 'line ' + i), tree = { '': folder(['a.txt', 40]), 'a.txt': text(...body) };
+  const win = framed([{ url: '#a.txt', state: null }]), p = await files(tree, win);
+  laid(p, win);
+  const lines = () => p.el('text').children.map((r) => r.children[1].textContent), state = () => plain(p.el('state').textContent) + (p.el('state').className === 'state bad' ? ' (bad)' : '');
+  const again = async () => { const n = p.fetched.length; p.tick(); await p.settle(); return p.fetched.length - n; };
+  eq(p.timers.map((t) => t.ms).join(), '20000', 'the page asks by itself, in ms:');
+  win.scrollTo(0, 480);
+  const rows = [...p.el('text').children], line10 = rows[10];
+  // the same answer
+  eq(await again(), 1, 'asked:');
+  eq(p.el('text').children.every((r, i) => r === rows[i]) && p.el('text').children.length === 40, true, 'the same answer draws nothing:');
+  // a line before it
+  const changed = async (y, ...l) => {
+    tree['a.txt'] = text(...l);
+    await again();
+    eq(lines().join('|'), l.join('|'), 'changed:');
+    eq(p.el('text').children.map((r) => r.children[0].textContent).join(), l.map((_, i) => i + 1).join(), 'numbered:');
+    eq(state(), l.length + ' B · ' + l.length + ' lines', 'counted:');
+    eq(win.scrollY, y, 'the line in view stays where it is in the window:');
+  };
+  await changed(520, 'new first', ...body);
+  eq(p.el('text').children[11] === line10, true, 'a line that is there still is the same one:');
+  // at several places: one more before it, the one in view itself, one at the end
+  await changed(560, 'a', 'b', ...body.slice(0, 10), 'changed', ...body.slice(11), 'new last');
+  // all of it other: the page stays
+  await changed(560, ...body.map((x) => x + '!'));
+  // hidden: nothing is asked; shown: at once
+  const n = p.fetched.length;
+  p.show(false);
+  p.tick();
+  await p.settle();
+  eq(p.fetched.length, n, 'nothing is asked while hidden:');
+  tree['a.txt'] = text('short');
+  p.show(true);
+  await p.settle();
+  eq(lines().join('|') + ' ' + state(), 'short 1 B · 1 line', 'shown again:');
+  // gone, over what was read; and there again
+  delete tree['a.txt'];
+  await again();
+  eq(lines().join('|') + ' ' + state(), 'short Not shown: no such file or folder. (bad)', 'gone:');
+  tree['a.txt'] = text('short');
+  await again();
+  eq(lines().join('|') + ' ' + state(), 'short 1 B · 1 line', 'there again:');
+  // no answer, one of something between, and an ended session change nothing (the header says it)
+  for (const e of [{ gone: true }, { failing: true }, { raw: { status: 404, body: 'Signed out' } }, { raw: { status: 401, body: { error: 'signed out' } } }]) {
+    tree['a.txt'] = e;
+    await again();
+    eq(lines().join('|') + ' ' + state(), 'short 1 B · 1 line', JSON.stringify(e) + ':');
+  }
+  // emptied, and written again
+  tree['a.txt'] = { kind: 'file', size: 0, text: '' };
+  await again();
+  eq(state() + ' ' + p.el('text').hidden, 'This file is empty. true', 'emptied:');
+  tree['a.txt'] = text('one', 'two');
+  await again();
+  eq(lines().join('|') + ' ' + state() + ' ' + p.el('text').hidden, 'one|two 2 B · 2 lines false', 'written again:');
+  // another kind of thing under the same name
+  tree['a.txt'] = { kind: 'big', size: 3565158 };
+  await again();
+  eq(state() + ' ' + p.el('text').hidden + ' ' + p.el('note').hidden, 'Not shown here: over 1 MB (3.4 MB). true false', 'too big now:');
+  tree['a.txt'] = { kind: 'image', size: 4, mime: 'image/png', data: 'AAAA' };
+  await again();
+  tree['a.txt'] = { kind: 'image', size: 4, mime: 'image/png', data: 'BBBB' };
+  await again();
+  eq(p.el('image').src + ' ' + p.el('image').hidden, 'data:image/png;base64,BBBB false', 'another picture:');
+  // refused: each such call is a line of the log, so it is said once and not asked again
+  tree['a.txt'] = { error: "not in the app's files" };
+  await again();
+  eq(state(), "Not shown: not in the app's files. (bad)", 'refused:');
+  eq(await again(), 0, 'not asked again:');
+});
+
+await check('files/app.js: a path that is not there yet is shown once it is; none is asked twice at a time, nor beside a press', async () => {
+  const tree = { '': folder(['a.txt', 1], ['b.txt', 1]) };
+  const win = framed(), p = await files(tree, win);
+  await p.open('a.txt');
+  eq(p.el('state').textContent, 'Not shown: no such file or folder.', 'not there:');
+  tree['a.txt'] = { kind: 'file', size: 1, text: 'x\n' };
+  p.tick();
+  await p.settle();
+  eq(plain(p.el('state').textContent) + ' ' + p.last().tagName + ' ' + p.el('text').children.length, '1 B · 1 line SPAN 1', 'there:');
+  // two ticks before the answer
+  const n = p.fetched.length;
+  p.tick();
+  p.tick();
+  eq(p.fetched.length, n + 1, 'one at a time:');
+  // the reader goes elsewhere before it comes
+  p.press(p.el('crumbs').children[0].querySelector('button'));
+  p.tick();
+  eq(p.fetched.length, n + 2, 'not beside a press:');
+  await p.settle();
+  eq(p.trail() + ' ' + p.rows().length, 'Workspace 2', 'the answer of the path before is dropped:');
+  // what harness did not answer is asked for by its own timer
+  tree['b.txt'] = { gone: true };
+  await p.open('b.txt');
+  const m = p.fetched.length;
+  p.tick();
+  eq(p.fetched.length, m, 'nor beside the page asking again by itself:');
+});
+
+await check('files/app.js: the folder that is open is read again: its rows come and go, the focus and the place stay', async () => {
+  const tree = { '': many(30) };
+  const win = framed(), p = await files(tree, win), names = () => p.rows().map((b) => b.getAttribute('data-name')).join(' ');
+  laid(p, win);
+  const again = async () => { p.tick(); await p.settle(); };
+  const row = (name) => p.rows().find((b) => b.getAttribute('data-name') === name);
+  win.scrollTo(0, 400);
+  const f15 = row('f-15');
+  f15.focus({ preventScroll: true });
+  p.later(600);
+  // one comes before it, one goes, one grows
+  tree[''] = without(tree[''], 'f-20');
+  tree[''].entries.unshift({ name: 'a', kind: 'folder', size: 0 });
+  tree[''].entries.find((e) => e.name === 'f-16').size = 2048;
+  const want = tree[''].entries.map((e) => e.name).join(' ');
+  await again();
+  eq(names(), want, 'the rows:');
+  eq(row('f-16').textContent + ' ' + row('a').textContent, 'f-162 KB aFolder', 'their sizes:');
+  eq(plain(p.el('state').textContent), '1 folder · 29 files', 'the count:');
+  eq(row('f-15') === f15 && p.document.activeElement === f15, true, 'the focused row is the same:');
+  eq(win.scrollY, 440, 'and stays where it is in the window:');
+  // (rows that came or moved take no press for half a second; those that only grew do)
+  const n = p.fetched.length;
+  f15.fire('click', { detail: 1 });
+  await p.settle();
+  eq(p.fetched.length, n, 'a press at once opens nothing:');
+  p.later(600);
+  tree['f-15'] = { kind: 'file', size: 1, text: 'x\n' };
+  tree[''] = { ...tree[''], entries: tree[''].entries.map((e) => (e.name === 'f-17' ? { ...e, size: 4096 } : e)) };
+  await again();
+  eq(row('f-17').textContent, 'f-174 KB', 'grown:');
+  f15.fire('click', { detail: 1 });
+  await p.settle();
+  eq(p.trail(), 'Workspace /f-15', 'a press then does:');
+  win.history.back();
+  await p.settle();
+  // the focused row goes: the one in its place
+  tree[''] = without(tree[''], 'f-15');
+  await again();
+  eq(p.document.activeElement.getAttribute('data-name'), 'f-16', 'gone, the focus on the next:');
+  // not with the keyboard in another part of the window
+  p.elsewhere = true;
+  tree[''] = without(tree[''], 'f-16');
+  await again();
+  eq(p.document.activeElement, null, 'the keyboard elsewhere, the focus is not taken:');
+  p.elsewhere = false;
+  // at the page's top the top stays, with what is new there
+  win.scrollTo(0, 0);
+  tree[''].entries.unshift({ name: '0', kind: 'folder', size: 0 });
+  tree[''] = { ...tree[''] };
+  await again();
+  eq(win.scrollY + ' ' + p.rows()[0].textContent, '0 0Folder', 'at the top:');
+  // the folder goes
+  delete tree[''];
+  const rows = names();
+  await again();
+  eq(p.el('state').textContent + ' ' + (names() === rows), 'Not shown: no such file or folder. true', 'gone, over its rows:');
 });
 
 await check("log, inbox and shell.js know the same characters as Files, and write their codes the same", () => {

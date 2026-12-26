@@ -2397,15 +2397,19 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(files_js, "var on = entries.contains(e.target);\n    if (e.detail < 2) began = !!e.target.closest(\"button\");\n    else on = on || began;\n    if (on && Date.now() - drawnAt < HOLD) e.preventDefault();");
     for ([_][]const u8{ log_js, files_js }) |js| try expectHas(js, "return e.detail > 1 || Date.now() - movedAt < HOLD;");
     try expectHas(files_js, "if (!stray(e)) open(path, \"press\");");
-    try expectHas(files_js, "if (win.scrollY !== stood) movedAt = Date.now();");
+    try expectHas(files_js, "if (win.scrollY !== stood) hold(true);");
     // the focus they move themselves scrolls the page only where it shows its ring, and that holds the rows
     for ([_][]const u8{ log_js, files_js }) |js| {
         try expectHas(js, "    e.focus({ preventScroll: true });");
         try expectHas(js, "!e.matches(\":focus-visible\")) return;");
-        try expectHas(js, "if (win.scrollY !== y) drawnAt = movedAt = Date.now();");
     }
+    try expectHas(log_js, "if (win.scrollY !== y) drawnAt = movedAt = Date.now();");
+    try expectHas(files_js, "if (win.scrollY !== y) hold(true);");
     try expectHas(log_js, "    go(b || filter);");
-    try expectHas(files_js, "if (target && document.hasFocus()) go(target, known || target === mark);");
+    try expectHas(files_js, "if (!document.hasFocus()) return;");
+    // what is open is read again, but not a path that is refused: each such call is a line of the log
+    try expectHas(files_js, "if (here === null || waits || barred || rereads === asked || document.hidden) return;");
+    try expectHas(files_js, "setInterval(reread, 20000);");
     // runs that started since are offered, and the open run's row is among those shown
     try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
     try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid) || r.rid === opening;");
