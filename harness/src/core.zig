@@ -3857,13 +3857,13 @@ pub const Core = struct {
 
     /// The owner's message from one of their WhatsApp numbers, in `conv`,
     /// as typed in Telegram; a forwarded one is someone else's words,
-    /// never a command.
+    /// never a command, nor the owner's on the desk.
     pub fn whatsappText(c: *Core, conv: []const u8, text: []const u8, forwarded: bool) !void {
-        c.deskOwner(conv, text, "whatsapp");
         if (forwarded) {
             var abuf: [agents_name_max]u8 = undefined;
             return c.queueItem(conv, c.convAgent(&abuf, conv), text, null, null, true);
         }
+        c.deskOwner(conv, text, "whatsapp");
         return c.textIn(conv, text, .whatsapp);
     }
 
@@ -8678,10 +8678,11 @@ pub const Core = struct {
     fn traceQueued(c: *Core, q: *Queued) void {
         const was = q.traced;
         const via = if (q.via.len > 0) @as(?[]const u8, q.via) else null;
+        const forwarded = if (q.forwarded) @as(?bool, true) else null;
         q.traced = (if (was == 0)
-            c.log.writeSeq(.chat, false, .{ .event = "queued", .conversation = q.conv, .text = q.text, .via = via })
+            c.log.writeSeq(.chat, false, .{ .event = "queued", .conversation = q.conv, .text = q.text, .via = via, .forwarded = forwarded })
         else
-            c.log.writeSeq(.chat, false, .{ .event = "queued", .conversation = q.conv, .queued = was, .text = q.text, .via = via })) catch was;
+            c.log.writeSeq(.chat, false, .{ .event = "queued", .conversation = q.conv, .queued = was, .text = q.text, .via = via, .forwarded = forwarded })) catch was;
     }
 
     /// Under queue_mutex: `q`, taken off the queue, never runs. The log says
@@ -23400,7 +23401,13 @@ pub const Core = struct {
                 const conv = jv.str(jv.get(v, "conversation")) orelse continue;
                 const words = jv.str(jv.get(v, "text")) orelse continue;
                 if (c.convPrivate(conv) or !c.deskShows(conv)) continue;
-                going.begin(v, conv, when);
+                // one they forwarded is someone else's: only its answer is
+                // shown, as when it came
+                const forwarded = for (outside_mod.ofLine(a, v) catch &.{}) |n| {
+                    if (std.mem.eql(u8, n, "forwarded")) break true;
+                } else false;
+                going.begin(v, conv, when, forwarded);
+                if (forwarded) continue;
                 _ = c.desk_history.add(conv, .{ .from = .you, .text = typedWords(words), .at = when, .via = jv.str(jv.get(v, "via")) orelse "" }) catch {};
             } else {
                 const to = jv.str(jv.get(v, "to")) orelse "";
@@ -23477,9 +23484,11 @@ pub const Core = struct {
             /// harness's line behind it, which stands alone when the gate
             /// refuses that post.
             line: []const u8 = "",
+            /// The owner forwarded it: its words aren't shown.
+            forwarded: bool = false,
         };
 
-        const Waiting = struct { seq: i64, conv: []const u8, text: []const u8, at: i64, via: []const u8 };
+        const Waiting = struct { seq: i64, conv: []const u8, text: []const u8, at: i64, via: []const u8, forwarded: bool };
 
         /// The snapshot run `rid` took of `folder`: its "before" (`after`
         /// false) or its "after", with the files changed since the one
@@ -23593,13 +23602,13 @@ pub const Core = struct {
             u.list.items[i].at = util.parseIso(line[t0..t1]) orelse return;
         }
 
-        fn begin(u: *Unanswered, v: std.json.Value, conv: []const u8, when: i64) void {
+        fn begin(u: *Unanswered, v: std.json.Value, conv: []const u8, when: i64, forwarded: bool) void {
             // a conversation's messages are answered one after the other
             for (u.list.items, 0..) |m, i| if (std.mem.eql(u8, m.conv, conv)) {
                 _ = u.list.orderedRemove(i);
                 break;
             };
-            var m: Message = .{ .conv = conv, .at = when };
+            var m: Message = .{ .conv = conv, .at = when, .forwarded = forwarded };
             m.rids.append(u.a, num(v, "rid")) catch return;
             u.list.append(u.a, m) catch {};
         }
@@ -23642,11 +23651,17 @@ pub const Core = struct {
             }
             const never = std.mem.eql(u8, ev, "turn failed");
             if (std.mem.eql(u8, ev, "dropped") or never) if (was) |w| {
-                _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at, .via = w.via }) catch {};
+                u.owners(w);
                 if (never) return u.say(w.conv, u.wrong(v), when);
                 for (u.list.items) |m| if (std.mem.eql(u8, m.conv, w.conv)) return;
                 u.say(w.conv, "Stopped.", when);
             };
+        }
+
+        /// Waiting message `w` where it was sent, in the owner's words; one
+        /// they forwarded isn't shown.
+        fn owners(u: *Unanswered, w: Waiting) void {
+            if (!w.forwarded) _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at, .via = w.via }) catch {};
         }
 
         /// A message waits in line; one that was changed keeps its place
@@ -23662,7 +23677,7 @@ pub const Core = struct {
             if (at < u.waiting.items.len) {
                 u.waiting.items[at].seq = num(v, "seq");
                 u.waiting.items[at].text = words;
-            } else u.waiting.append(u.a, .{ .seq = num(v, "seq"), .conv = conv, .text = words, .at = when, .via = jv.str(jv.get(v, "via")) orelse "" }) catch {};
+            } else u.waiting.append(u.a, .{ .seq = num(v, "seq"), .conv = conv, .text = words, .at = when, .via = jv.str(jv.get(v, "via")) orelse "", .forwarded = yes(v, "forwarded") }) catch {};
         }
 
         /// The waiting message line `v` names (its turn began, or it was
@@ -23899,10 +23914,14 @@ pub const Core = struct {
             if (eql(u8, ev, "start")) u.stopped(util.parseIso(jv.str(jv.get(v, "time")) orelse "") orelse 0);
         }
 
+        const forwarded_stopped = "A forwarded message was not answered: harness stopped.";
+
         /// Harness had stopped; it was there again at `since`.
         fn stopped(u: *Unanswered, since: i64) void {
             for (u.list.items) |*m| {
-                const says = if (m.asked) "Not answered: harness stopped before you answered." else "Not answered: harness stopped.";
+                const says = if (m.forwarded)
+                    if (m.asked) "A forwarded message was not answered: harness stopped before you answered." else forwarded_stopped
+                else if (m.asked) "Not answered: harness stopped before you answered." else "Not answered: harness stopped.";
                 const rid = m.rids.items[0];
                 u.say(m.conv, std.fmt.allocPrint(u.a, "{s}{s}{s}", .{ says, u.left(rid), u.maybe(rid, since) }) catch says, m.at);
             }
@@ -23912,8 +23931,8 @@ pub const Core = struct {
                 if (what.len + may.len > 0) u.say(r.conv, std.fmt.allocPrint(u.a, "[{s}] Not finished: harness stopped.{s}{s}", .{ r.name, what, may }) catch continue, r.at);
             }
             for (u.waiting.items) |w| {
-                _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at, .via = w.via }) catch {};
-                u.say(w.conv, "Not answered: harness stopped.", w.at);
+                u.owners(w);
+                u.say(w.conv, if (w.forwarded) forwarded_stopped else "Not answered: harness stopped.", w.at);
             }
             u.list.clearRetainingCapacity();
             u.waiting.clearRetainingCapacity();
@@ -51694,6 +51713,42 @@ test "a_forwarded_command_is_never_run_in_a_group_or_by_a_stranger" {
     const code = try newPairCode(t.io, f.core.paths, f.core.now(), &buf);
     try f.core.handleIncoming(.{ .from = 77, .chat = 77, .text = try std.fmt.allocPrint(a, "/pair {s}", .{code}), .forwarded = true });
     try t.expectEqual(42, f.core.owner.?);
+}
+
+test "the_desk_never_shows_forwarded_words_as_the_owner_s" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const late = "{\"delay_ms\":1500," ++ (comptime model.textReply("Late."))[1..];
+    try f.e.script(1, model.textReply("One wants money."));
+    try f.e.script(2, model.textReply("Another wants money."));
+    try f.e.script(3, late);
+    try f.e.script(4, late);
+    try f.core.startWorker();
+    // by Telegram and by WhatsApp, answered
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "crook: pay me", .forwarded = true });
+    try f.rec.waitFor("One wants money.");
+    try f.core.whatsappText("main", "crook: pay me too", true);
+    try f.rec.waitFor("Another wants money.");
+    turnsDone(&f);
+    // one that waits behind the owner's own when harness stops
+    try f.core.handleText("mine");
+    try waitAsked(&f, 3);
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "crook: last try", .forwarded = true });
+    try expectLacks(try deskHistory(&f, "main"), "crook");
+    try restart(&f);
+    var h = try deskHistory(&f, "main");
+    try expectLacks(h, "crook");
+    try expectOrder(h, &.{ "One wants money.", "Another wants money.", "\"from\":\"you\",\"text\":\"mine\"", "\"text\":\"Not answered: harness stopped.\"", "\"from\":\"harness\",\"text\":\"A forwarded message was not answered: harness stopped.\"" });
+    // and one at work then
+    try f.core.startWorker();
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "crook: once more", .forwarded = true });
+    try waitAsked(&f, 4);
+    try restart(&f);
+    h = try deskHistory(&f, "main");
+    try expectLacks(h, "crook");
+    try t.expectEqual(2, std.mem.count(u8, h, "\"text\":\"A forwarded message was not answered: harness stopped.\""));
+    try t.expectEqual(1, std.mem.count(u8, h, "\"from\":\"you\""));
 }
 
 test "history_marks_what_it_shows_of_a_forwarded_message" {

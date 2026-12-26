@@ -207,7 +207,9 @@ that harness never answered, because it stopped or was ended, has a line
 under it after the restart: "Not answered: harness stopped.", or "Not
 answered: harness stopped before you answered." where a question was open.
 A message that still waited in line is there too, with the first line under
-it; only a voice note that waited is not, since it has no words yet. Under
+it; only a voice note that waited is not, since it has no words yet. A
+message you forwarded is someone else's words: the desk shows only its
+answer, or "A forwarded message was not answered: harness stopped." Under
 what you stopped yourself it says "Stopped." What harness answered itself (an
 error, a limit, an empty answer) stands there again. Behind each of these
 lines stands what the run changed. A task's or trigger's run that harness's
