@@ -339,6 +339,11 @@
   // fields that are sentences
   var SENTENCE = { title: 1, text: 1, why: 1, detail: 1, note: 1 };
 
+  // the run a line is about: its own, or the one whose changes it put back
+  function about(l) {
+    return l.rid != null ? l.rid : l.event === "undo" && typeof l.run === "number" ? l.run : null;
+  }
+
   function spaced(k) {
     return k.replace(/_/g, " ").trim();
   }
@@ -422,6 +427,10 @@
     } else if (id === "chat stop") {
       Object.keys(left).forEach(drop);
       if (!Object.keys(left).length) of = "nothing was running";
+    } else if (id === "files undo") {
+      ["undone", "left"].forEach(function (k) {
+        if (typeof left[k] === "number") left[k] += left[k] === 1 ? " file" : " files";
+      });
     } else if (/^(chat|config) (context|conversation) /.test(id) && typeof left.name === "string") of = place(take("name"));
     else if (l.kind === "model") {
       of = take(left.model != null ? "model" : "provider");
@@ -508,10 +517,11 @@
       if (l.cut) add("cut at the model's output limit", false);
       if (l.steps != null) add(l.steps + TIE + (l.steps === 1 ? "step" : "steps"), false);
     }
-    var label = named(l.run, l.by || whose[l.rid]);
+    var rid = about(l);
+    var label = rid === l.run ? "" : named(l.run, l.by || whose[l.rid]);
     // (a schedule's own run that was started by hand names both)
     var by = l.started_by || l.by;
-    var meta = [when(l.time, true), l.kind === "task" ? NOUN.task : cap(l.kind), l.rid ? "Run" + TIE + l.rid : "", label, by ? (l.rid ? "started by " : "by ") + starter(by) : ""].filter(Boolean);
+    var meta = [when(l.time, true), l.kind === "task" ? NOUN.task : cap(l.kind), rid ? "Run" + TIE + rid : "", label, by ? (l.rid ? "started by " : "by ") + starter(by) : ""].filter(Boolean);
     var d = { l: l, what: what.join("") || cap(l.kind), of: of, meta: meta.join(SEP), names: [label] };
     var hay = [d.what, d.meta, l.kind, l.event || "", l.state || "", text(l.run)].join(" ");
     var read = plain(hay);
@@ -534,7 +544,7 @@
   }
 
   function matches(d, q) {
-    for (var i = 0; i < q.rids.length; i++) if (d.l.rid !== q.rids[i]) return false;
+    for (var i = 0; i < q.rids.length; i++) if (about(d.l) !== q.rids[i]) return false;
     return q.words.every(function (w) {
       return d.hay.indexOf(w) !== -1;
     });
@@ -826,9 +836,9 @@
 
   // is this line of the open run: its own, or a helper's it delegated
   function ofRun(l) {
-    if (l.rid == null || l.seq <= run.last) return false;
+    if (l.seq <= run.last) return false;
     if (l.seq === l.rid && l.parent != null && run.members[l.parent]) run.members[l.rid] = true;
-    return !!run.members[l.rid];
+    return !!run.members[about(l)];
   }
 
   function button(rid) {

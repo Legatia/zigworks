@@ -2778,6 +2778,9 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'app', event: 'approved', name: 'kitchen', version: '2' }, 'App approved: kitchen · version: 2 | App'],
     [{ kind: 'config', event: 'grant added', key: 'shell', until: Date.UTC(2026, 11, 21, 9) / 1000 }, 'Grant added: shell · until: 21 Dec 09:00 | Config'],
     [{ kind: 'something', event: 'new here', of_it: [1, 'two'], ok: false, none: null }, 'New here · of it: 1, two · ok: no | Something'],
+    // an undo is no line of the run whose changes it takes back, and says which run that is
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 3, left: 1 }, 'Undo · folders: notes · undone: 3 files · left: 1 file | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes, /', undone: 1, left: 0 }, 'Undo · folders: notes, / · undone: 1 file · left: 0 files | Files · Run 15'],
     // one name for a schedule: its own run by its name too, and the lines after the first, which don't say what started it
     [{ kind: 'task', name: 'check', event: 'done', sent: true }, 'Schedule done: check · sent: yes | Schedule'],
     [{ seq: 150, kind: 'turn', rid: 150, run: 'task check', by: 'schedule:check', text: 'Check them.' }, 'Check them. | Turn · Run 150 · Schedule: check · started by the schedule “check”'],
@@ -2798,7 +2801,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 2], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
@@ -2936,22 +2939,28 @@ await check('log/app.js: a line written after the page was drawn waits behind "N
   p.press(p.el('fresh'));
   eq(p.rows().length, 4, 'taken:');
   eq(p.count(), '4 lines', 'the run\'s count:');
+  // its changes put back: a line of its page too; another run's is not
+  p.st.lines.push(L(26, { kind: 'files', event: 'undo', run: 1, folders: 'notes', undone: 1, left: 0 }), L(27, { kind: 'files', event: 'undo', run: 19, folders: 'notes', undone: 2, left: 0 }));
+  await p.next();
+  eq(p.el('fresh').textContent, '1 new line', 'the undo of its changes waits:');
+  p.press(p.el('fresh'));
+  eq(plain(p.rows()[0].children[0].textContent), 'Undo · folders: notes · undone: 2 files · left: 0 files', 'and is on its page:');
   // "All lines": everything written meanwhile is there, the focus on the run that was open
   p.press(p.el('back'));
-  eq(p.rows().length, 12, 'all lines:');
+  eq(p.rows().length, 14, 'all lines:');
   eq(p.el('title').textContent, 'Lines, newest first', 'the heading:');
   eq(p.document.activeElement === p.runs()[0], true, 'the focus on the run that was open:');
   eq(p.runs().map((b) => b.getAttribute('aria-current')).join(','), 'false,false', 'no run is marked:');
   // a run that can't be read: what is shown stays, and the line says which
   p.st.runs = [...p.st.runs, { rid: 77, time: '2026-12-20T19:35:00Z', label: 'gone run', by: 'owner', conversation: 'main', parent: null, steps: null, end: '' }];
-  p.st.lines.push(L(26, { kind: 'config', event: 'reload' }));
+  p.st.lines.push(L(28, { kind: 'config', event: 'reload' }));
   await p.next();
   p.press(p.el('fresh'));
   await p.settle();
   p.press(p.runs()[2]);
   await p.settle();
   eq(p.el('lost').textContent, 'Not opened: no such run in the log.', 'a run that is not there:');
-  eq(p.rows().length, 13, 'the lines stay:');
+  eq(p.rows().length, 15, 'the lines stay:');
 });
 
 const named = (p) => p.runs().map((b) => b.getAttribute('data-rid')).join();

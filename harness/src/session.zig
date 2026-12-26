@@ -398,16 +398,26 @@ pub fn lastLines(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
     return out.items;
 }
 
-/// The lines of run `rid` and of the helpers it delegated, as they are.
+/// The run whose changes a line says were put back; null: it isn't an undo.
+fn undoes(v: jv.Value) ?u64 {
+    if (!std.mem.eql(u8, jv.str(jv.get(v, "event")) orelse "", "undo")) return null;
+    return std.math.cast(u64, jv.int(jv.get(v, "run")) orelse return null);
+}
+
+/// The lines of run `rid` and of the helpers it delegated, and those that
+/// say its changes were put back, as they are.
 pub fn raw(a: std.mem.Allocator, text: []const u8, rid: u64) ![]const u8 {
     const lines = try parse(a, text);
     const mine = try members(a, lines, rid);
     var out: std.ArrayList(u8) = .empty;
-    for (lines) |l| if (l.rid) |r| if (has(mine, r)) {
+    var found = false;
+    for (lines) |l| {
+        if (!has(mine, l.rid orelse undoes(l.v) orelse continue)) continue;
+        if (l.rid != null) found = true;
         try out.appendSlice(a, l.raw);
         try out.append(a, '\n');
-    };
-    return out.items;
+    }
+    return if (found) out.items else "";
 }
 
 /// `rid` and the rids of the helpers it delegated.
@@ -433,7 +443,8 @@ const HelperSum = struct { label: []const u8 = "", task: []const u8 = "", models
 /// Run `rid` in readable lines: the message it started with, each model
 /// call (tokens), each tool call (tool, argument cut to 80 bytes, the
 /// gate's decision and why, ok or error, output size), each helper in a
-/// line, its posts, how it ended. At most `max` bytes (0: all), then
+/// line, its posts, how it ended, and that its changes were put back. At
+/// most `max` bytes (0: all), then
 /// "harness log session RID shows all". Null: no such run in `text`.
 pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize) !?[]const u8 {
     const lines = try parse(a, text);
@@ -460,7 +471,15 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize) !?[]
     // a gate line that allowed a call: said with the tool's own line
     var pending: ?jv.Value = null;
     for (lines) |l| {
-        const r = l.rid orelse continue;
+        const r = l.rid orelse {
+            if (!has(mine, undoes(l.v) orelse continue)) continue;
+            const n = jv.int(jv.get(l.v, "undone")) orelse 0;
+            const left = jv.int(jv.get(l.v, "left")) orelse 0;
+            try out.print(a, "Undone: {d} file{s} in {s}", .{ n, if (n == 1) "" else "s", field(a, l.v, "folders") });
+            if (left > 0) try out.print(a, "; {d} left as {s}", .{ left, if (left == 1) "it is" else "they are" });
+            try out.append(a, '\n');
+            continue;
+        };
         if (helpers.get(r)) |hs| {
             if (r == l.seq) try out.print(a, "Helper {s}: {s} ({d} model calls, {d} tool calls; {s})\n", .{ hs.label, util.cut(hs.task, 80), hs.models, hs.tools, if (hs.end.len > 0) hs.end else "no end in the log" });
             continue;

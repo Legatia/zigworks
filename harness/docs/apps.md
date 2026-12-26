@@ -133,7 +133,9 @@ own lines behind it as "added by harness: …", its files, whom it went to and w
 it did not go; its other fields (how it was cut and handed over) are left out. A
 long text opened with "Show all" keeps its paragraphs; harness's own lines are
 one of them. A reply that is not whole says "cut at the model's output limit".
-No line is left out. The run of a schedule is
+No line is left out. The line of an undo names the run whose changes were put
+back ("Files · Run 15"), is found by `run 15` and stands on that run's page. The
+run of a schedule is
 "Schedule: NAME", of a goal "Goal: NAME", of a trigger "Trigger: NAME"; one
 you started by hand says "started by you". A run's title stands in quotation
 marks where it is the words of your own message. The filter looks at these
