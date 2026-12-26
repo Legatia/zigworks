@@ -2840,6 +2840,25 @@ await check('bidi.js: a long text of brackets, quotes, dashes or blanks takes no
   }
 });
 
+// (2 KB of a text is what a line of the log has at most: some 400 short lines, each one a name to look for)
+await check('bidi.js, log/app.js: a text of 400 short Hebrew lines takes no time, equal ones or each its own', async () => {
+  const letter = (i) => String.fromCharCode(0x5d0 + i % 22);
+  for (const [what, all] of [['equal', Array.from({ length: 400 }, () => '- \u05db\u05df')], ['different', Array.from({ length: 400 }, (_, i) => '- ' + letter(i) + letter(i / 22) + letter(i / 484) + '\u05db')]]) {
+    const text = all.join('\n');
+    let at = performance.now();
+    const said = bidi.line('Sent \u00b7 ' + text, 'label', all.concat(all));
+    let ms = performance.now() - at;
+    if (ms > 1000) throw new Error(what + ' ones took ' + Math.round(ms) + ' ms');
+    eq(said.split('\u2067').length - 1, 400, what + ' ones, each set apart:');
+    const p = await log({ lines: [L(1, { kind: 'send', event: 'sent', rid: 1, run: 'chat', by: 'owner', text })] });
+    at = performance.now();
+    p.type('s');
+    ms = performance.now() - at;
+    if (ms > 1000) throw new Error('the Log, a letter typed over ' + what + ' ones, took ' + Math.round(ms) + ' ms');
+    eq(p.rows().length, 1, 'the row, ' + what + ' ones:');
+  }
+});
+
 // Where a bubble of the desk names a file for more, the file is there and
 // has the part it is named for.
 await check("the desk's bubbles name files of docs/ that have what they are named for", () => {
