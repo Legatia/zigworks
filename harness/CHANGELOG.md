@@ -533,6 +533,8 @@ under `harness-vVERSION`.
   harness says after the answer comes below it.
 - Lately is hidden while it is empty, and the note under "Deny" says what a
   deny does.
+- Every line of Lately has its own words. With two or more, the older ones
+  showed the beginning of another line, with broken letters behind it.
 - In the Log every line says what it is about: an item by its number, title
   and answer, a model call by its model, a command as you typed it, a message
   with the "[check]" in front of it. Many said only their kind.

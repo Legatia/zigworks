@@ -23709,7 +23709,8 @@ pub const Core = struct {
         // Lately: the cards' own lines, newest first
         const Late = struct { at: i64, text: []const u8, conv: []const u8 };
         var late: std.ArrayList(Late) = .empty;
-        for (cards) |x| for (x.lately) |l| try late.append(a, .{ .at = l.at, .text = l.buf[0..l.len], .conv = x.name });
+        // (by pointer: the text stays a slice into the line's own bytes)
+        for (cards) |x| for (x.lately) |*l| try late.append(a, .{ .at = l.at, .text = l.buf[0..l.len], .conv = x.name });
         std.mem.sort(Late, late.items, {}, struct {
             fn lt(_: void, x: Late, y: Late) bool {
                 return x.at > y.at;
@@ -55105,6 +55106,38 @@ test "desk_only_refuses_shared_conversations" {
     try t.expectError(error.TelegramOff, f.core.deliverIn("family", "Dinner at 7."));
     try t.expect(std.mem.indexOf(u8, deskCall(&f, .GET, "history", "conv=main", "").body, "Dinner") == null);
     try expectHas(try logText(&f), "Telegram is off");
+}
+
+/// A topic that files `subject`, as Telegram would have made it.
+fn addSubject(f: *Fix, name: []const u8, title: []const u8, subject: []const u8, thread: i64) !void {
+    f.core.convs.mutex.lockUncancelable(t.io);
+    defer f.core.convs.mutex.unlock(t.io);
+    _ = try f.core.convs.add(.{ .name = name, .title = title, .subject = subject, .chat = 42, .thread = thread });
+}
+
+test "desk_state_each_line_of_lately_has_its_own_words" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    try addSubject(&f, "house", "House", "house", 901);
+    const lines = [_][]const u8{
+        "Boiler: 1.2 bar.",
+        "Gas meter read at 07:00: 4312 m3, 18 more than last week.",
+        "Heat off.",
+    };
+    for (lines) |l| f.core.noteSent("house", l);
+    const v = jv.parse(f.e.arena.allocator(), deskCall(&f, .GET, "state", "", "").body) orelse return error.TestUnexpectedResult;
+    const late = jv.arr(jv.get(v, "lately")) orelse return error.TestUnexpectedResult;
+    try t.expectEqual(lines.len, late.len);
+    for (lines) |l| {
+        for (late) |x| {
+            if (std.mem.eql(u8, l, jv.str(jv.get(x, "text")).?)) break;
+        } else {
+            std.debug.print("not in lately: {s}\n", .{l});
+            return error.TestUnexpectedResult;
+        }
+    }
+    for (late) |x| try t.expectEqualStrings("house", jv.str(jv.get(x, "conv")).?);
 }
 
 test "desk_alone_a_start_warning_reaches_the_desk" {
