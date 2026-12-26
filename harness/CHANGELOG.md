@@ -76,6 +76,8 @@ under `harness-vVERSION`.
   under it in the desk's chat after the restart: "Not answered: harness
   stopped.", or "Not answered: harness stopped before you answered." where a
   question was open. It stood there without a word.
+- A helper's task no longer stands in the desk's chat as your message after a
+  restart.
 - Quiet hours like 07:00-07:00 are refused with "The two times are the
   same.", in Settings and with `/quiet`. A model's name that is too long says
   that: "A model's name is up to 100 characters."

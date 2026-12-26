@@ -22541,11 +22541,10 @@ pub const Core = struct {
             const when = util.parseIso(jv.str(jv.get(v, "time")) orelse "") orelse continue;
             if (kind == .turn) {
                 if (jv.get(v, "steps") != null) going.end(v);
-                const by = jv.str(jv.get(v, "by")) orelse continue;
-                if (!std.mem.eql(u8, by, "owner")) {
-                    going.helper(v);
-                    continue;
-                }
+                // a helper's task is the model's words, though the run is
+                // by who its parent's is by
+                if (going.helper(v)) continue;
+                if (!std.mem.eql(u8, jv.str(jv.get(v, "by")) orelse "", "owner")) continue;
                 const conv = jv.str(jv.get(v, "conversation")) orelse continue;
                 const words = jv.str(jv.get(v, "text")) orelse continue;
                 if (c.convPrivate(conv) or !c.deskShows(conv)) continue;
@@ -22621,9 +22620,12 @@ pub const Core = struct {
             u.list.append(u.a, m) catch {};
         }
 
-        fn helper(u: *Unanswered, v: std.json.Value) void {
-            const i = u.of(num(v, "parent")) orelse return;
-            u.list.items[i].rids.append(u.a, num(v, "rid")) catch {};
+        /// A helper's first line names the run it works for: whether it is one.
+        fn helper(u: *Unanswered, v: std.json.Value) bool {
+            const parent = num(v, "parent");
+            if (parent == 0) return false;
+            if (u.of(parent)) |i| u.list.items[i].rids.append(u.a, num(v, "rid")) catch {};
+            return true;
         }
 
         fn inbox(u: *Unanswered, v: std.json.Value, ev: []const u8) void {
@@ -54842,6 +54844,47 @@ test "desk_alone_a_message_the_stop_left_unanswered_says_so_after_the_restart" {
     h = try deskHistory(&f, "main");
     try expectOrder(h, &.{ "\"text\":\"M3\"", stopped, "\"text\":\"M4\"", asked, "\"text\":\"M5\"", asked, "\"text\":\"M6\"", stopped });
     try t.expectEqual(4, std.mem.count(u8, h, "\"text\":\"Not answered"));
+}
+
+test "desk_alone_a_helpers_task_is_no_message_after_the_restart" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const stopped = "\"from\":\"harness\",\"text\":\"Not answered: harness stopped.\"";
+    const late = "{\"delay_ms\":4000," ++ (comptime model.textReply("Late."))[1..];
+    // a helper that ended before harness stopped
+    try f.e.script(1, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"find a\"}]}"));
+    try f.e.script(2, model.textReply("a is here"));
+    try f.e.script(3, late);
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    try waitAsked(&f, 3);
+    try reopenAlone(&f, null);
+    var h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ "\"from\":\"you\",\"text\":\"M1\"", stopped });
+    try t.expect(std.mem.indexOf(u8, h, "find a") == null);
+    // a helper at work when it stops
+    try f.core.startWorker();
+    try f.e.script(4, model.toolReply("tu_2", "delegate", "{\"tasks\":[{\"task\":\"find b\"}]}"));
+    try f.e.script(5, late);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M2\"}");
+    try waitAsked(&f, 5);
+    try reopenAlone(&f, null);
+    h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ "\"text\":\"M1\"", stopped, "\"from\":\"you\",\"text\":\"M2\"", stopped });
+    try t.expect(std.mem.indexOf(u8, h, "find b") == null);
+    // the message's own question, after a helper that ended
+    try f.core.startWorker();
+    try f.e.script(6, model.toolReply("tu_3", "delegate", "{\"tasks\":[{\"task\":\"find c\"}]}"));
+    try f.e.script(7, model.textReply("c is here"));
+    try f.e.script(8, model.toolReply("tu_4", "shell", "{\"command\":\"echo hi\"}"));
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M3\"}");
+    _ = try waitDesk(&f, "state", "", "{\"key\":\"once\"");
+    try reopenAlone(&f, null);
+    h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ "\"text\":\"M2\"", stopped, "\"text\":\"M3\"", "\"text\":\"Not answered: harness stopped before you answered.\"" });
+    try t.expect(std.mem.indexOf(u8, h, "find c") == null);
+    try t.expectEqual(3, std.mem.count(u8, h, "\"text\":\"Not answered"));
 }
 
 /// Waits for the model's `n`th request.
