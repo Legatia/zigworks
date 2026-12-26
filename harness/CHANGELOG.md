@@ -130,7 +130,8 @@ under `harness-vVERSION`.
   there; the gate still takes it for the schedule's.
 - A conversation's run is called by the first words of its message in the
   log's page, in `harness log runs` and on the desk's card, where every one
-  was "chat"; a private conversation's is "Private message".
+  was "chat"; a private conversation's is "Private message". A character that
+  nobody sees or that turns text round is written as its code there.
 - The log's lines about an item have its title and the answer ("allowed
   once"), where they had its number, and a model call's has the model's name
   beside the provider's.

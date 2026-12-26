@@ -8,6 +8,7 @@ const jv = @import("jv.zig");
 const util = @import("util.zig");
 const outside_mod = @import("outside.zig");
 const masks_mod = @import("masks.zig");
+const askshow = @import("askshow.zig");
 const Io = std.Io;
 
 /// One run, from its lines in the log.
@@ -149,7 +150,8 @@ fn firstWords(a: std.mem.Allocator, text: []const u8) ![]const u8 {
             }
             const from = i;
             while (i < line.len and line[i] > ' ' and line[i] != 0x7f) i += 1;
-            const word = line[from..i];
+            // (what nobody sees, or turns text round, as its code)
+            const word = try askshow.visible(a, line[from..i]);
             const n = lettersOf(word);
             const gap: usize = if (letters > 0) 1 else 0;
             if (letters + gap + n > title_max) {
@@ -157,7 +159,13 @@ fn firstWords(a: std.mem.Allocator, text: []const u8) ![]const u8 {
                 if (letters == 0) {
                     var end: usize = 0;
                     var k: usize = 0;
-                    while (k < title_max) : (k += 1) end += letterLen(word[end..]);
+                    while (end < word.len) {
+                        const code = codeLen(word[end..]);
+                        const wide = @max(code, 1);
+                        if (k + wide > title_max) break;
+                        end += if (code > 0) code else letterLen(word[end..]);
+                        k += wide;
+                    }
                     try out.appendSlice(a, word[0..end]);
                 }
                 try out.appendSlice(a, "…");
@@ -170,6 +178,12 @@ fn firstWords(a: std.mem.Allocator, text: []const u8) ![]const u8 {
         if (out.items.len > 0) return out.items;
     }
     return "";
+}
+
+/// The length of the code `s` starts with (`\u{202E}`, `\x{FF}`); 0: none.
+fn codeLen(s: []const u8) usize {
+    if (!std.mem.startsWith(u8, s, "\\u{") and !std.mem.startsWith(u8, s, "\\x{")) return 0;
+    return (std.mem.indexOfScalar(u8, s[0..@min(s.len, 12)], '}') orelse return 0) + 1;
 }
 
 fn letterLen(s: []const u8) usize {
@@ -588,6 +602,10 @@ test "a_conversations_run_is_titled_by_the_first_words_of_its_message" {
         .{ "https://example.com/żżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżż", "https://example.com/żżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżż…" },
         // nothing a terminal would act on
         .{ "a\x1b[31m b\x07", "a [31m b" },
+        // what nobody sees, or turns text round, as its code, never cut
+        .{ "a\u{202E}b \u{9b}31m \u{200b}c", "a\\u{202E}b \\u{009B}31m \\u{200B}c" },
+        .{ "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u{202E}yyyy", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…" },
+        .{ "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u{202E}yyyy", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\u{202E}yy…" },
         // no words: the log's name
         .{ " \n ", "chat" },
     }) |x| try t.expectEqualStrings(x[1], try (Start{ .label = "chat", .by = "owner", .text = x[0] }).title(a, null));
