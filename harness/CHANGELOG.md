@@ -471,13 +471,19 @@ under `harness-vVERSION`.
   than 100 of them it stayed, whatever you pressed.
 - A run that ended, or was cut off when harness stopped, no longer says
   "Running" in a Log that was left open.
+- In the Log a run's title stands in quotation marks where it is the words of
+  your own message, as it does on the desk.
 - Back or Forward to a run while harness isn't answering opens it by itself
-  once harness is back.
+  once harness is back, unless you have typed in the filter or pressed
+  something else since.
 - Files and the Log stand where you left them when you come back from another
-  page. In Files, Back to a folder whose file is gone puts the focus on the
-  row in its place; it was on "Workspace", out of view.
+  page: the Log at the line or run you were reading, whatever was written
+  meanwhile, with the filter's words and all runs if they were shown. In
+  Files, Back to a folder whose file is gone puts the focus on the row in its
+  place; it was on "Workspace", out of view.
 - Files reads the open folder or file again when you come back to it, and
-  every 20 seconds while you see it. What you read stays in its place.
+  every 20 seconds while you see it. What you read stays in its place, and a
+  screen reader is told only of what you opened yourself.
 - In the Log and in Files a list drawn in a hidden window takes no press at
   the moment the window is back: its half second counts from the first frame
   you see.

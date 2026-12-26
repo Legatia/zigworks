@@ -102,24 +102,40 @@ A run opened in Log leaves its list of runs as it is; those that started
 since wait behind "1 new run". A run of the list that ended, or was cut off
 by a restart, says so in its own row. A run or a file the page's address
 names (Back, Forward, a reload) that could not be read because harness did
-not answer is asked for again until it does. Both stand where they were
-left when an address is come back to, over a load of the page too. Where the
-row that was opened is gone by then, the focus is on the one in its place.
+not answer is asked for again until it does. In Log it is let go of as soon as
+you go elsewhere: by typing in the filter, by pressing another run, or by "All
+lines". The address then names what the page shows, and nothing opens by
+itself over what you typed.
+
+**Where Log and Files stand** when an address is come back to, by Back,
+Forward or a load of the page: where it was left. Log keeps the line or the
+run at the top of the window by its number, the filter's words and whether all
+runs are shown, so lines written meanwhile move nothing; if that line is no
+longer there, the nearest newer one stands in its place. It keeps them in the
+browser's history, not in the address. Files keeps how far the page was
+scrolled. A key, a press or a scroll of yours before the page is there ends the
+going back. Where the row that was opened is gone by then, the focus is on the
+one in its place.
 
 **What is open in Files** is read again when the page is shown again, and
 every 20 s in sight. Rows and lines that are there still stay where they are,
 with the focus. A file or folder that is gone is said ("Not shown: no such
-file or folder.") over what was read of it. A path the app may not read is not
-asked for again by itself: each such call is a line of the log.
+file or folder.") over what was read of it. A screen reader announces what your
+own press brought, not what such a reading finds. A path the app may not read
+is not asked for again by itself: each such call is a line of the log. An
+answer that isn't there after a minute is given up, and asked for again.
 
 **What Log says of a line.** Its event and what it is about, then its other
 fields by their names in the log: an item by its number, title and answer, a
 model call by its model, a command as typed, a message with what stood in
-front of it ("[check]"). A reply that is not whole says "cut at the model's
-output limit". No line is left out. The run of a schedule is
+front of it ("[check]"). Of a message that was sent it says the text, its
+files, whom it went to and why it did not go; its other fields (how it was cut
+and handed over) are left out. A reply that is not whole says "cut at the
+model's output limit". No line is left out. The run of a schedule is
 "Schedule: NAME", of a goal "Goal: NAME", of a trigger "Trigger: NAME"; one
-you started by hand says "started by you". The filter looks at these words and at the log's own kind and
-event.
+you started by hand says "started by you". A run's title stands in quotation
+marks where it is the words of your own message. The filter looks at these
+words, without the marks, and at the log's own kind and event.
 
 These pages and the built-in apps are set in the desk's fonts, served
 beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,
