@@ -2626,6 +2626,8 @@ function logLaid(p, win) {
   win.end = () => Math.max(0, at().lines + sum(lines, lines.children.length, 50) + 60 - win.innerHeight);
   p.document.placeOf = (e) => {
     const box = (top, h) => ({ top: top - win.scrollY, bottom: top - win.scrollY + h, left: 0, right: 800 }), y = at();
+    // (a row taken out of the page measures nothing)
+    for (let x = e; x; x = x.parentNode) if (x.tagName === 'LI' && !x.parentNode) return { top: 0, bottom: 0, left: 0, right: 0 };
     for (const [list, from, usual] of [[runs, 40, 60], [lines, y.lines, 50]]) {
       if (e === list) return box(from, sum(list, list.children.length, usual));
       for (let x = e; x; x = x.parentNode) if (x.parentNode === list) { const i = list.children.indexOf(x); return box(from + sum(list, i, usual), height(x, usual)); }
@@ -3596,6 +3598,31 @@ await check('log/app.js: the check names the line it found with its time, and "l
   // what stands there can't be read as lines: the line before it, found by its number like the others
   eq(/^the log can't be read after line 4711 \(19.Dec.*\d\d:\d\d:36\)\.$/.test(await check({ broken_at: 4712, after: true, line: old })), true, 'the line before: ' + says());
   eq(shown().join('|') + ' ' + p.el('state').textContent, 'Workflow started: trips-3 1 line', 'and it is there:');
+});
+
+await check('log/app.js: "Verify the log" again with "line N" in the filter: the row at hand stays where it is, and the focus in it', async () => {
+  const again = async (then, line = 51) => {
+    const win = framed(), p = await log(longLog(), '', win), old = (seq) => L(seq, { kind: 'tool', tool: 'read_file', arg: 'x'.repeat(700) });
+    p.high = (li) => (li.parentNode === p.el('lines') ? 1500 : 0);
+    p.st.verify = { ok: false, lines: 191, missing: false, wrote: 191, broken_at: 51, line: old(51) };
+    p.press(p.el('verify'));
+    await p.settle();
+    p.type('line 51');
+    eq(p.rows().length + ' ' + !!p.rows()[0].querySelector('.more'), '1 true', 'its row:');
+    p.later(600);
+    p.st.verify = { ...p.st.verify, line: old(line) };
+    p.press(p.el('verify'));
+    then(p, win);
+    const top = p.rows()[0].getBoundingClientRect().top, y = win.scrollY;
+    await p.settle();
+    const row = p.rows()[0];
+    return (row ? row.getBoundingClientRect().top - top : 'no row') + ' ' + (win.scrollY - Math.min(y, win.end())) + (row && p.document.activeElement === row.querySelector('.more') ? ' focus' : '');
+  };
+  eq(await again((p, win) => { win.scrollTo(0, 300); p.document.hovered = p.rows()[0]; }), '0 0', 'the pointer on it:');
+  eq(await again((p, win) => { win.scrollTo(0, 300); p.rows()[0].querySelector('.more').focus({ preventScroll: true }); }), '0 0 focus', 'the focus on its "Show all":');
+  eq(await again((p, win) => win.scrollTo(0, 900)), '0 0', 'no run in view:');
+  // (the page is shorter then: it stands at its end)
+  eq(await again((p, win) => win.scrollTo(0, 900), 52), 'no row 0', 'the check names another one, which was not asked for:');
 });
 
 await check('log/app.js: with harness gone before anything was read it says so once, as Files does, and then what it reads', async () => {

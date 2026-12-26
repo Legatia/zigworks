@@ -816,15 +816,34 @@
     win.scrollBy(0, by);
     stoodAt += win.scrollY - y;
   }
+  // `e`, a line's row or its "Show all", to be asked for later: once the lines
+  // are drawn anew it is the same of that line's new row (null: the line is not
+  // shown any more). What is no part of a line stays itself.
+  function lasting(e) {
+    var old = made.filter(function (m) {
+      return e && m.li.contains(e);
+    })[0];
+    return function () {
+      if (!old || lines.contains(e)) return e;
+      var m = made.filter(function (m) {
+        return m.d.l.seq === old.d.l.seq;
+      })[0];
+      return (m && (e === old.li ? m.li : m.more)) || null;
+    };
+  }
   // The row the reader is at (under the pointer, with the focus in view, else
   // the first in view) stays where it is in the window, whatever `change` does
-  // to the others.
+  // to the others, and the focus in the row it is in.
   function held(change) {
     var at = win && (runs.querySelector("li:hover") || lines.querySelector("li:hover") || focused(runs) || focused(lines) || (win.scrollY > 0 ? first() : null));
     var was = at ? at.getBoundingClientRect().top : 0;
+    var on = document.activeElement;
     var stood = places();
+    var its = [at, on].map(lasting);
     change();
+    at = its[0]();
     if (at) shift(at.getBoundingClientRect().top - was);
+    if (its[1]() !== on && its[1]()) its[1]().focus({ preventScroll: true });
     moved(stood);
   }
   // Where the runs and the page's buttons stand in the window, and the hold
