@@ -2784,6 +2784,12 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'tool', rid: 150, run: 'task check', tool: 'read_file', arg: 'a.md' }, 'read_file · arg: a.md | Tool · Run 150 · Schedule: check'],
     // started by hand; a reply that is not whole says so
     [{ seq: 160, kind: 'turn', rid: 160, run: 'task check', by: 'schedule:check', started_by: 'owner', text: 'Check them.' }, 'Check them. | Turn · Run 160 · Schedule: check · started by you'],
+    // what a workflow waits on and which call of a worker was judged; an older log has both as a second `kind`
+    [{ kind: 'workflow', instance: 'trips#3', event: 'wait', step: 'choose', waits_on: 'item', item: 16 }, 'Workflow waits: trips#3 · step: choose · waits on: item · item: 16 | Workflow'],
+    [{ kind: 'item', instance: 'trips#3', event: 'wait', step: 'choose', item: 16 }, 'Workflow waits: trips#3 · step: choose · item: 16 · waits on: item | Workflow'],
+    [{ kind: 'timer', instance: 'nap#1', event: 'wait', step: 'rest', until: Date.UTC(2026, 11, 21, 9) / 1000 }, 'Workflow waits: nap#1 · step: rest · until: 21 Dec 09:00 · waits on: timer | Workflow'],
+    [{ kind: 'gate', run: 'job 4', by: 'job:4', agent: 'coder', tool: 'worker', call: 'edit', decision: 'deny', why: 'out of its copy', arg: 'notes/a.md' }, 'worker · call: edit · decision: deny · why: out of its copy · arg: notes/a.md | Gate · job 4 · by the job “4”'],
+    [{ kind: 'edit', run: 'job 4', by: 'job:4', agent: 'coder', tool: 'worker', decision: 'deny', why: 'out of its copy', arg: 'notes/a.md' }, 'worker · call: edit · decision: deny · why: out of its copy · arg: notes/a.md | Gate · job 4 · by the job “4”'],
     [{ kind: 'turn', rid: 160, run: 'task check', answer: 'The first of the', cut: true, steps: 1 }, "answered: The first of the · cut at the model's output limit · 1 step | Turn · Run 160 · Schedule: check"],
   ];
   for (const [l, said] of lines) eq(await say(l), said, l.kind + ' ' + (l.event || '') + ':');
@@ -2792,7 +2798,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });

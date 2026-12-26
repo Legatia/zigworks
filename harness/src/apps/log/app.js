@@ -330,6 +330,7 @@
     "trigger start": "started",
     "workflow end": "ended",
     "workflow start": "started",
+    "workflow wait": "waits",
   };
   // what a line is about: the first of these it has
   var ABOUT = ["title", "name", "text", "skill", "command", "key", "signal", "preset", "server", "instance"];
@@ -498,7 +499,7 @@
     var of;
     if (l.event || /^(brief|job|model|recovered)$/.test(l.kind)) of = told(l, add);
     else {
-      ["tool", "decision", "why", "name", "arg", "output", "text"].forEach(function (k) {
+      ["tool", "call", "decision", "why", "name", "arg", "output", "text"].forEach(function (k) {
         if (l[k] != null && l[k] !== "") add(k === "tool" || k === "text" ? text(l[k]) : k + ": " + text(l[k]), k === "why" || k === "text");
       });
       // a run's last line: its answer, or why it ended without one
@@ -948,8 +949,17 @@
   // the list as read may not say it yet, and never does of a run that is older
   // by then than the newest it holds.
   // Its first line has what started it, the lines after it only its label.
+  // An older log's waiting workflow and call of a worker have a second
+  // `kind`, and that is the one read here: what it waits on, which call.
+  function mended(l) {
+    var as = l.event === "wait" && l.instance != null && l.kind !== "workflow" ? ["waits_on", "workflow"] : l.tool === "worker" && l.decision != null && l.kind !== "gate" ? ["call", "gate"] : null;
+    if (!as) return;
+    l[as[0]] = l.kind;
+    l.kind = as[1];
+  }
   function learn(got) {
     got.forEach(function (l) {
+      mended(l);
       if (l.rid != null && l.seq === l.rid) whose[l.rid] = l.by;
       if (l.kind === "turn" && l.rid != null && l.steps != null) ends[l.rid] = { end: l.ended_by || "answered", steps: l.steps, running: false };
     });

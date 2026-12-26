@@ -62,7 +62,8 @@ words, or `run N`). A poll's reads are lines of a
 run labelled `poll NAME`, by `trigger:NAME`, with no definition. Workflows
 are lines of kind `workflow` (`instance` NAME#N, `event`): `start` (by,
 agent, input), `step` (step, try, ok, 200 bytes of result, the step run's
-`rid`, `by`, `conversation`), `wait`, `event`, `inbox` (item, answer),
+`rid`, `by`, `conversation`), `wait` (step, `waits_on`: `timer`,
+`event`, `item`, `retry` or `day`), `event`, `inbox` (item, answer),
 `retry`, `resume` (why), `paused`, `end` (status, why), `stopped`, and
 by `name`: `queued` (a start waits in line), `dropped` (a start in line
 its `start` no longer names), `saved` (`by`, `agent`, `item`, `sha256`)

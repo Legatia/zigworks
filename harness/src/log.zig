@@ -167,13 +167,15 @@ pub const Log = struct {
     /// and optionals. When `private`, string fields other than the labels
     /// (`tool`, `decision`, `why`, `run`, `conversation`, `by`, `agent`,
     /// `to`, `event`, `instance`, `step`) are stored as their size and
-    /// keyed hash only.
+    /// keyed hash only. A field named like one of the line's own does not
+    /// compile: of two with one name a reader sees only the last.
     pub fn write(l: *Log, kind: Kind, private: bool, fields: anytype) !void {
         _ = try l.writeSeq(kind, private, fields);
     }
 
     /// `write`; returns the line's seq, for a later line to name it.
     pub fn writeSeq(l: *Log, kind: Kind, private: bool, fields: anytype) !u64 {
+        comptime oneOfEach(@TypeOf(fields), false);
         return l.writeLine(kind, private, null, fields);
     }
 
@@ -182,6 +184,7 @@ pub const Log = struct {
     /// then `fields` as `write` writes them.
     /// Returns the line's seq (a run's id is its first line's).
     pub fn writeRun(l: *Log, kind: Kind, private: bool, tag: Tag, fields: anytype) !u64 {
+        comptime oneOfEach(@TypeOf(fields), true);
         return l.writeLine(kind, private, tag, fields);
     }
 
@@ -244,6 +247,21 @@ pub const Log = struct {
         return seq;
     }
 };
+
+/// Whether `name` is one of a line's own fields; `of_run`: of a run's line.
+/// (`queued` is free: only the run of a message has it, and a trigger's poll
+/// counts its events by that name.)
+fn isOwn(name: []const u8, of_run: bool) bool {
+    for ([_][]const u8{ "seq", "time", "kind", "prev" }) |n| if (std.mem.eql(u8, n, name)) return true;
+    if (!of_run or std.mem.eql(u8, name, "queued")) return false;
+    for ([_][]const u8{"rid"} ++ comptime std.meta.fieldNames(Tag)) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
+}
+
+fn oneOfEach(comptime T: type, comptime of_run: bool) void {
+    @setEvalBranchQuota(20_000);
+    for (@typeInfo(T).@"struct".field_names) |n| if (isOwn(n, of_run)) @compileError("a log line has a `" ++ n ++ "` of its own: name the field otherwise");
+}
 
 /// What every line of a run carries (`Log.writeRun`).
 pub const Tag = struct {
@@ -431,6 +449,15 @@ const t = std.testing;
 fn tmpPath(tmp: *t.TmpDir, a: std.mem.Allocator) ![]u8 {
     const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
     return std.fs.path.join(a, &.{ dir, "actions.jsonl" });
+}
+
+test "a_field_named_like_one_of_the_lines_own_is_refused" {
+    inline for (.{ "seq", "time", "kind", "prev" }) |n| try std.testing.expect(isOwn(n, false));
+    inline for (.{ "run", "by", "agent" }) |n| {
+        try std.testing.expect(!isOwn(n, false));
+        try std.testing.expect(isOwn(n, true));
+    }
+    try std.testing.expect(!isOwn("event", true));
 }
 
 test "lines_chain_and_verify" {

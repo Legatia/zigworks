@@ -16242,7 +16242,7 @@ pub const Core = struct {
             }
             const allowed = eql(u8, decision, "allow");
             if (!allowed) w.refused += 1;
-            c.log.write(.gate, w.private, .{ .run = w.label, .by = w.who.by, .agent = w.who.agent, .tool = "worker", .kind = call.kind, .decision = decision, .why = why, .arg = util.cut(subject, 2000) }) catch {};
+            c.log.write(.gate, w.private, .{ .run = w.label, .by = w.who.by, .agent = w.who.agent, .tool = "worker", .call = call.kind, .decision = decision, .why = why, .arg = util.cut(subject, 2000) }) catch {};
             return allowed;
         }
     };
@@ -24674,7 +24674,7 @@ const InstRun = struct {
                 try r.save();
                 const wt = r.st.wait;
                 r.journal(.{ .step = s.name, .try_n = try_n, .event = "wait", .text = try std.fmt.allocPrint(r.a, "{s}{s}", .{ @tagName(wt.kind), if (wt.item != 0) try std.fmt.allocPrint(r.a, " item {d}", .{wt.item}) else "" }) });
-                r.c.log.write(.workflow, false, .{ .instance = r.id, .event = "wait", .step = s.name, .kind = @tagName(wt.kind), .until = if (wt.until != 0) @as(?i64, wt.until) else null, .item = if (wt.item != 0) @as(?u64, wt.item) else null, .trigger = if (wt.trigger.len > 0) @as(?[]const u8, wt.trigger) else null }) catch {};
+                r.c.log.write(.workflow, false, .{ .instance = r.id, .event = "wait", .step = s.name, .waits_on = @tagName(wt.kind), .until = if (wt.until != 0) @as(?i64, wt.until) else null, .item = if (wt.item != 0) @as(?u64, wt.item) else null, .trigger = if (wt.trigger.len > 0) @as(?[]const u8, wt.trigger) else null }) catch {};
                 return false;
             },
             .ok => |value| {
@@ -25278,7 +25278,7 @@ const InstRun = struct {
             r.st.wait = .{ .kind = .day, .until = until, .since = r.c.now() };
             try r.save();
             r.journal(.{ .step = s.name, .try_n = r.st.try_n, .event = "wait", .text = "agent steps a day are used up: tomorrow" });
-            r.c.log.write(.workflow, false, .{ .instance = r.id, .event = "wait", .step = s.name, .kind = "day", .until = until }) catch {};
+            r.c.log.write(.workflow, false, .{ .instance = r.id, .event = "wait", .step = s.name, .waits_on = "day", .until = until }) catch {};
             return .later;
         }
         return .{ .go = def };
@@ -36206,6 +36206,8 @@ test "workflow_commands_list_show_start_stop_resume_rm" {
     try expectHas(shown, "nap#1: at rest, waits until ");
     try expectHas(shown, " start rest (1)");
     try expectHas(shown, " wait rest (1): timer");
+    // (what it waits on under a name of its own: the line has one `kind`)
+    try expectHas(try logText(&f), "\"kind\":\"workflow\",\"instance\":\"nap#1\",\"event\":\"wait\",\"step\":\"rest\",\"waits_on\":\"timer\",\"until\":");
     try t.expectEqualStrings("Stopped nap#1.", try f.core.command(a, "/workflow stop nap#1"));
     try t.expectEqual(wstate.Status.stopped, (try instState(&f, "nap#1")).status);
     try expectHas(try f.core.command(a, "/workflow resume nap#1"), "nap#1 is not paused, nor failed with a step to run again.");
@@ -57089,7 +57091,7 @@ test "a_worker_does_a_job_in_a_copy_and_its_changes_wait_for_the_owner" {
     try f.rec.waitFor("copy (try): 1 written, 0 removed.");
     try t.expectEqualStrings("written by the worker\n", try Io.Dir.cwd().readFileAlloc(t.io, out_txt, a, .unlimited));
     const lt = try logText(&f);
-    try expectHas(lt, "\"tool\":\"worker\",\"kind\":\"execute\",\"decision\":\"deny\"");
+    try expectHas(lt, "\"tool\":\"worker\",\"call\":\"execute\",\"decision\":\"deny\"");
     try expectHas(lt, "\"arg\":\"rm -rf build\"");
     try expectHas(lt, "\"state\":\"usage\",\"worker\":\"fake\",\"calls\":1,\"asked\":1,\"refused\":1,\"tokens\":1234");
     try expectHas(try f.core.jobsDir().readJournal(a, 1, 8192), "tokens 1234, cost 0.2500 USD");
@@ -57246,7 +57248,7 @@ test "a_workers_command_the_rules_allow_is_let_through" {
     try t.expect(std.mem.indexOf(u8, st.answer, "refused") == null);
     // nothing changed in its copy: no item, and the copy is gone
     try t.expectEqual(0, f.rec.count("BUTTONS Copy"));
-    try expectHas(try logText(&f), "\"tool\":\"worker\",\"kind\":\"execute\",\"decision\":\"allow\"");
+    try expectHas(try logText(&f), "\"tool\":\"worker\",\"call\":\"execute\",\"decision\":\"allow\"");
 }
 
 test "a_worker_that_is_not_signed_in_fails_the_job_with_the_command_that_signs_it_in" {

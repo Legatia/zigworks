@@ -572,6 +572,9 @@ under `harness-vVERSION`.
 - "Verify the log" says when lines are missing from the end of the log, or all
   of it, and how many are left. It said that all lines were as harness wrote
   them.
+- In the Log a workflow that waits is a line of kind "Workflow" ("Workflow
+  waits: trips#3 · waits on: item"), and a refused call of a job's worker one
+  of kind "Gate"; the filter finds them by those words, in older logs too.
 - A log whose last lines are gone when harness starts gets a line that says so,
   and harness says it in main. Before, the notice sent you to
   `harness log verify`, which found nothing by then.
