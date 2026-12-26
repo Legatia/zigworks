@@ -97,6 +97,8 @@ under `harness-vVERSION`.
   goal, or with the message of an item that closes to make room for a new
   one. Nor does a `/setup` wait while Telegram takes its time with what
   another one says, or a change of the settings with an upgrade's notice.
+- A `/setup home` or `/setup calendar` with its program's path in
+  config.ini no longer fails when the settings are reloaded while it reads.
 - [Looks right] writes only what its own message showed. Tapped while a
   second `/setup home` or `/setup calendar` was still being read, it wrote
   that one's file, which you hadn't seen. Turn on of a routine whose times or

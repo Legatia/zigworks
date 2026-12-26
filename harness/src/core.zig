@@ -19829,9 +19829,10 @@ pub const Core = struct {
     }
 
     /// homemcp or carcloud: `[butler] homemcp =` (or `carcloud =`), else
-    /// next to harness, else on PATH; null: not found.
+    /// next to harness, else on PATH; null: not found. A copy: `set` is
+    /// config.ini's own text, freed by a reload while the step waits.
     fn findProgram(c: *Core, a: std.mem.Allocator, name: []const u8, set: []const u8) ?[]const u8 {
-        return util.findProgram(c.io, a, name, set, c.exe_dir, c.path_var);
+        return a.dupe(u8, util.findProgram(c.io, a, name, set, c.exe_dir, c.path_var) orelse return null) catch null;
     }
 
     /// Runs `argv` with PATH, HOME, the system's variables and `secret`
@@ -39099,6 +39100,49 @@ test "looks_right_on_a_calendar_while_another_is_read_writes_neither" {
     try f.core.store.?.put(t.io, "caldav", fake_cal_t.test_secret);
     try t.expectEqualStrings("", try f.core.command(f.e.arena.allocator(), "/setup calendar https://caldav.example.com owner"));
     try answerWhileDiscovering(&f, p, "setup calendar", "/setup calendar https://dav.example.org owner", "calendar.ini", "\nurl = https://dav.example.org\n");
+}
+
+/// Setup step `text` hangs in Telegram on "Reading"; the settings are read
+/// again meanwhile, and the step goes on with its program.
+fn reloadedWhileReading(f: *Fix, text: []const u8) !void {
+    var hang: Recorder.Hang = .{ .text = "Reading " };
+    f.rec.hang = &hang;
+    defer f.rec.hang = null;
+    var w: Writing = .{ .f = f, .text = text };
+    const th = try std.Thread.spawn(.{}, Writing.run, .{&w});
+    const got = blk: {
+        defer hang.letGo();
+        hang.waitHanging() catch |e| break :blk e;
+        break :blk f.core.reload();
+    };
+    th.join();
+    outDone(f);
+    try t.expectEqualStrings("Settings reloaded.", try got);
+}
+
+test "a_reload_while_a_setup_step_says_it_reads_leaves_it_its_program" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // a shell script plays the program
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const p = try SlowProgram.init(&f, "http://127.0.0.1:8123");
+    try withSetup(&f, true, false, p.path);
+    // config.ini's own text goes with a reload: what is found is a copy
+    const set = f.core.cfg.butler.homemcp;
+    const found = f.core.findProgram(a, "homemcp", set).?;
+    try t.expectEqualStrings(p.path, found);
+    try t.expect(found.ptr != set.ptr);
+    try reloadedWhileReading(&f, "/setup home http://127.0.0.1:8123");
+    try f.rec.waitFor("BUTTONS I found 7 devices");
+    try t.expectEqual(Core.Took.taken, f.core.answerItem(openRunId(&f, "setup home").?, "yes", null, .telegram));
+    try expectHas(fileText(&f, f.core.paths.mcp), p.path);
+    // the calendar's
+    const cal = try SlowProgram.init(&f, "https://caldav.example.com");
+    try withCalendarProgram(&f, cal.path);
+    try f.core.store.?.put(t.io, "caldav", fake_cal_t.test_secret);
+    try reloadedWhileReading(&f, "/setup calendar https://caldav.example.com owner");
+    try t.expect(openRunId(&f, "setup calendar") != null);
 }
 
 /// The question of setup step `run` is open, and a newer one of the step
