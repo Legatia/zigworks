@@ -284,14 +284,15 @@ pub fn runs(a: std.mem.Allocator, text: []const u8) ![]RunInfo {
             });
             continue;
         }
-        // a turn's last line: its steps and why it ended
-        if (!std.mem.eql(u8, l.kind, "turn") or jv.get(l.v, "steps") == null) continue;
+        // a turn's last line: its steps and why it ended, or its error
+        const failed = std.mem.eql(u8, field(a, l.v, "event"), "failed");
+        if (!std.mem.eql(u8, l.kind, "turn") or (jv.get(l.v, "steps") == null and !failed)) continue;
         var i = out.items.len;
         while (i > 0) {
             i -= 1;
             if (out.items[i].rid != rid) continue;
             out.items[i].steps = jv.int(jv.get(l.v, "steps"));
-            const why = field(a, l.v, "ended_by");
+            const why = field(a, l.v, if (failed) "why" else "ended_by");
             out.items[i].end = if (why.len > 0) why else "answered";
             break;
         }
@@ -331,7 +332,8 @@ pub fn runsText(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
 
 /// The seqs of the lines in the log `text` whose words another line has: a
 /// message's while it waited in line (kind `chat`, event `queued`), which
-/// its turn's first line, or the line it was changed in, names. `coming`:
+/// its turn's first line, or the line it was changed in, names (`dropped`
+/// and `turn failed` name it without its words). `coming`:
 /// also those of the messages that still wait, whose turn's line is to come.
 pub fn repeated(a: std.mem.Allocator, text: []const u8, coming: bool) ![]const u64 {
     const eql = std.mem.eql;
@@ -349,7 +351,7 @@ pub fn repeated(a: std.mem.Allocator, text: []const u8, coming: bool) ![]const u
         if (jv.int(jv.get(v, "queued"))) |n| {
             const was: u64 = @intCast(@max(0, n));
             if (std.mem.indexOfScalar(u64, waits.items, was)) |i| _ = waits.orderedRemove(i);
-            if (!eql(u8, ev, "dropped")) try out.append(a, was);
+            if (!eql(u8, ev, "dropped") and !eql(u8, ev, "turn failed")) try out.append(a, was);
         }
         if (eql(u8, kind, "chat") and eql(u8, ev, "queued")) try waits.append(a, seqOf(l) orelse continue);
     }

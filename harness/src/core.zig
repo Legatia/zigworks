@@ -9613,16 +9613,8 @@ pub const Core = struct {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         // the definition as it is now: a change saved later applies to the next message
-        const def = c.definitionFor(arena.allocator(), conv, agent_name) catch |e| {
-            var buf: [128]u8 = undefined;
-            c.sayIn(conv, std.fmt.bufPrint(&buf, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
-            return;
-        };
-        const x = c.contextFor(conv, def.name) catch |e| {
-            var buf: [128]u8 = undefined;
-            c.sayIn(conv, std.fmt.bufPrint(&buf, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
-            return;
-        };
+        const def = c.definitionFor(arena.allocator(), conv, agent_name) catch |e| return c.turnFailed(conv, null, queued, e);
+        const x = c.contextFor(conv, def.name) catch |e| return c.turnFailed(conv, null, queued, e);
         defer c.releaseContext(x);
         if (x.reset.swap(false, .acq_rel)) c.freshContext(x);
         var own_flag: std.atomic.Value(bool) = .init(false);
@@ -9641,18 +9633,10 @@ pub const Core = struct {
         // its model: [model] model on the chat's client, or the one it
         // names on a client of that model's provider
         var def_client: ?model.Client = null;
-        if (def.model.len > 0) def_client = c.modelClient(def.model, c.cfg.model.max_tokens) catch |e| {
-            var buf: [128]u8 = undefined;
-            c.sayIn(conv, std.fmt.bufPrint(&buf, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
-            return;
-        };
+        if (def.model.len > 0) def_client = c.modelClient(def.model, c.cfg.model.max_tokens) catch |e| return c.turnFailed(conv, null, queued, e);
         defer if (def_client) |*dc| dc.deinit();
         var own_client: ?model.Client = null;
-        const usual = if (def_client == null) c.takeClient(&own_client) catch |e| {
-            var buf: [128]u8 = undefined;
-            c.sayIn(conv, std.fmt.bufPrint(&buf, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
-            return;
-        } else &c.chat_client;
+        const usual = if (def_client == null) c.takeClient(&own_client) catch |e| return c.turnFailed(conv, null, queued, e) else &c.chat_client;
         defer if (def_client == null) c.giveClient(usual, &own_client);
         var run = c.runIn(if (def_client) |*dc| dc else usual, "chat", .{ .agent = def.name }, conv, flag);
         run.private = run.private or said_private;
@@ -9748,11 +9732,7 @@ pub const Core = struct {
             if (w.marks.len > 0) run.start_marks = w.marks;
             run.calls = w.watch();
         }
-        const res = agent.turn(&run, &x.conv, text) catch |e| {
-            var buf: [128]u8 = undefined;
-            c.sayIn(conv, std.fmt.bufPrint(&buf, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
-            return;
-        };
+        const res = agent.turn(&run, &x.conv, text) catch |e| return c.turnFailed(conv, &run, queued, e);
         defer agent.freeResult(&run, res);
         // /private switched on while the turn ran: it stays out of what the
         // other models are sent
@@ -9770,6 +9750,16 @@ pub const Core = struct {
             if (!c.turnReplies(conv)) return;
             if (res.limit != null) c.limitEnd(&run, arena.allocator(), conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res, text);
         }
+    }
+
+    /// A turn that ended in an error: said there, and in the log, where the
+    /// message counts as answered with it. `run` null: it never began, and
+    /// the line it waited by (`queued`; 0: none) is named.
+    fn turnFailed(c: *Core, conv: []const u8, run: ?*agent.Run, queued: u64, e: anyerror) void {
+        var buf: [128]u8 = undefined;
+        c.sayIn(conv, std.fmt.bufPrint(&buf, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
+        if (run) |r| if (r.rid != 0) return r.logRun(.turn, r.isPrivate(), .{ .event = "failed", .why = @errorName(e) }) catch {};
+        if (queued != 0) c.log.write(.chat, false, .{ .event = "turn failed", .conversation = conv, .queued = queued, .why = @errorName(e) }) catch {};
     }
 
     /// Starts `pt`, the progress of a turn of the owner's in `conv` (one
@@ -22575,7 +22565,7 @@ pub const Core = struct {
                 continue;
             }
             if (kind == .turn) {
-                if (jv.get(v, "steps") != null) going.end(v);
+                if (jv.get(v, "steps") != null) going.end(v) else if (std.mem.eql(u8, ev, "failed")) going.failed(v);
                 _ = going.begun(v);
                 // a helper's task is the model's words, though the run is
                 // by who its parent's is by
@@ -22666,8 +22656,13 @@ pub const Core = struct {
             u.list.append(u.a, m) catch {};
         }
 
-        /// A waiting message's line, or that the owner stopped it: it stays
-        /// in the chat where it was sent.
+        /// A run ended in an error, which harness said there.
+        fn failed(u: *Unanswered, v: std.json.Value) void {
+            if (u.mainOf(v)) |i| _ = u.list.orderedRemove(i);
+        }
+
+        /// A waiting message's line, or that the owner stopped it or its
+        /// turn could not begin: it stays in the chat where it was sent.
         fn chat(u: *Unanswered, v: std.json.Value, ev: []const u8, when: i64) void {
             const was = u.begun(v);
             // its answer is a post it made before
@@ -22678,7 +22673,7 @@ pub const Core = struct {
                     return;
                 };
             }
-            if (std.mem.eql(u8, ev, "dropped")) if (was) |w| {
+            if (std.mem.eql(u8, ev, "dropped") or std.mem.eql(u8, ev, "turn failed")) if (was) |w| {
                 _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at }) catch {};
             };
             if (!std.mem.eql(u8, ev, "queued")) return;
@@ -55127,6 +55122,31 @@ test "desk_alone_an_answer_that_did_not_get_through_says_so_after_the_restart" {
     try reopenAlone(&f, .{ .log = kept, .inbox = "" });
     h = try deskHistory(&f, "main");
     try t.expectEqual(0, std.mem.count(u8, h, "not delivered"));
+    try t.expectEqual(0, std.mem.count(u8, h, "Not answered"));
+}
+
+test "desk_alone_a_turn_that_ended_in_an_error_is_answered_by_it" {
+    var f: Fix = undefined;
+    try f.initAlone("[model]\nprivate_model = local:gpt\nprivate_for = owner\n[provider local]\napi = openai\nurl = http://127.0.0.1:9/v1\nauth = none\n", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.core.startWorker();
+    // its run began, and ends in an error of harness's own
+    @constCast(f.core.providers.find("local").?).url = "ftp://x";
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "Something went wrong: BadUrl");
+    try waitLog(&f, "\"event\":\"failed\",\"why\":\"BadUrl\"");
+    const all = try session.runs(a, try logText(&f));
+    try t.expectEqual(1, all.len);
+    try t.expectEqualStrings("BadUrl", all[0].end);
+    // one that waited, whose turn could not begin
+    const seq = try f.core.log.writeSeq(.chat, false, .{ .event = "queued", .conversation = "main", .text = "M2" });
+    f.core.turnFailed("main", null, seq, error.BadUrl);
+    _ = try waitDesk(&f, "history", "conv=main", "\"text\":\"Something went wrong: BadUrl\"");
+    try expectHas(try session.lastLines(a, try logText(&f), 100), "\"text\":\"M2\"");
+    try reopenAlone(&f, null);
+    const h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ "\"from\":\"you\",\"text\":\"M1\"", "\"from\":\"you\",\"text\":\"M2\"" });
     try t.expectEqual(0, std.mem.count(u8, h, "Not answered"));
 }
 

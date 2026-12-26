@@ -17,7 +17,9 @@ A message that waits in line has a line of kind `chat` of its own,
 `queued` (`conversation`, `text`; none in a private conversation): the
 first line of its turn has its words again and names that line's `seq` as
 `queued`, as does the line it is changed in, and `dropped`, written when
-you stop it first. `harness log tail` and the Log app then show the later
+you stop it first, or `turn failed` (`why`), when its turn could not begin.
+A turn that ends in an error has a last line `failed` (`why`) in place of
+its answer. `harness log tail` and the Log app then show the later
 line only; the file keeps both.
 A post is a line of kind `send`: `to`, `event` (`sent`, `refused`,
 `held`, `kept`, `failed`), `bytes`, `tag` (what stands in front of the
