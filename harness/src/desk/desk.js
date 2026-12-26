@@ -7730,10 +7730,11 @@ function sideView() {
   return { by: side, top: r.top, from: r.top + 8, to: Math.min(r.bottom, innerHeight) - 28, far: side.scrollTop };
 }
 // Where the owner left what scrolls, the top like any other place: `by` as in
-// sideView, `home` the place, `high` the window it was left in, and `far`
-// where the page or a letter has put it since, to keep what has the focus in
-// view in a low window (a phone's keyboard). It belongs at `home` still, until
-// the owner scrolls or asks for what is shown.
+// sideView, `home` the place, `wide` and `high` the window it was left in
+// (0: the page put it there itself), and `far` where the page or a letter has
+// put it since, to keep what has the focus in view in a low window (a phone's
+// keyboard). It belongs at `home` still, until the owner scrolls or asks for
+// what is shown.
 let rest = null;
 let stepAt = 0;
 const resting = (v) => !!rest && rest.by === v.by && Math.abs(v.far - rest.far) < 2;
@@ -7742,7 +7743,7 @@ function noteRest() {
   const v = sideView();
   if (resting(v)) return;
   if (v.far > 0 && rest && rest.far > rest.home && rest.by === v.by && !gliding() && performance.now() - stepAt < 300) rest.far = v.far;
-  else rest = { by: v.by, home: v.far, high: innerHeight, far: v.far };
+  else rest = { by: v.by, home: v.far, wide: innerWidth, high: innerHeight, far: v.far };
 }
 /** Whether the place is what was read in the side panel, not `a`, which has the focus. */
 function reading(a) {
@@ -7784,13 +7785,13 @@ function toSpot() {
   const { by: box, far } = sideView();
   const free = !s || s.at === null;
   if (rest && (rest.by !== box || far > rest.far + 2)) rest = null;
-  if (!rest && free) rest = { by: box, home: far, high: innerHeight, far };
+  if (!rest && free) rest = { by: box, home: far, wide: 0, high: 0, far };
   const up = free && rest.far > rest.home;
   if (!s && !up) return;
   heldRows(() => {
     if (up) box ? (box.scrollTop = rest.home) : window.scrollTo(0, rest.home);
-    // (as high as it was left, it shows what it did, to the edge)
-    if (s && !(free && innerHeight >= rest.high && midSeen(s.a))) spotBack(s);
+    // (as wide and as high as it was left, it shows what it did, to the edge)
+    if (s && !(free && innerWidth === rest.wide && innerHeight >= rest.high && midSeen(s.a))) spotBack(s);
     if (free) rest.far = sideView().far;
   }, S.drawn);
   if (s) s.top = topOf(s.e);
