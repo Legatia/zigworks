@@ -149,8 +149,8 @@ under `harness-vVERSION`.
   many: "2 files the snapshot had left out stay." It deleted them.
 - A run that no snapshot could be taken before says so: "Can't be undone: no
   snapshot was taken before the run (over 20000 files)."; after a kill the
-  desk's chat says where it may have changed files. `/undo` said "too old, or
-  it changed no folder that keeps snapshots", the chat nothing. A full disk is
+  desk's chat says where it may have changed files. `/undo` said "too old
+  to undo, or it changed no folder that keeps snapshots", the chat nothing. A full disk is
   called that, where the words had "NoSpaceLeft".
 - `/undo` without a number no longer passes over a run that can't be undone:
   "Run 16 can't be undone: harness stopped before it kept what the run
