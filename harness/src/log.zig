@@ -414,8 +414,11 @@ pub fn verifyTo(io: Io, path: []const u8, expect: ?*const [64]u8) !Verdict {
         n += 1;
         // a blank line is only allowed as the very end
         if (raw.len == 0) {
-            const more = (try r.interface.takeDelimiter('\n')) orelse return .{ .lines = n - 1, .broken_at = null, .last = prev, .has = has };
-            _ = more;
+            _ = (r.interface.takeDelimiter('\n') catch |e| switch (e) {
+                // (one before a stretch that can't be read belongs to it)
+                error.StreamTooLong => return .{ .lines = n, .broken_at = n, .unread = true, .last = prev, .has = has },
+                else => return e,
+            }) orelse return .{ .lines = n - 1, .broken_at = null, .last = prev, .has = has };
             return .{ .lines = n, .broken_at = n, .last = prev, .has = has };
         }
         const line = raw;
@@ -901,4 +904,27 @@ test "a_stretch_with_no_line_end_is_none_of_the_lines_and_the_check_names_the_li
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = zeros });
     try t.expectEqual(1, (try verify(t.io, path)).broken_at);
     try t.expectEqualStrings(try std.fmt.allocPrint(a, "Broken at line 1 of {s}: what stands there can't be read as lines.", .{path}), (try check(t.io, a, path, null)).text);
+}
+
+test "a_blank_line_before_a_stretch_with_no_line_end_belongs_to_it" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try tmpPath(&tmp, a);
+    var l = try Log.open(t.allocator, t.io, path);
+    for ([_][]const u8{ "a", "b" }) |x| try l.write(.chat, false, .{ .text = x });
+    l.close();
+    const whole = try Io.Dir.cwd().readFileAlloc(t.io, path, a, .unlimited);
+    const zeros = try a.alloc(u8, 700 * 1024);
+    @memset(zeros, 0);
+    // (with a line end behind it, and without one)
+    for ([_][]const u8{ "\n", "" }) |end| {
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = try std.mem.concat(a, u8, &.{ whole, "\n", zeros, end }) });
+        const v = try verify(t.io, path);
+        try t.expectEqual(3, v.broken_at);
+        try t.expect(v.unread);
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "Broken after line 2 of {s}: what stands there can't be read as lines.", .{path}), (try check(t.io, a, path, null)).text);
+    }
 }
