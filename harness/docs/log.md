@@ -29,7 +29,9 @@ text, "[check]"), `text` (what the agent wrote), `after` (harness's own
 lines behind it: what a schedule skipped, what the run changed, the limit
 it ended at, a reply that was cut; `null` when there are none), `files`,
 `buttons`, `final`, `implicit`,
-`delivered`, the first message's id, the number of messages, and the item a post that did not get through is kept as. A definition
+`delivered`, the first message's id, the number of messages, and the item a post that did not get through is kept as. Once
+a kept post got through, sent again by harness or by you, it has a line of
+its own, `sent` with its `text`, `after` and `item`, of no run. A definition
 saved or removed is a line of kind `agent`: `saved` (`name`, `by`,
 `agent`, `item`, `widens`, `sha256` of the new file) or `removed`
 (`name`, `by`). Lines of kind `config` with `event` `signal` (`signal`) or

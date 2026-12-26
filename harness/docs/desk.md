@@ -181,8 +181,10 @@ under it after the restart: "Not answered: harness stopped.", or "Not
 answered: harness stopped before you answered." where a question was open.
 A message that still waited in line is there too, with the first line under
 it; only a voice note that waited is not, since it has no words yet. One
-whose answer did not get through, and waits in the inbox or failed, has "The
-answer was not delivered." What
+whose answer did not get through has "The answer is not delivered yet."
+while harness still sends it again, and "The answer was not delivered." where
+it does not: dropped, run out, or waiting for you in the inbox. Once it got
+through, the answer stands where it came. What
 you stopped yourself has no such line. What harness answered itself (an
 error, a limit, an empty answer) stands there again, without what the run
 changed and its Undo. An open

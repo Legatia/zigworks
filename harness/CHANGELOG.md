@@ -77,7 +77,10 @@ under `harness-vVERSION`.
   stopped.", or "Not answered: harness stopped before you answered." where a
   question was open. It stood there without a word. A message that still
   waited in line stays in the chat too, with the same line; it was gone. One
-  whose answer did not get through says "The answer was not delivered."
+  whose answer did not get through says "The answer is not delivered yet."
+  while harness still sends it again, else "The answer was not delivered."
+- An answer that got through later, sent again by harness or with "Send
+  again", is still in the desk's chat after a restart. It was gone.
 - What harness answered itself is still in the desk's chat after a restart:
   an error, "Stopped at the step limit (20). Say continue to go on.", "The
   model gave an empty answer.", or that a rule stopped the answer. The
