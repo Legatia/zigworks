@@ -9974,8 +9974,10 @@ pub const Core = struct {
         if (p.final) if (o.turn) |tc| if (!c.turnReplies(tc)) return .{ .status = .silent, .why = "the owner changed their message; this turn was stopped" };
         // a task's or brief's reply: what it skipped added, NOTHING silent
         const sc: ?*Sched = if (p.final) o.sched else null;
-        var d = c.postShaped(a, o, sc, p);
+        var words: []const u8 = "";
+        var d = c.postShaped(a, o, sc, p, &words);
         d.tag = std.mem.trimEnd(u8, o.tag, " ");
+        if (std.mem.startsWith(u8, words, o.tag)) d.text = words[o.tag.len..];
         if (sc) |x| {
             x.outcome = switch (d.status) {
                 .sent => .sent,
@@ -9991,13 +9993,15 @@ pub const Core = struct {
         return d;
     }
 
-    fn postShaped(c: *Core, a: std.mem.Allocator, o: *RunOut, sc: ?*Sched, p: *const agent.Post) agent.Delivery {
+    /// `words`: the text as it is posted, set before it is sent.
+    fn postShaped(c: *Core, a: std.mem.Allocator, o: *RunOut, sc: ?*Sched, p: *const agent.Post, words: *[]const u8) agent.Delivery {
         const shaped = if (sc) |x|
             c.shapeReply(a, o, x, p.text) orelse return .{ .status = .silent }
         else if (o.tag.len > 0) std.fmt.allocPrint(a, "{s}{s}", .{ o.tag, p.text }) catch p.text else p.text;
         // a run that changed files: what it changed at the end, and Undo
         const undo = if (p.changed) |ch| c.undoParts(a, shaped, ch) catch UndoParts{ .text = shaped } else UndoParts{ .text = shaped };
         const text = undo.text;
+        words.* = text;
         // the butler's address: the answer to the owner's mail, mailed in its thread
         if (mail_mod.isEmail(p.to)) return c.mailPost(a, o, text);
         // quiet hours: it goes now, without a sound
@@ -54885,6 +54889,25 @@ test "desk_alone_a_task_result_reaches_the_desk" {
     try waitLog(&f, "\"text\":\"Price is flat.\"");
     try reopenAlone(&f, null);
     try expectHas(try deskHistory(&f, "main"), "\"text\":\"[check] Price is flat.\"");
+}
+
+test "desk_alone_what_a_task_skipped_stands_in_its_result_after_a_restart_too" {
+    var f: Fix = undefined;
+    try f.initAlone("", "[check]\nevery = 5m\ndo = Check the disk.\n");
+    defer f.deinit();
+    try f.routinesOnHost();
+    const skipped = "Skipped (needs approval): Run a command (shell): echo disk-check";
+    try f.e.script(1, model.toolReply("d1", "shell", "{\"command\":\"echo disk-check\"}"));
+    try f.e.script(2, model.textReply("NOTHING"));
+    try f.core.startWorker();
+    f.core.poller_on = true;
+    f.core.tick();
+    _ = try waitDesk(&f, "history", "conv=main", "\"text\":\"[check] " ++ skipped);
+    try waitLog(&f, "\"tag\":\"[check]\",\"text\":\"" ++ skipped);
+    try reopenAlone(&f, null);
+    const h = try deskHistory(&f, "main");
+    try expectHas(h, "\"text\":\"[check] " ++ skipped);
+    try t.expect(std.mem.indexOf(u8, h, "NOTHING") == null);
 }
 
 /// Harness stopped and started again, the desk alone attached. With

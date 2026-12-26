@@ -84,7 +84,7 @@ under `harness-vVERSION`.
   same.", in Settings and with `/quiet`. A model's name that is too long says
   that: "A model's name is up to 100 characters."
 - What a schedule posted keeps its name in front ("[check] …") in the desk's
-  chat after a restart.
+  chat after a restart, and its lines on what was skipped or changed.
 - A one-time schedule is shown with its weekday: "At 13:30 on 2026-12-25
   (fri), once". A wrong day shows before you allow it.
 - The list of triggers says what a reminder will say, where it had "says a

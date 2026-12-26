@@ -23,7 +23,8 @@ its answer. `harness log tail` and the Log app then show the later
 line only; the file keeps both.
 A post is a line of kind `send`: `to`, `event` (`sent`, `refused`,
 `held`, `kept`, `failed`), `bytes`, `tag` (what stands in front of the
-text, "[check]"), `text`, `files`, `buttons`, `final`, `implicit`,
+text, "[check]"), `text` (as it was posted: with what a schedule skipped
+and what the run changed), `files`, `buttons`, `final`, `implicit`,
 `delivered`, the first message's id, the number of messages, and the item a post that did not get through is kept as. A definition
 saved or removed is a line of kind `agent`: `saved` (`name`, `by`,
 `agent`, `item`, `widens`, `sha256` of the new file) or `removed`

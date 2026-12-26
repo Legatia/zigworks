@@ -204,6 +204,9 @@ pub const Delivery = struct {
     item: u64 = 0,
     /// What harness puts in front of its text ("[check]"); "": nothing.
     tag: []const u8 = "",
+    /// Its text as it went out, without `tag` (with what a schedule skipped,
+    /// what the run changed); "": as it was given.
+    text: []const u8 = "",
 
     pub const Status = enum {
         sent,
@@ -7286,12 +7289,13 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
         if (r.changed.files > 0) post.changed = &r.changed;
     }
     const d = ob.post(ob.ctx, a, &post);
+    const words = if (d.text.len > 0) d.text else p.text;
     try r.logRun(.send, private, .{
         .to = target.name,
         .event = @tagName(d.status),
-        .bytes = p.text.len,
+        .bytes = words.len,
         .tag = if (d.tag.len > 0) d.tag else null,
-        .text = p.text,
+        .text = words,
         .files = files,
         .buttons = buttons,
         .final = p.final,
