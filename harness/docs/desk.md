@@ -178,7 +178,9 @@ that harness never answered, because it stopped or was ended, has a line
 under it after the restart: "Not answered: harness stopped.", or "Not
 answered: harness stopped before you answered." where a question was open.
 A message that still waited in line is there too, with the first line under
-it; only a voice note that waited is not, since it has no words yet. What
+it; only a voice note that waited is not, since it has no words yet. One
+whose answer did not get through, and waits in the inbox or failed, has "The
+answer was not delivered." What
 you stopped yourself has no such line. An open
 page keeps up to 200 while you read further up; where older ones are left
 out it says "Earlier messages aren't shown." The
