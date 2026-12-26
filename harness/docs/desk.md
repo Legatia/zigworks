@@ -237,7 +237,9 @@ is open again.
   as they are read or saved, until none is left. If harness was only
   away, "Not saved." (or a change's "Not undone") stays without the
   reason: at a field until it is saved, elsewhere until you have seen it
-  since harness is back, or tried again. A photo refused after "Your own
+  since harness is back, or tried again. A refused choice's sentence goes
+  once harness has that value after all, set elsewhere; with another value
+  than before, once you have seen it. A photo refused after "Your own
   portrait" was folded opens it. A
   personality's portrait is a change of its own, asked for once harness
   has taken the personality (by the next desk in the tab, when the page

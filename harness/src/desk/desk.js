@@ -4328,7 +4328,7 @@ const AVATAR_NAME = /^[a-z0-9-]{1,32}$/;
 // 300 ms) and "Saved." (gone after a while) are a tag on the thing itself.
 const SAVING = "Saving…";
 const saidTimers = new Map();
-function tell(id, text, bad) {
+function tell(id, text, bad, later) {
   clearTimeout(saidTimers.get(id));
   const p = $(id);
   p.classList.remove("whole", "todo", "cut");
@@ -4340,7 +4340,8 @@ function tell(id, text, bad) {
   if (text && !bad && text !== SAVING) saidTimers.set(id, setTimeout(() => tell(id, ""), 4000));
   if (bad && text) return;
   // a new attempt here, or a change taken: what the desk says of the last one no longer holds
-  if (deskStands() && deskSaid.own && deskSaid.at === id) sayLeft();
+  // (`later`: that harness was away for a press in the top bar since is there to be read, see awayOver)
+  if (deskStands() && deskSaid.own && deskSaid.at === id && !(later && deskSaid.raw === AWAY)) sayLeft();
   if (unseen.delete(id)) lookAgain();
 }
 
@@ -4396,7 +4397,8 @@ const READ = 1000;
 // What the desk's line under the chat says of changes not taken. It is drawn
 // from `unseen` each time that list changes, until none is left in it: the
 // latest one, and how many more there are. `own` is one made from the top
-// bar: no line in Settings says it.
+// bar: no line in Settings says it, and an older one at its line stays what
+// it is.
 let deskSaid = null;
 let drawnOf = ""; // the list it was drawn from last
 const listOf = () => JSON.stringify([...unseen].map(([id, u]) => [id, u.what, u.text]));
@@ -4406,7 +4408,7 @@ const deskStands = () => !!deskSaid && !$("composeNote").hidden && $("composeNot
 /** Says under the chat that the change at `at` wasn't taken, and how many more stand in Settings; no `text` takes that away. */
 function sayOnDesk(at, text, what = "Not saved: ", own = false) {
   const stood = deskStands();
-  const others = unseen.size - (unseen.has(at) ? 1 : 0);
+  const others = unseen.size - (!own && unseen.has(at) ? 1 : 0);
   // (harness's own sentence may begin so already)
   const said = text && (/^Not /.test(text) ? "" : what) + ended(text) + (others ? " " + others + " more in Settings." : "");
   const same = stood && deskSaid.text === said;
@@ -4422,11 +4424,13 @@ function sayLeft() {
   sayOnDesk(at, u.text, u.what);
 }
 
-/** The refusal `text` stands in the line `at`. Settings closed, the desk says it now. */
-function alsoOnDesk(at, text, what = "Not saved: ") {
-  const own = $(at).hidden || !$(at).classList.contains("bad");
-  unseen.delete(at);
-  if (!own) unseen.set(at, { text, what, since: 0, told: false, behind: null });
+/** The refusal `text` stands in the line `at` (`here`: not of a press in the top bar, which no line says). Settings closed, the desk says it now. */
+function alsoOnDesk(at, text, what = "Not saved: ", here = true) {
+  const own = !here || $(at).hidden || !$(at).classList.contains("bad");
+  if (!own) {
+    unseen.delete(at);
+    unseen.set(at, { text, what, since: 0, told: false, behind: null });
+  }
   const fold = $(at).closest("details");
   if (!own && fold && !fold.open) unfold(fold);
   if (!$("settings").open) sayOnDesk(at, text, what, own);
@@ -4567,10 +4571,16 @@ function notSaved(at, e, what = "Not saved: ") {
   unseen.get(e.cause).behind = at;
 }
 
-// a choice harness didn't take, by its line: whether harness has it by now
+// a choice harness didn't take, by its line: the value, how to ask what harness has, and what it had then
 const wanted = new Map();
 // ... and the lines of those whose answer broke off
 const brokeOff = new Set();
+/** The choice `to` was not taken: `e` says why in the line `at`. `has` is what harness has. */
+function notTaken(at, e, to, has) {
+  wanted.set(at, { to, has, had: has() });
+  if (e instanceof BrokeOff) brokeOff.add(at);
+  else brokeOff.delete(at);
+}
 
 /** The line `id` stands until it was read from now on, and a while more; then `over`. Until it is read the desk says it of `name`. */
 function untilRead(id, name, what, over) {
@@ -4617,7 +4627,7 @@ function settingsBack(asked = 0) {
       // (whether that one was undone is being asked)
       if (!undoLost.has(Number(li.dataset.n))) notUndone(li);
       continue;
-    } else if (choice ? !brokeOff.has(id) && !wanted.get(id)() : kept(id) || photo) tell(id, "Not saved.", true);
+    } else if (choice ? !brokeOff.has(id) && wanted.get(id).has() !== wanted.get(id).to : kept(id) || photo) tell(id, "Not saved.", true);
     else {
       tell(id, "");
       continue;
@@ -4825,11 +4835,7 @@ async function saveChoice(at, send, back, stands = () => true) {
   } catch (e) {
     done();
     refused = true;
-    if (last()) {
-      if (e instanceof BrokeOff) brokeOff.add(at);
-      else brokeOff.delete(at);
-      notSaved(at, e);
-    }
+    if (last()) notSaved(at, e);
     if (e instanceof BrokeOff) return onceKnown(() => saving.set(at, saving.get(at) - 1));
   }
   saving.set(at, saving.get(at) - 1);
@@ -4853,7 +4859,6 @@ function saveList(of, at, has, send, back) {
   // walked through the options and back to where it was: nothing to save
   if (to === (on ? on.to : has())) return;
   const mine = { to, lost: false };
-  wanted.set(at, () => has() === to);
   const over = () => { if (askedOf.get(of) === mine) askedOf.delete(of); };
   askedOf.set(of, mine);
   saveChoice(at, async () => {
@@ -4863,6 +4868,7 @@ function saveList(of, at, has, send, back) {
       // (harness may have it: the one from before, chosen again, is a change)
       mine.lost = e instanceof BrokeOff;
       if (mine.lost) onceKnown(over);
+      notTaken(at, e, to, has);
       throw e;
     } finally {
       if (!mine.lost) over();
@@ -4964,7 +4970,12 @@ const dropOf = new Map();
 
 // ... and, with the line under it, how to ask what harness has
 const hasOf = new Map();
-/** A refused value that harness has by now, given to it elsewhere, isn't refused any more. (Not while the provider it was typed for is on its way.) */
+/**
+ * A refused value that harness has by now, given to it elsewhere, isn't
+ * refused any more. (Not while the provider it was typed for is on its way.)
+ * Where a choice was refused and harness has another value now than it had
+ * then, what is said of it goes once it was seen.
+ */
 function nowTaken() {
   const moving = $("sysProvider").value !== ((S.settings.system || {}).provider || "");
   for (const [input, [at, now]] of hasOf) {
@@ -4973,7 +4984,24 @@ function nowTaken() {
     input.removeAttribute("aria-invalid");
     tell(at, "");
   }
-  for (const [at, now] of wanted) if (now() && $(at).firstChild && $(at).firstChild.textContent === "Not saved.") tell(at, "");
+  for (const [at, { to, has, had }] of wanted) {
+    const now = has();
+    // (of one whose answer broke off harness's facts say what it has, see settingsBack)
+    if (!$(at).classList.contains("bad") || brokeOff.has(at) || (now === had && now !== to)) continue;
+    const u = unseen.get(at);
+    const goes = () => tell(at, "", false, true);
+    if (now !== to && u) {
+      u.over = goes;
+      continue;
+    }
+    // (a field typed for that provider and not sent with it is still to be saved)
+    if (now === to) for (const [id, line] of at === "sysProviderOutcome" ? sysFields : at === "speakOutcome" ? speakFields : []) {
+      if (typedFor.get(id) !== to || $(id).getAttribute("aria-invalid") !== "true") continue;
+      providerTaken(id, line, to);
+      if (u && u.behind === line) untilRead(line, $(id).labels[0].textContent, "Not saved: ", null);
+    }
+    goes();
+  }
 }
 
 /**
@@ -5189,7 +5217,6 @@ async function setTheme(choice) {
   if (themeHad === null) themeHad = themeChoice();
   themeAsked = choice;
   const inside = $("settings").open;
-  wanted.set("themeOutcome", () => !!S.settings && S.settings.theme === choice);
   const last = turnAt("themeOutcome");
   const sent = look(() => inTurn("theme", () => post("settings", { theme: choice })));
   showTheme(choice);
@@ -5210,10 +5237,12 @@ async function setTheme(choice) {
     if (!waiting.has(themes)) showTheme(themeHad);
     if (S.settings) S.settings.theme = themeHad;
     // said where the press was: in Settings, open still or shut meanwhile, or under the chat
-    if (inside || $("settings").open) tell("themeOutcome", refusal(e), true);
-    if (e instanceof BrokeOff) brokeOff.add("themeOutcome");
-    else brokeOff.delete("themeOutcome");
-    alsoOnDesk("themeOutcome", refusal(e, ""), unless(e, "Not saved: "));
+    const here = inside || $("settings").open;
+    if (here) {
+      tell("themeOutcome", refusal(e), true);
+      notTaken("themeOutcome", e, choice, () => S.settings && S.settings.theme);
+    }
+    alsoOnDesk("themeOutcome", refusal(e, ""), unless(e, "Not saved: "), here);
   }
   themeAsked = null;
   if (!waiting.has(themes)) themeHad = null;
@@ -5268,7 +5297,6 @@ let sizeHad = null;
 async function setAvatarSize(size) {
   if (sizeHad === null) sizeHad = avatarSize();
   const inside = $("settings").open;
-  wanted.set("sizeOutcome", () => !!S.settings && S.settings.avatar_size === size);
   const last = turnAt("sizeOutcome");
   const sent = look(() => inTurn("size", () => post("settings", { avatar_size: size })));
   showAvatarSize(size);
@@ -5290,10 +5318,12 @@ async function setAvatarSize(size) {
     if (S.settings) S.settings.avatar_size = sizeHad;
     renderSizeChoice();
     // said where the press was: in Settings, open still or shut meanwhile, or under the chat
-    if (inside || $("settings").open) tell("sizeOutcome", refusal(e), true);
-    if (e instanceof BrokeOff) brokeOff.add("sizeOutcome");
-    else brokeOff.delete("sizeOutcome");
-    alsoOnDesk("sizeOutcome", refusal(e, ""), unless(e, "Not saved: "));
+    const here = inside || $("settings").open;
+    if (here) {
+      tell("sizeOutcome", refusal(e), true);
+      notTaken("sizeOutcome", e, size, () => S.settings && S.settings.avatar_size);
+    }
+    alsoOnDesk("sizeOutcome", refusal(e, ""), unless(e, "Not saved: "), here);
   }
   sizeHad = null;
 }

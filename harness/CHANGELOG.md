@@ -442,6 +442,11 @@ under `harness-vVERSION`.
 - A refusal counts as seen only when it was in view for a second with
   nothing over it, and what harness was away for keeps its "Not saved." until
   then.
+- What is said of a refused choice goes once harness has that value after
+  all, set elsewhere; with another value than before, once it was seen.
+- A theme or a size refused in the top bar is said until harness is back,
+  whatever Settings has open; it no longer takes the place of an older one
+  there.
 - Escape in Settings keeps a value harness refused, as Close does.
 - A change that couldn't be undone keeps its own words; the reason stands in
   the line of its number and time.
