@@ -191,7 +191,8 @@ under `harness-vVERSION`.
   name: a name takes 1 to 64 of a-z, 0-9, - and _ …". It spoke of a
   section's line 1. A name nobody has is "There is no task “Bins”." for
   `/task resume` too, which said that it is not paused. `/topic add news |
-  feed https://…` is taken as its own help writes it.
+  feed https://…` is taken as its own help writes it. A second topic of the
+  same name is refused: "There is a topic “news” already."
 - The Log page says where an answer was given, "from the desk", where it had
   "via: bar", and "Item 8 withdrawn" where it had "Item 8 void".
 - `/bedtime`, `/evening` and the answers to `/setup` are answered at once
@@ -256,6 +257,7 @@ under `harness-vVERSION`.
 - A mail sign-in's renewed token reaches mailmcp as soon as nothing runs.
   One renewed while a turn went on never did: mail stopped for up to an
   hour, and the next change made to a settings file by hand wasn't told.
+- `/Pair CODE` with a capital pairs, as a phone's keyboard writes it.
 - The text a private workflow is started with stays out of the log however
   the start is typed: `/workflow run`, `/workflows start` and `/workflows
   run` left it there. So does the medicine in `/meds add`.

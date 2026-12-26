@@ -3323,7 +3323,8 @@ pub const Core = struct {
             return;
         }
         // a forwarded message is someone else's words: never a command
-        if (!is_owner and private_chat and !m.forwarded and std.mem.startsWith(u8, text, "/pair ")) {
+        // (the command's own word in any capitals, as every other command's)
+        if (!is_owner and private_chat and !m.forwarded and std.ascii.startsWithIgnoreCase(text, "/pair ")) {
             if (checkPairCode(c.io, c.paths.pair, std.mem.trim(u8, text[6..], " "), c.now())) {
                 var arena: std.heap.ArenaAllocator = .init(c.gpa);
                 defer arena.deinit();
@@ -24418,6 +24419,20 @@ pub const Core = struct {
         return "";
     }
 
+    /// Whether two topics' names are one: capitals and blanks aside.
+    fn sameTopic(x: []const u8, y: []const u8) bool {
+        var i: usize = 0;
+        var j: usize = 0;
+        while (true) {
+            while (i < x.len and std.ascii.isWhitespace(x[i])) i += 1;
+            while (j < y.len and std.ascii.isWhitespace(y[j])) j += 1;
+            if (i == x.len or j == y.len) return i == x.len and j == y.len;
+            if (std.ascii.toLower(x[i]) != std.ascii.toLower(y[j])) return false;
+            i += 1;
+            j += 1;
+        }
+    }
+
     /// `/topic add|rm`: a topic line of triggers.ini's first brief (a
     /// `[morning]` brief made for the first), applied at once.
     fn topicCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
@@ -24435,6 +24450,8 @@ pub const Core = struct {
             const first: ?Brief = blk: {
                 c.settings_mutex.lockUncancelable(c.io);
                 defer c.settings_mutex.unlock(c.io);
+                for (c.trig_list) |tr| if (tr.kind == .brief) for (tr.topics) |tp| if (sameTopic(tp.name, topic.name))
+                    return std.fmt.allocPrint(a, "There is a topic “{s}” already.", .{tp.name});
                 for (c.trig_list) |tr| if (tr.kind == .brief) break :blk .{ .name = try a.dupe(u8, tr.name), .last = tr.last, .topics = &.{} };
                 break :blk null;
             };
@@ -24565,9 +24582,10 @@ pub const Core = struct {
     /// Why something typed was refused, as an answer of its own: the
     /// agent's tools say the same after "not added: ".
     fn asSentence(a: std.mem.Allocator, why: []const u8) ![]const u8 {
-        // a setting's own name stays as it is typed: "until = …"
+        // a setting's own name stays as it is typed ("until = …"), and so
+        // does a file's or a tool's ("goals.ini", "web/pay")
         const sp = std.mem.indexOfScalar(u8, why, ' ') orelse why.len;
-        const s = if (std.mem.startsWith(u8, why[sp..], " = ")) why else try butler.capital(a, why);
+        const s = if (std.mem.startsWith(u8, why[sp..], " = ") or std.mem.indexOfAny(u8, why[0..sp], "./") != null) why else try butler.capital(a, why);
         return if (std.mem.endsWith(u8, s, ".")) s else std.fmt.allocPrint(a, "{s}.", .{s});
     }
 };
@@ -28741,7 +28759,12 @@ test "pairing_code_sets_owner_once_and_expires" {
     const a = f.e.arena.allocator();
     try f.core.handleMessage(5, "/pair WRONGCOD");
     try t.expectEqual(null, f.core.owner);
-    try f.core.handleMessage(5, try std.fmt.allocPrint(a, "/pair {s}", .{code}));
+    // (a phone's keyboard makes the first letter a capital)
+    try f.core.handleMessage(5, "/Pair WRONGCOD");
+    try t.expectEqual(null, f.core.owner);
+    try f.core.handleMessage(5, try std.fmt.allocPrint(a, "/pairs {s}", .{code}));
+    try t.expectEqual(null, f.core.owner);
+    try f.core.handleMessage(5, try std.fmt.allocPrint(a, "/Pair {s}", .{code}));
     try t.expectEqual(5, f.core.owner.?);
     // the code is used up
     f.core.owner = null;
@@ -28765,7 +28788,7 @@ test "a_pair_from_another_account_is_answered_and_a_fresh_code_pairs_it" {
     // the owner runs `harness pair` and sends the code from the new account
     var buf: [8]u8 = undefined;
     const code = try newPairCode(t.io, f.core.paths, f.core.now(), &buf);
-    try f.core.handleMessage(77, try std.fmt.allocPrint(a, "/pair {s}", .{code}));
+    try f.core.handleMessage(77, try std.fmt.allocPrint(a, "/PAIR {s}", .{code}));
     try t.expectEqual(77, f.core.owner.?);
     try t.expectEqual(77, readOwner(t.io, f.core.paths.owner).?);
     try f.rec.waitFor("TO 42: This bot is now paired with another account");
@@ -34721,6 +34744,13 @@ test "a_polled_money_tool_pauses_its_trigger" {
     try setTriggers(&f, "[buy]\nmcp = fake/echo {\"text\":\"x\",\"amount\":1}\nsay = {text}\n");
     _ = try f.core.pollNow("buy");
     try f.rec.waitFor("Trigger buy is paused: fake/echo moves money: it is never polled");
+    // refused by its command, a file's, a tool's and a setting's name stay
+    // as they are written
+    const a = f.e.arena.allocator();
+    try t.expectEqualStrings("fake/echo moves money: it is never polled.", try f.core.command(a, "/trigger add [pay]\nmcp = fake/echo {\"text\":\"x\",\"amount\":1}\nsay = {text}"));
+    try t.expectEqualStrings("goals.ini holds 20 goals already: /goal rm NAME makes room.", try Core.asSentence(a, "goals.ini holds 20 goals already: /goal rm NAME makes room"));
+    try t.expectEqualStrings("until = 2026-01-01 is already past.", try Core.asSentence(a, "until = 2026-01-01 is already past"));
+    try t.expectEqualStrings("The name buy is taken (triggers.ini).", try Core.asSentence(a, "the name buy is taken (triggers.ini)"));
 }
 
 test "an_mcp_resource_is_read_again_when_it_says_it_changed" {
@@ -47243,24 +47273,30 @@ const Bedtime = struct {
             return std.fmt.allocPrint(a, "Bedtime: {s}. After it, your first message of the night gets one gentle line. /bedtime off stops it.{s}", .{ meds_mod.clock(&b, bt), waits });
         }
         const off = std.ascii.eqlIgnoreCase(rest, "off");
+        var want: ?u16 = null;
         const value: []const u8 = if (off) "off" else blk: {
             const m = (meds_mod.parseTimes(a, rest) catch return "Use /bedtime 23:30, or /bedtime off.");
             if (m.len != 1) return "Use /bedtime 23:30, or /bedtime off.";
+            want = m[0];
             var b: [5]u8 = undefined;
             break :blk try a.dupe(u8, meds_mod.clock(&b, m[0]));
         };
-        if (try setButler(c, a, "bedtime", value)) |why| return why;
+        const in_use = want == c.cfg.butler.bedtime;
+        // in use and in the file: nothing to write, and nothing waits
+        const same = in_use and (try writtenOnly(a, want, mail_mod.fileValue(c.readOr(a, c.paths.config), "butler", "bedtime"))).len == 0;
+        if (!same) if (try setButler(c, a, "bedtime", value, in_use)) |why| return why;
         return if (off) "Bedtime is off." else std.fmt.allocPrint(a, "Bedtime {s}: " ++ line ++ ". /bedtime off stops it.", .{value});
     }
 };
 
 /// config.ini's `[butler] KEY = VALUE`, written whole and applied; null
-/// when it is, else what to say.
-fn setButler(c: *Core, a: std.mem.Allocator, key: []const u8, value: []const u8) !?[]const u8 {
+/// when it is, or was before (`in_use`: harness goes by it already), else
+/// what to say.
+fn setButler(c: *Core, a: std.mem.Allocator, key: []const u8, value: []const u8, in_use: bool) !?[]const u8 {
     const text = try mail_mod.setKey(a, c.readOr(a, c.paths.config), "butler", key, value);
     c.writeSetting(c.paths.config, text) catch |e| return try std.fmt.allocPrint(a, "Not changed: config.ini could not be written ({s}).", .{@errorName(e)});
     c.log.write(.config, false, .{ .event = "butler setting", .key = key, .value = value }) catch {};
-    if (c.applySetup()) |why| return try c.notApplied(a, try std.fmt.allocPrint(a, "{s} {s} is written", .{ try butler.capital(a, key), value }), why);
+    if (c.applySetup()) |why| return if (in_use and std.mem.eql(u8, why, Core.after_reload)) null else try c.notApplied(a, try std.fmt.allocPrint(a, "{s} {s} is written", .{ try butler.capital(a, key), value }), why);
     return null;
 }
 
@@ -48431,7 +48467,13 @@ const Evening = struct {
             return std.fmt.allocPrint(a, "The evening message: at {s}. /evening now tries it; /evening off stops it.{s}", .{ meds_mod.clock(&b, m), waits });
         }
         if (std.ascii.eqlIgnoreCase(rest, "now")) {
-            if (!loaded(c)) return "The evening message is off. /evening 21:00 turns it on.";
+            if (!loaded(c)) {
+                // written while something ran: not read yet
+                const file = mail_mod.fileValue(c.readOr(a, c.paths.triggers), section, "at");
+                if (at(c) == null and (try writtenOnly(a, null, file)).len > 0)
+                    return c.notApplied(a, try std.fmt.allocPrint(a, "Evening {s} is written", .{file}), Core.after_reload);
+                return "The evening message is off. /evening 21:00 turns it on.";
+            }
             return c.startText(a, name, try c.startInstance(a, name, .{ .at = c.now(), .by = "owner", .input = "" }));
         }
         c.setup_mutex.lockUncancelable(c.io);
@@ -48482,7 +48524,8 @@ const Evening = struct {
         };
         if (refused) |why| return why;
         c.log.write(.config, false, .{ .event = "evening", .at = "off" }) catch {};
-        if (c.applySetup()) |why| return c.notApplied(a, "Evening off is written", why);
+        // (off already, and only 21:00 waited for a /reload: nothing waits now)
+        if (c.applySetup()) |why| return if (at(c) == null and std.mem.eql(u8, why, Core.after_reload)) "The evening message is off." else c.notApplied(a, "Evening off is written", why);
         if (wf_old == null) return "The evening message is off.";
         return "The evening message is off. workflows/evening.wf stays: /evening now still sends it; /evening 21:00 turns it on again.";
     }
@@ -56822,8 +56865,29 @@ test "a_setting_written_while_a_run_goes_on_is_answered_at_once_in_one_sentence"
     // what is in use, and what waits
     try t.expectEqualStrings("Bedtime is off. 23:30 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/bedtime"));
     try t.expectEqualStrings("The evening message is off. 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening"));
+    try t.expectEqualStrings("Evening 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening now"));
+    // what is in use already waits for nothing
+    try t.expectEqualStrings("Bedtime is off.", try f.core.command(a, "/bedtime off"));
+    try t.expectEqualStrings("The evening message is off.", try f.core.command(a, "/evening off"));
+    try t.expectEqualStrings("The evening message is off. /evening 21:00 turns it on.", try f.core.command(a, "/evening now"));
     try deskAnswers(&f, "the blue one", 1);
     try f.rec.waitFor("Blue it is.");
+    waitIdle(f.core);
+    try expectHas(try f.core.command(a, "/bedtime 23:30"), "Bedtime 23:30: after it, ");
+    try expectHas(try f.core.command(a, "/evening 21:00"), "21:00");
+    // and while another run goes on
+    try f.e.script(3, model.toolReply("tu_3", "ask_owner", "{\"question\":\"Which size?\"}"));
+    try f.e.script(4, model.textReply("Small it is."));
+    try f.core.handleText("order one more");
+    try f.rec.waitFor("Question [2]\nWhich size?");
+    try expectHas(try f.core.command(a, "/bedtime 23:30"), "Bedtime 23:30: after it, ");
+    try t.expectEqualStrings("Bedtime 22:15 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/bedtime 22:15"));
+    try expectHas(try f.core.command(a, "/bedtime 23:30"), "Bedtime 23:30: after it, ");
+    try expectHas(fileText(&f, f.core.paths.config), "bedtime = 23:30");
+    try t.expectEqualStrings("Bedtime off is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/bedtime off"));
+    try t.expectEqualStrings("Evening off is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening off"));
+    try deskAnswers(&f, "small", 2);
+    try f.rec.waitFor("Small it is.");
 }
 
 test "a_run_by_hand_is_the_owners_in_every_line" {
@@ -56989,6 +57053,10 @@ test "a_refused_task_or_topic_says_what_is_wrong_in_the_words_typed" {
     // the word feed may be typed, as the line says it
     try t.expectEqualStrings("Added to the morning brief: news", try f.core.command(a, "/topic add news | feed http://localhost:1/news"));
     try expectHas(fileText(&f, f.core.paths.triggers), "topic = news | http://localhost:1/news\n");
+    // one of that name is there: capitals and blanks make no other name
+    for ([_][]const u8{ "news", "News", " news ", "ne ws" }) |x|
+        try t.expectEqualStrings("There is a topic “news” already.", try f.core.command(a, try std.fmt.allocPrint(a, "/topic add {s} | search: other", .{x})));
+    try expectNot(fileText(&f, f.core.paths.triggers), "other");
     try expectHas(try f.core.command(a, "/topic add news | localhost"), "“localhost” is neither a feed's address nor a search");
 }
 
