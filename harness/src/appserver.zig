@@ -2035,8 +2035,10 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     // the Log: what a line says, its second row, a run's name in the list and over its lines
     try expectHas(log_js, "say(el(\"div\", \"what\"), d.what, l.arg == null && l.output == null ? \"\" : \"code\", d.of)");
     try expectHas(log_js, "say(el(\"div\", \"meta\"), d.meta, \"label\", d.names)");
-    try expectHas(log_js, "put(el(\"span\", \"name\"), named(r.label, r.by) || \"Run \" + r.rid)");
-    try expectHas(log_js, "say(title, \"Run \" + rid + (label ? \": \" + label : \"\"), \"label\", [label]);");
+    try expectHas(log_js, "put(el(\"span\", \"name\"), titled(r) || \"Run \" + r.rid)");
+    try expectHas(log_js, "say(title, \"Run \" + rid + (label ? \": \" + label : \"\"), \"label\", [named(of.label, of.by)]);");
+    // (in quotation marks where it is the words of the owner's own message)
+    try expectHas(log_js, "    var name = named(r.label, r.by);\n    return name && r.said === true ? \"“\" + name + \"”\" : name;\n");
     // an item's words carry the codes already: every one of them is marked
     for ([_][]const u8{ inbox_js, shell_js }) |js| {
         try expectHas(js, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");

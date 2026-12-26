@@ -2770,6 +2770,28 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(q.el('title').textContent), 'Run 9: Schedule: check', 'the title:');
 });
 
+await check("log/app.js: a run's title stands in quotation marks where it is the words of the owner's own message, and nowhere else", async () => {
+  const own = (rid, label, said, by = 'owner') => ({ rid, time: '2026-12-20T19:37:00Z', label, ...(said === undefined ? {} : { said }), by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
+  const runs = [own(9, 'Book the train', true), own(8, 'Private message', false), own(7, 'task check', false, 'schedule:check'), own(6, 'An older harness', undefined), own(5, '', true), own(4, 'להזמין רכבת ל-Lviv', true)];
+  const shown = ['“Book the train”', 'Private message', 'Schedule: check', 'An older harness', 'Run 5', '“להזמין רכבת ל-Lviv”'];
+  const p = await log({ runs, lines: runs.map((r) => L(r.rid, { kind: 'turn', rid: r.rid, run: r.label, by: r.by, text: 'x' })).concat([L(2, { kind: 'turn', rid: 2, run: 'Older than the list', by: 'owner', text: 'x' })]).reverse() });
+  p.press(p.el('runsMore'));
+  const name = (i) => p.runs()[i].children[0];
+  eq(runs.map((r, i) => name(i).textContent).join(' | '), shown.join(' | '), 'the runs:');
+  eq([name(0).dir || '', name(5).dir].join(' '), ' rtl', 'each runs its own way, whole:');
+  for (let i = 0; i < runs.length; i++) {
+    p.later(600);
+    p.press(p.runs()[i]);
+    await p.settle();
+    eq(plain(p.el('title').textContent), 'Run ' + runs[i].rid + (i === 4 ? '' : ': ' + shown[i]), 'the title of ' + runs[i].rid + ':');
+  }
+  // a line's details name the run as its line has it
+  const line = p.rows()[0].querySelector('.meta').textContent;
+  eq(line.includes('“'), false, "a line's details, " + line + ':');
+  const q = await log({ runs, lines: p.st.lines }, '#run-2');
+  eq(plain(q.el('title').textContent), 'Run 2: Older than the list', 'what does not say so:');
+});
+
 await check("log/app.js: the run its address names is asked for again once harness answers", async () => {
   const shown = (p) => (p.el('title').textContent || 'All') + ' | ' + p.el('lost').textContent;
   for (const [unread, again] of [[500, true], [404, false]]) {
@@ -3284,6 +3306,11 @@ await check('bidi.js: a name someone gave runs in a line of the page\'s words as
   eq(line('Answered: שלום Safari · on the desk', ['שלום Safari']), 'Answered: {2067}שלום {2066}Safari{2069}{2069} · on the desk', 'an answer, and what follows it:');
   eq(line('In Backup now', ['Backup now']), 'In Backup now', 'no such letter:');
   eq(line('In שלום Safari', [undefined, '', null]), 'In {2067}שלום{2069} Safari', 'no name given:');
+});
+
+await check('bidi.js: a title in quotation marks runs its own way between them, whole', () => {
+  eq(apart('Run 4: “להזמין רכבת ל-Lviv”', 'label'), 'להזמין רכבת ל-Lviv < | Lviv >', 'from the right:');
+  eq(apart('Run 4: “Book להזמין 5”', 'label'), 'להזמין <', 'from the left:');
 });
 
 await check('bidi.js: a bracket whose other half stands outside a word of Latin letters is the sentence\'s, not the word\'s', () => {

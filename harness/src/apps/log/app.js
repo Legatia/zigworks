@@ -286,6 +286,12 @@
     var of = m && RUNS_OF[m[1]];
     return of && by === of[0] + m[2] ? of[1] + m[2] : text(label);
   }
+  // A run's title: in quotation marks where harness says it is the words of
+  // the owner's own message, as the desk has them.
+  function titled(r) {
+    var name = named(r.label, r.by);
+    return name && r.said === true ? "“" + name + "”" : name;
+  }
 
   // What a kind of line is about, where its events don't say it themselves,
   // and the field that has its number.
@@ -991,7 +997,7 @@
       var b = el("button", "open");
       b.type = "button";
       b.setAttribute("data-run", String(r.rid));
-      b.append(bidi.name(put(el("span", "name"), named(r.label, r.by) || "Run " + r.rid)));
+      b.append(bidi.name(put(el("span", "name"), titled(r) || "Run " + r.rid)));
       b.append(facts(r));
       b.addEventListener("click", function (e) {
         if (!early(e)) press(r.rid);
@@ -1272,8 +1278,8 @@
         // (a run older than the list has its label from its first line)
         var first = got[0] || {};
         var of = listed(rid) || { label: first.run, by: first.by };
-        var label = named(of.label, of.by);
-        say(title, "Run " + rid + (label ? ": " + label : ""), "label", [label]);
+        var label = titled(of);
+        say(title, "Run " + rid + (label ? ": " + label : ""), "label", [named(of.label, of.by)]);
         back.hidden = false;
         if (how === "press") step("#run-" + rid);
         take();
