@@ -125,6 +125,9 @@ pub const Reply = struct {
     text: []const u8 = "",
     /// The inbox item it was asked in; 0: none was made.
     item: u64 = 0,
+    /// The item is private: the owner said `text` in a private conversation,
+    /// whatever the run's is, so the log doesn't get it.
+    private: bool = false,
 };
 
 /// Tells the owner something beside the answer, at once.
@@ -7272,6 +7275,7 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
     if (size > max_question) return .{ .text = try std.fmt.allocPrint(a, "refused: too long to ask the owner ({d} bytes; a question and its draft are at most {d})", .{ size, max_question }), .is_error = true };
     if (try decideAndAsk(r, a, .ask_owner, "ask_owner", question, "", r.now())) |why|
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+    var said_private = false;
     const out: tools.Output = out: {
         const asker = r.asker orelse break :out .{ .text = "no one to ask", .is_error = true };
         if (r.deadline_s > 0 and r.deadline_s * 1000 - util.nowMs(r.io) < 100) break :out .{ .text = "no time left in the turn to ask the owner", .is_error = true };
@@ -7292,6 +7296,7 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
             .stop = r.env.stop,
             .app = app,
         }));
+        said_private = got.private;
         const eql = std.mem.eql;
         break :out switch (got.answer) {
             .answered => if (draft != null)
@@ -7305,7 +7310,7 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
             .deferred => .{ .text = "no answer now", .is_error = true },
         };
     };
-    try r.logRun(.tool, r.isPrivate(), .{ .tool = "ask_owner", .arg = question, .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
+    try r.logRun(.tool, r.isPrivate() or said_private, .{ .tool = "ask_owner", .arg = question, .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
     return out;
 }
 
@@ -7927,6 +7932,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         .fee => |id| fee_case = id,
     };
     var item_seen: u64 = 0;
+    var said_private = false;
     // what the gate line says when that is not the action (a question waiting in the inbox)
     var logged: ?@TypeOf(action) = null;
     // a command in a copy runs so only when nobody was asked: one the
@@ -8004,6 +8010,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         if (extra.item) |p| p.* = got.item;
         if (extra.asked) |p| p.* = true;
         item_seen = got.item;
+        said_private = got.private;
         var ans = got.answer;
         // money, setup calls and posts others read are never granted for a
         // day, whatever came back
@@ -8068,7 +8075,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         if (action == .allow) if (wrote) |wr| r.written.?.clearWhich(wr.upto, null, which);
     }
     if (extra.by_standing) |p| p.* = d.standing and action == .allow and item_seen == 0;
-    try gateLine(r, name, @tagName(logged orelse action), why, arg, dir, env_logged);
+    try gateLine(r, name, @tagName(logged orelse action), if (said_private) askshow.withoutWords(why) else why, arg, dir, env_logged);
     if (action == .allow and fee_case != 0 and !r.dryRun()) if (r.cdesk) |cd| cd.feePaid(cd.ctx, a, arg, item_seen, r.last_gate);
     return if (action == .allow) null else why;
 }

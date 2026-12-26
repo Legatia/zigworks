@@ -3080,6 +3080,9 @@ pub const Core = struct {
     /// theirs and is about to act on ("telegram"); "": none. The log's line
     /// that has them says so (`deskFill`).
     threadlocal var words_via: []const u8 = "";
+    /// The owner says what this thread answers an item with in a private
+    /// conversation, whichever the item is of (`closeLocked`).
+    threadlocal var words_private: bool = false;
 
     /// Takes `words_via`: for one line.
     fn takeWordsVia() []const u8 {
@@ -6785,6 +6788,7 @@ pub const Core = struct {
         const approval = eql(u8, it.kind, "approval");
         const reply: agent.Reply = .{
             .item = id,
+            .private = it.private,
             .key = a.dupe(u8, key) catch "",
             .answer = switch (it.status) {
                 .open, .done => .answered,
@@ -6845,9 +6849,10 @@ pub const Core = struct {
         // the message as it was shown, before a private item's texts go
         const body = lastShown(a, it) catch "";
         const kept = inbox_mod.closedOnDesk(a, it) catch "";
-        // asked before `/private on`, answered after it: words said in a
-        // private conversation are private, whatever they answer
-        if (ans.text != null and status == .answered and c.convPrivate(it.conversation)) it.private = true;
+        // words said in a private conversation are private, whatever they
+        // answer: an item asked before `/private on`, or another
+        // conversation's
+        if (ans.text != null and status == .answered and (words_private or c.convPrivate(it.conversation))) it.private = true;
         c.inbox.close(it, status, ans);
         c.saveInbox();
         c.logClosed(it);
@@ -8525,6 +8530,8 @@ pub const Core = struct {
         if (reminder and !inbox_mod.saysDone(text)) return false;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
+        words_private = c.convPrivate(conv);
+        defer words_private = false;
         const took = if (reminder) c.answerItem(id, "done", null, .telegram) else c.answerItem(id, "", text, .telegram);
         if (msg != 0) {
             c.queue_mutex.lockUncancelable(c.io);
@@ -8551,13 +8558,15 @@ pub const Core = struct {
         };
     }
 
-    /// `/answer ID TEXT`: the text answer to item ID.
-    fn answerCommand(c: *Core, a: std.mem.Allocator, rest: []const u8, via: inbox_mod.Via) ![]const u8 {
+    /// `/answer ID TEXT` in conversation `conv`: the text answer to item ID.
+    fn answerCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8, via: inbox_mod.Via) ![]const u8 {
         const usage = "Use /answer ID TEXT: the item's number, then your words.";
         var words = std.mem.tokenizeAny(u8, rest, " \t");
         const id = std.fmt.parseInt(u64, words.next() orelse return usage, 10) catch return usage;
         const text = std.mem.trim(u8, words.rest(), " \t");
         if (text.len == 0) return usage;
+        words_private = c.convPrivate(conv);
+        defer words_private = false;
         return c.tookText(a, id, c.answerItem(id, "", text, via));
     }
 
@@ -15005,7 +15014,7 @@ pub const Core = struct {
 
     /// An item's answer, once closed (null while open): its status, key
     /// and words, and a draft's text (a private item's go with `hideItem`).
-    const ItemAnswer = struct { status: inbox_mod.Status, key: []const u8 = "", text: []const u8 = "", draft: []const u8 = "", via: inbox_mod.Via = .harness };
+    const ItemAnswer = struct { status: inbox_mod.Status, key: []const u8 = "", text: []const u8 = "", draft: []const u8 = "", via: inbox_mod.Via = .harness, private: bool = false };
 
     fn itemAnswer(c: *Core, a: std.mem.Allocator, id: u64) ?ItemAnswer {
         c.inbox.mutex.lockUncancelable(c.io);
@@ -15019,6 +15028,7 @@ pub const Core = struct {
             .text = a.dupe(u8, ans.text orelse "") catch "",
             .draft = a.dupe(u8, it.draft orelse "") catch "",
             .via = ans.via,
+            .private = it.private,
         };
     }
 
@@ -20943,7 +20953,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/receipt")) return c.receiptText(a, conv, rest);
         if (eql(u8, cmd, "/history")) return c.historyText(a, conv, rest);
         if (eql(u8, cmd, "/inbox")) return c.inboxCommand(a, conv);
-        if (eql(u8, cmd, "/answer")) return c.answerCommand(a, rest, via);
+        if (eql(u8, cmd, "/answer")) return c.answerCommand(a, conv, rest, via);
         if (eql(u8, cmd, "/grants")) return c.grantsText(a);
         if (eql(u8, cmd, "/grant")) return c.grantCommand(a, rest);
         if (eql(u8, cmd, "/conversation")) return c.conversationCommand(a, conv, rest);
@@ -25702,6 +25712,9 @@ const InstRun = struct {
     /// That yes was harness's own: nobody was on the urgent question in
     /// time (its `fallback`).
     yes_fallback: bool = false,
+    /// The answer the step ends with was said in a private conversation: the
+    /// log doesn't get its words (the instance does).
+    said_private: bool = false,
 
     /// "workflow NAME#N/STEP": its lines' label, its items' waiter.
     fn label(r: *const InstRun, step: []const u8) []const u8 {
@@ -25735,8 +25748,13 @@ const InstRun = struct {
         r.inst.journal(r.a, x) catch {};
     }
 
+    /// Whether the log doesn't get what the step says.
+    fn hushed(r: *const InstRun) bool {
+        return r.said_private or r.c.convPrivate(r.w.to);
+    }
+
     fn logStep(r: *InstRun, s: workflows.Step, try_n: u32, ok: bool, text: []const u8) void {
-        r.c.log.write(.workflow, r.c.convPrivate(r.w.to), .{ .instance = r.id, .event = "step", .step = s.name, .@"try" = try_n, .ok = ok, .result = util.cut(text, 200), .rid = if (r.rid != 0) @as(?u64, r.rid) else null, .by = r.by(s.name), .conversation = r.w.to }) catch {};
+        r.c.log.write(.workflow, r.hushed(), .{ .instance = r.id, .event = "step", .step = s.name, .@"try" = try_n, .ok = ok, .result = util.cut(text, 200), .rid = if (r.rid != 0) @as(?u64, r.rid) else null, .by = r.by(s.name), .conversation = r.w.to }) catch {};
     }
 
     fn go(r: *InstRun) !void {
@@ -25808,6 +25826,11 @@ const InstRun = struct {
     /// It ends (`done`, `failed` with no item, `stopped`): written,
     /// journaled, logged; its open items withdrawn.
     fn end(r: *InstRun, status: wstate.Status, why: []const u8) !void {
+        return r.endLogged(status, why, why);
+    }
+
+    /// `end`, with `logged` in the log's line in place of `why`.
+    fn endLogged(r: *InstRun, status: wstate.Status, why: []const u8, logged: []const u8) !void {
         r.st.status = status;
         r.st.ended = r.c.now();
         r.st.why = why;
@@ -25815,7 +25838,7 @@ const InstRun = struct {
         r.st.wait = .{};
         try r.save();
         r.journal(.{ .step = r.st.step, .event = @tagName(status), .text = why });
-        r.c.log.write(.workflow, false, .{ .instance = r.id, .event = "end", .status = @tagName(status), .why = why }) catch {};
+        r.c.log.write(.workflow, false, .{ .instance = r.id, .event = "end", .status = @tagName(status), .why = logged }) catch {};
         r.c.withdrawWorkflowItems(r.id, "its instance ended");
     }
 
@@ -26100,7 +26123,9 @@ const InstRun = struct {
                     try r.save();
                     return true;
                 }
-                try r.end(.done, try std.fmt.allocPrint(r.a, "denied at step {s}: {s}", .{ s.name, why }));
+                const at = try std.fmt.allocPrint(r.a, "denied at step {s}", .{s.name});
+                const full = try std.fmt.allocPrint(r.a, "{s}: {s}", .{ at, why });
+                try r.endLogged(.done, full, if (r.hushed()) at else full);
                 return false;
             },
             .timed_out => {
@@ -26187,6 +26212,8 @@ const InstRun = struct {
         // the members told it wasn't done hear it is, once it is on disk
         const told = if (remind and got.status == .answered and std.mem.eql(u8, key, "done")) r.st.wait.told else 0;
         const since = r.st.wait.since;
+        r.said_private = got.private;
+        defer r.said_private = false;
         const out = try r.answerOutcome(s, got, key, item);
         const more = try r.apply(i, s, out);
         // what came of the answer is on disk: a private item's texts go
@@ -58997,6 +59024,98 @@ test "desk_alone_words_that_answer_a_question_after_private_on_are_private" {
     const h = try deskHistory(&f, "main");
     try expectHas(h, "What is this machine called?");
     for (said) |x| try expectLacks(h, x);
+}
+
+test "words_said_in_private_to_a_workflow_s_question_stay_out_of_the_log" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try withFake(&f, false);
+    try addTopic(&f, "diary", 5013);
+    try f.core.handleTextIn("diary", "/private on");
+    try setWorkflow(&f, "gated", "workflow gated\nstep call\ntool fake/echo {\"text\": \"x\"}\n");
+    try t.expect(std.mem.startsWith(u8, try f.core.command(a, "/workflow start gated"), "Started gated#1"));
+    runWorkflows(&f);
+    try f.core.handleTextIn("diary", "/answer 1 not now, my umbrella first");
+    runWorkflows(&f);
+    // the workflow has them, harness's log only that it ended there
+    try expectHas((try instState(&f, "gated#1")).why, "denied at step call: denied by the owner: not now, my umbrella first");
+    const own = try logText(&f);
+    try expectLacks(own, "umbrella");
+    try expectHas(own, "\"event\":\"end\",\"status\":\"done\",\"why\":\"denied at step call\"");
+    try expectLacks(try inboxFile(&f), "umbrella");
+    // said where nothing is private, the line has them
+    try t.expect(std.mem.startsWith(u8, try f.core.command(a, "/workflow start gated"), "Started gated#2"));
+    runWorkflows(&f);
+    try f.core.handleText("/answer 2 not now, my kettle first");
+    runWorkflows(&f);
+    try expectHas(try logText(&f), "\"why\":\"denied at step call: denied by the owner: not now, my kettle first (item 2)\"");
+    // the workflow's own conversation is the private one
+    try f.core.handleText("/private on");
+    try t.expect(std.mem.startsWith(u8, try f.core.command(a, "/workflow start gated"), "Started gated#3"));
+    runWorkflows(&f);
+    try f.core.handleText("/answer 3 not now, my gazebo first");
+    runWorkflows(&f);
+    try expectHas((try instState(&f, "gated#3")).why, "my gazebo first");
+    try expectLacks(try logText(&f), "gazebo");
+}
+
+test "words_said_in_private_to_another_chat_s_question_stay_private" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try addTopic(&f, "diary", 5013);
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "ask_owner", "{\"question\":\"And which size?\"}"));
+    try f.e.script(3, model.toolReply("tu_3", "shell", "{\"command\":\"echo hi\"}"));
+    try f.e.script(4, model.toolReply("tu_4", "ask_owner", "{\"question\":\"And when?\"}"));
+    try f.e.script(5, model.textReply("Noted."));
+    try f.core.startWorker();
+    try f.core.handleTextIn("diary", "/private on");
+    // main's run asks; the owner answers from the private chat, by number
+    try f.core.handleText("Plan the trip");
+    try f.rec.waitFor("Question [1]\nWhich colour?");
+    try f.core.handleTextIn("diary", "/answer 1 as my gazebo");
+    // by a reply to the question shown there again
+    try f.rec.waitFor("Question [2]\nAnd which size?");
+    try f.core.handleTextIn("diary", "/inbox");
+    try f.rec.waitIn("diary", "BUTTONS Waiting for you, oldest first:\n[2] question");
+    const list = f.lastButtons();
+    f.core.handleCallbackIn(42, 42, 5013, list.msg, "s2");
+    try f.rec.waitIn("diary", "Question [2]\nAnd which size?");
+    const shown = blk: {
+        f.core.inbox.mutex.lockUncancelable(t.io);
+        defer f.core.inbox.mutex.unlock(t.io);
+        const all = f.core.inbox.find(2).?.shown.items;
+        break :blk all[all.len - 1];
+    };
+    try t.expectEqual(5013, shown.thread);
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .thread = 5013, .text = "as my trombone", .message_id = 950, .reply_to = shown.message, .date = f.core.now() });
+    // and why a call is not made
+    try f.rec.waitFor("BUTTONS Allow this? [3]");
+    try f.core.handleTextIn("diary", "/answer 3 not now, my umbrella first");
+    // what is said in main isn't private
+    try f.rec.waitFor("Question [4]\nAnd when?");
+    try f.core.handleText("/answer 4 on Friday the 13th");
+    try f.rec.waitFor("Noted.");
+    turnsDone(&f);
+    // the run had them
+    try expectHas(try f.e.request(2), "as my gazebo");
+    try expectHas(try f.e.request(3), "as my trombone");
+    try expectHas(try f.e.request(4), "my umbrella first");
+    try expectHas(try f.e.request(5), "on Friday the 13th");
+    // harness's own files don't, nor does main's chat later
+    try expectHas(try logText(&f), "on Friday the 13th");
+    const said = [_][]const u8{ "gazebo", "trombone", "umbrella" };
+    for (0..2) |n| {
+        if (n > 0) try restart(&f);
+        for (said) |x| {
+            try expectLacks(try logText(&f), x);
+            try expectLacks(try inboxFile(&f), x);
+            try expectLacks(try deskHistory(&f, "main"), x);
+        }
+    }
 }
 
 test "desk_says_where_the_owner_wrote_after_a_restart_too" {

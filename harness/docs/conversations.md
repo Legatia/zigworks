@@ -669,7 +669,9 @@ stored secret shows as `[secret:NAME]`, in the message too); a private
 conversation's item keeps its texts while open, then only their sizes and
 keyed hashes (`{"bytes":N,"hmac":"…"}`; a workflow's step reads its answer
 there first). Words that answer an item after `/private on` make it private,
-though it was asked before. `state/inbox` is rewritten whole
+though it was asked before. Words said in a private conversation make another
+conversation's item private too: the run or workflow that asked gets them, and
+its own conversation, which isn't private, keeps what the run made of them. `state/inbox` is rewritten whole
 before anyone acts on a change; its first line keeps the next number.
 Harness 0.3's `state/approvals` gives the first number and is then
 removed.
