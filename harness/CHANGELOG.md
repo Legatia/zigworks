@@ -271,6 +271,9 @@ under `harness-vVERSION`.
 - The text a private workflow is started with stays out of the log however
   the start is typed: `/workflow run`, `/workflows start` and `/workflows
   run` left it there. So does the medicine in `/meds add`.
+- An answer sent with `/answer N` stays out of the log, and out of the
+  desk's "You, on the desk: …" in Telegram, where the conversation or the
+  item is private or the item asks for a password or a code.
 - The floating window you close stays closed when harness can't save that;
   the desk says "Not changed" instead of nothing.
 - In the setup pages the reason beside a field goes once you change that

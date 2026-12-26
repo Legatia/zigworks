@@ -7911,11 +7911,28 @@ pub const Core = struct {
     /// `/answer ID TEXT`: the text answer to item ID.
     fn answerCommand(c: *Core, a: std.mem.Allocator, rest: []const u8, via: inbox_mod.Via) ![]const u8 {
         const usage = "Use /answer ID TEXT: the item's number, then your words.";
-        var words = std.mem.tokenizeAny(u8, rest, " \t");
-        const id = std.fmt.parseInt(u64, words.next() orelse return usage, 10) catch return usage;
-        const text = std.mem.trim(u8, words.rest(), " \t");
-        if (text.len == 0) return usage;
-        return c.tookText(a, id, c.answerItem(id, "", text, via));
+        const w = util.splitWord(rest);
+        const id = std.fmt.parseInt(u64, w.word, 10) catch return usage;
+        if (w.rest.len == 0) return usage;
+        return c.tookText(a, id, c.answerItem(id, "", w.rest, via));
+    }
+
+    /// `/answer`'s words `rest`, sent in `conv`, as the log and the desk's
+    /// echo in Telegram show them: without the answer where that
+    /// conversation is private, or the item, or the item asks for a secret.
+    fn answerShown(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) []const u8 {
+        const w = util.splitWord(rest);
+        if (w.rest.len == 0) return rest;
+        const id = std.fmt.parseInt(u64, w.word, 10) catch 0;
+        const private = c.convPrivate(conv);
+        const keep = private or keep: {
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            const it = c.inbox.find(id) orelse break :keep false;
+            break :keep it.private or it.asksSecret();
+        };
+        if (!keep) return rest;
+        return std.fmt.allocPrint(a, "{s} (withheld)", .{w.word}) catch "(withheld)";
     }
 
     /// `/inbox`: a line per open item, oldest first, each with a Show
@@ -20068,12 +20085,13 @@ pub const Core = struct {
 
     /// `commandIn`; `via`: where the owner sent it, for an item it answers.
     fn commandFrom(c: *Core, a: std.mem.Allocator, conv: []const u8, text: []const u8, via: inbox_mod.Via) ![]const u8 {
-        var words = std.mem.tokenizeAny(u8, text, " \t");
-        const cmd = c.commandWord(a, words.next() orelse return "");
-        const rest = std.mem.trim(u8, words.rest(), " \t");
+        const w = util.splitWord(text);
+        if (w.word.len == 0) return "";
+        const cmd = c.commandWord(a, w.word);
+        const rest = w.rest;
         // a token pasted into /setup is not kept, in the log either
-        // nor a medication's name (Meds)
-        const logged = if (std.mem.eql(u8, cmd, "/setup") and butler.anyTokenLike(rest)) "(withheld: it looks like a token)" else if (std.mem.eql(u8, cmd, "/med") or std.mem.eql(u8, cmd, "/meds")) meds_mod.loggedArgs(rest) else if (std.mem.eql(u8, cmd, "/workflow") or std.mem.eql(u8, cmd, "/workflows")) c.workflowLoggedArgs(a, rest) else rest;
+        // nor a medication's name (Meds), nor an answer (answerShown)
+        const logged = if (std.mem.eql(u8, cmd, "/setup") and butler.anyTokenLike(rest)) "(withheld: it looks like a token)" else if (std.mem.eql(u8, cmd, "/med") or std.mem.eql(u8, cmd, "/meds")) meds_mod.loggedArgs(rest) else if (std.mem.eql(u8, cmd, "/workflow") or std.mem.eql(u8, cmd, "/workflows")) c.workflowLoggedArgs(a, rest) else if (std.mem.eql(u8, cmd, "/answer")) c.answerShown(a, conv, rest) else rest;
         try c.log.write(.chat, c.convPrivate(conv), .{ .event = "command", .command = cmd, .args = logged });
         const eql = std.mem.eql;
         if (eql(u8, cmd, "/help") or eql(u8, cmd, "/start")) return help_text;
@@ -23866,7 +23884,12 @@ pub const Core = struct {
         const words: FieldWords = if (text[0] == '/') .message else FieldWords.of(v);
         if (text[0] != '/') if (c.fieldRefuses(conv, words)) |why| return deskErr(a, .conflict, why);
         // a token pasted here isn't sent on to Telegram, nor is an answer (it isn't on the item's card either)
-        if (c.cfg.desk.echo and words != .answers and !butler.anyTokenLike(text)) c.deskEcho(a, conv, text);
+        // (/answer's words neither, where the log hasn't them: answerShown)
+        if (c.cfg.desk.echo and words != .answers and !butler.anyTokenLike(text)) {
+            const w = util.splitWord(text);
+            const answer = std.mem.eql(u8, c.commandWord(a, w.word), "/answer");
+            c.deskEcho(a, conv, if (answer) std.fmt.allocPrint(a, "/answer {s}", .{c.answerShown(a, conv, w.rest)}) catch "/answer" else text);
+        }
         // (only a command can be a control's: anything else is the owner's words whatever the page says)
         const control = (jv.boolean(jv.get(v, "control")) orelse false) and text[0] == '/';
         if (!control) c.deskOwner(conv, text, "desk");
@@ -56712,6 +56735,58 @@ fn openQuestion(f: *Fix, conv: []const u8, title: []const u8) !u64 {
 fn openApproval(f: *Fix, conv: []const u8) !u64 {
     const choices = [_]inbox_mod.Choice{ .{ .key = "once", .label = "Allow once" }, .{ .key = "deny", .label = "Deny" } };
     return f.core.addItem(.{ .kind = "approval", .by = "owner", .conversation = conv, .waiter = "run", .title = "Run a command (shell): make", .body = "Run a command (shell): make", .choices = &choices, .text = .reason });
+}
+
+test "words_answered_by_command_to_a_private_question_or_one_for_a_secret_are_in_no_log_and_no_echo" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try addTopic(&f, "diary", 5012);
+    // a private conversation's question, answered in main: typed there, then once more on the desk
+    const private = try f.core.addItem(.{ .kind = "question", .by = "workflow:w/s", .conversation = "diary", .waiter = "harness", .title = "Which day?", .body = "Which day?", .text = .answer, .private = true });
+    try t.expectEqual(1, private);
+    _ = try f.core.command(a, "/answer 1 wordsA");
+    try deskSends(&f, "main", "/answer 1 wordsB");
+    try f.rec.waitFor("You, on the desk: /answer 1 (withheld)");
+    // one that asks for a password, its number and the words on lines of their own
+    try t.expectEqual(2, try openQuestion(&f, "main", "What is the password of the router?"));
+    try deskSends(&f, "main", "/answer\n2\nwordsC");
+    try f.rec.waitFor("You, on the desk: /answer 2 (withheld)");
+    // any other as ever, unless the conversation it is typed in is private
+    try t.expectEqual(3, try openQuestion(&f, "main", "Which colour?"));
+    try deskSends(&f, "main", "/answer 3 green");
+    try f.rec.waitFor("You, on the desk: /answer 3 green");
+    try f.core.handleTextIn("diary", "/private on");
+    try t.expectEqual(4, try openQuestion(&f, "main", "Which size?"));
+    try deskSends(&f, "diary", "/Answer 4 wordsD");
+    try f.rec.waitFor("You, on the desk: /answer 4 (withheld)");
+    try deskSends(&f, "main", "/answer 77");
+    const lt = try logText(&f);
+    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"1 (withheld)\"");
+    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"2 (withheld)\"");
+    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"3 green\"");
+    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"77\"");
+    for ([_][]const u8{ "wordsA", "wordsB", "wordsC", "wordsD" }) |x| {
+        try expectNot(lt, x);
+        try t.expectEqual(0, f.rec.count(x));
+    }
+    // the questions have them (the private one, closed, only their size and hash)
+    f.core.inbox.mutex.lockUncancelable(t.io);
+    defer f.core.inbox.mutex.unlock(t.io);
+    try t.expectEqual(6, f.core.inbox.find(1).?.hidden.?.answer.?.bytes);
+    for ([_]u64{ 2, 3, 4 }, [_][]const u8{ "wordsC", "green", "wordsD" }) |id, x|
+        try t.expectEqualStrings(x, f.core.inbox.find(id).?.answer.?.text.?);
+}
+
+/// `text` sent from `conv`'s message field, naming no item.
+fn deskSends(f: *Fix, conv: []const u8, text: []const u8) !void {
+    const a = f.e.arena.allocator();
+    var body: std.ArrayList(u8) = .empty;
+    try body.print(a, "{{\"conv\":\"{s}\",\"text\":", .{conv});
+    try util.jsonString(&body, a, text);
+    try body.append(a, '}');
+    try expectHas(deskCall(f, .POST, "send", "", body.items).body, "\"ok\":true");
 }
 
 test "words_for_a_question_that_no_longer_takes_them_are_refused_and_stand_nowhere" {

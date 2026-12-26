@@ -601,7 +601,10 @@ Runs on this machine (host), in the workspace.
 - **Answering.** Press a button, or reply to the item's message with
   text: an approval's reason denies it (the agent gets your words, as
   your instruction, and its run goes on with them), a question's words
-  answer it, a draft's replace it. `/answer ID TEXT` does the same. While
+  answer it, a draft's replace it. `/answer ID TEXT` does the same; the
+  log and the desk's "You, on the desk: …" have "(withheld)" for the text
+  where the conversation or the item is private, or the item asks for a
+  password or a code. While
   one approval of a run waits in a conversation, a plain message of yours
   there (in Telegram, the terminal or the desk; not a command) is its
   answer the same way, so "no, use staging" changes the task without a
