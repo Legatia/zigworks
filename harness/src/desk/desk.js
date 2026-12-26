@@ -1874,6 +1874,8 @@ function itemBox(it, inChat, shut) {
   meta.append(facts);
   meta.title = "Item " + it.id;
   if (meta.textContent) box.append(bidi.text(meta, "label", [where.slice(3)]));
+  // an answer its channel did not take: which one, and whether it is tried again
+  if (it.note) box.append(el("div", "undelivered", it.note));
   const row = el("div", "choices");
   (it.choices || []).forEach((c) => {
     const b = bidi.apart(spell(el("button", "cut-s" + (REFUSING.includes(c.key) ? "" : " allows")), c.label || ""));
@@ -2921,6 +2923,7 @@ function msgEl(m) {
     else offs(li);
     if (p && p.back) pushed.delete(li.of);
   }
+  if (m.note && !(open && open.note)) li.append(el("div", "undelivered", m.note));
   return li;
 }
 

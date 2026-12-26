@@ -127,6 +127,14 @@ coming. When the chosen avatar can't be loaded or drawn, the stage says
 why.
 
 **The chat** is main or a topic, the same conversations as Telegram.
+The desk waits for no channel: an answer stands there at once, and then
+goes to the conversation's channel (Telegram, WhatsApp, iMessage). When
+that doesn't take it, the line under the answer says so: "The answer is
+not delivered to Telegram yet." while harness still sends it again, and
+"The answer was not delivered to Telegram." where it does not: dropped, run
+out, or waiting for you in the inbox. Its card under Needs you says the
+same. Once it got through, the line goes. The answer to a command is not
+sent again.
 What you type there is your turn, as if typed in Telegram; Telegram gets a
 quiet "You, on the desk: …" first, so the phone's thread reads right
 (`[desk] echo = off` turns that off). Enter sends and Shift+Enter starts a
@@ -186,11 +194,7 @@ that harness never answered, because it stopped or was ended, has a line
 under it after the restart: "Not answered: harness stopped.", or "Not
 answered: harness stopped before you answered." where a question was open.
 A message that still waited in line is there too, with the first line under
-it; only a voice note that waited is not, since it has no words yet. One
-whose answer did not get through has "The answer is not delivered yet."
-while harness still sends it again, and "The answer was not delivered." where
-it does not: dropped, run out, or waiting for you in the inbox. Once it got
-through, the answer stands where it came. What
+it; only a voice note that waited is not, since it has no words yet. What
 you stopped yourself has no such line. What harness answered itself (an
 error, a limit, an empty answer) stands there again, with what the run
 changed. A message's Undo button is gone after a restart; while the run can

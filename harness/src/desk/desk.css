@@ -577,6 +577,9 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 .item .body.more::after { content: ""; display: block; position: sticky; bottom: 0; height: 28px; margin-top: -28px; background: linear-gradient(to bottom, transparent, var(--ground)); pointer-events: none; }
 .item .meta { font-size: 13px; line-height: 20px; color: var(--muted); overflow-wrap: anywhere; }
 .item .meta .urg { color: var(--alert); }
+/* under a message or an item: its channel did not take it */
+.undelivered { font-size: 13px; line-height: 20px; color: var(--soft); overflow-wrap: anywhere; }
+.msg.harness > .undelivered { padding-left: 14px; }
 /* No answer is drawn stronger than another: what is allowed here is the
    owner's to weigh, not the fill's to suggest. And 12 px part them, for a
    press beside the one meant can allow more than was wanted. */

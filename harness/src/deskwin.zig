@@ -254,6 +254,34 @@ pub const Msg = struct {
     /// The review a save's question leads to; "": none. Never sent to the
     /// page, and neither is the line about it.
     review: []const u8 = "",
+    note: Note = .{},
+    /// An item's line in main ("Waiting on you in House: …"): the bytes of
+    /// it, which stay as they are when the item closes; 0: none. Never sent
+    /// to the page.
+    line: usize = 0,
+};
+
+/// What became of a post the desk shows and its channel did not take.
+pub const Note = struct {
+    /// `yet`: harness sends it again by itself.
+    state: enum { none, yet, lost } = .none,
+    /// The channel's name ("Telegram"); "": no name for it. Not copied:
+    /// one of harness's own.
+    to: []const u8 = "",
+    /// It answers the owner's words.
+    answer: bool = false,
+    /// The inbox item it is kept as; 0: none. Never sent to the page.
+    kept: u64 = 0,
+
+    /// "The answer is not delivered to Telegram yet."; "": nothing to say.
+    pub fn words(n: Note, a: std.mem.Allocator) ![]const u8 {
+        const to = if (n.to.len > 0) try std.fmt.allocPrint(a, " to {s}", .{n.to}) else "";
+        return switch (n.state) {
+            .none => "",
+            .yet => if (n.answer) std.fmt.allocPrint(a, "The answer is not delivered{s} yet.", .{to}) else std.fmt.allocPrint(a, "Not delivered{s} yet.", .{to}),
+            .lost => if (n.answer) std.fmt.allocPrint(a, "The answer was not delivered{s}.", .{to}) else std.fmt.allocPrint(a, "Not delivered{s}.", .{to}),
+        };
+    }
 };
 
 /// The last 50 messages of each conversation, in memory only: a private
@@ -397,6 +425,93 @@ pub const History = struct {
         return null;
     }
 
+    /// Message `id` is an item's line in main (`Msg.line`).
+    pub fn isLine(h: *History, id: u64) void {
+        h.mutex.lockUncancelable(h.io);
+        defer h.mutex.unlock(h.io);
+        for (h.convs.items) |c| for (c.msgs.items) |*m| if (id != 0 and m.id == id) {
+            m.line = m.text.len;
+        };
+    }
+
+    /// Item `item` closed: every message that shows it, copied into `a` as
+    /// it reads now: its line in main with `outcome` under it, any other
+    /// `whole` ("": as it was).
+    pub fn closed(h: *History, a: std.mem.Allocator, item: u64, whole: []const u8, outcome: []const u8) ![]const Found {
+        var out: std.ArrayList(Found) = .empty;
+        h.mutex.lockUncancelable(h.io);
+        defer h.mutex.unlock(h.io);
+        for (h.convs.items) |c| for (c.msgs.items) |*m| {
+            if (item == 0 or m.item != item) continue;
+            const own = if (m.line > 0)
+                try std.fmt.allocPrint(h.gpa, "{s}\n{s}", .{ m.text[0..m.line], outcome })
+            else if (whole.len > 0) try h.gpa.dupe(u8, util.cut(whole, max_text)) else continue;
+            h.gpa.free(m.text);
+            m.text = own;
+            freeButtons(h.gpa, m.buttons);
+            m.buttons = &.{};
+            // (answered, whatever a channel had of it)
+            m.note = .{};
+            try out.append(a, .{ .conv = try a.dupe(u8, c.name), .msg = try copyMsg(a, m.*) });
+        };
+        return out.items;
+    }
+
+    /// The message kept as inbox item `item`; 0: none.
+    pub fn keptAs(h: *History, item: u64) u64 {
+        h.mutex.lockUncancelable(h.io);
+        defer h.mutex.unlock(h.io);
+        for (h.convs.items) |c| for (c.msgs.items) |m| if (item != 0 and m.note.kept == item) return m.id;
+        return 0;
+    }
+
+    /// The message `id`, or the one kept as inbox item `kept`.
+    pub const Noted = union(enum) { id: u64, kept: u64 };
+
+    /// What a channel did with a message (`Msg.note`).
+    pub const Went = union(enum) {
+        /// It did not take it. One kept as an item keeps its note: that
+        /// was one more try.
+        lost: struct { to: []const u8, answer: bool },
+        /// Kept as inbox item `item`; `again`: harness sends it again.
+        kept: struct { item: u64, again: bool },
+        /// It got through.
+        through,
+        /// Its item closed without that.
+        dropped,
+    };
+
+    /// Notes what became of message `which`; returned with its
+    /// conversation, copied into `a`, when its note is another now.
+    pub fn went(h: *History, a: std.mem.Allocator, which: Noted, how: Went) !?Found {
+        h.mutex.lockUncancelable(h.io);
+        defer h.mutex.unlock(h.io);
+        for (h.convs.items) |c| for (c.msgs.items) |*m| {
+            if (switch (which) {
+                .id => |id| id == 0 or m.id != id,
+                .kept => |item| item == 0 or m.note.kept != item,
+            }) continue;
+            const was = m.note;
+            switch (how) {
+                .lost => |l| if (was.kept == 0) {
+                    m.note = .{ .state = .lost, .to = l.to, .answer = l.answer };
+                },
+                .kept => |k| {
+                    m.note.state = if (k.again) .yet else .lost;
+                    m.note.kept = k.item;
+                },
+                .through => m.note = .{},
+                .dropped => {
+                    m.note.state = .lost;
+                    m.note.kept = 0;
+                },
+            }
+            if (m.note.state == was.state and std.mem.eql(u8, m.note.to, was.to)) return null;
+            return .{ .conv = try a.dupe(u8, c.name), .msg = try copyMsg(a, m.*) };
+        };
+        return null;
+    }
+
     fn copyMsg(a: std.mem.Allocator, m: Msg) !Msg {
         var o = m;
         o.text = try a.dupe(u8, m.text);
@@ -462,6 +577,10 @@ pub fn msgJson(out: *std.ArrayList(u8), a: std.mem.Allocator, msg: Msg) !void {
             }
         }
         if (m.plain) try out.appendSlice(a, ",\"plain\":true");
+    }
+    if (m.note.state != .none) {
+        try out.appendSlice(a, ",\"note\":");
+        try util.jsonString(out, a, try m.note.words(a));
     }
     try out.append(a, '}');
 }

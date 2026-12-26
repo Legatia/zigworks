@@ -76,9 +76,13 @@ under `harness-vVERSION`.
   under it in the desk's chat after the restart: "Not answered: harness
   stopped.", or "Not answered: harness stopped before you answered." where a
   question was open. It stood there without a word. A message that still
-  waited in line stays in the chat too, with the same line; it was gone. One
-  whose answer did not get through says "The answer is not delivered yet."
-  while harness still sends it again, else "The answer was not delivered."
+  waited in line stays in the chat too, with the same line; it was gone.
+- The desk waits for no channel. An answer stands there at once, also while
+  Telegram can't be reached, and the line under it says so: "The answer is
+  not delivered to Telegram yet." while harness still sends it again, else
+  "The answer was not delivered to Telegram." So does its card under Needs
+  you. `/inbox` typed on the desk had no answer there at all until Telegram
+  had taken it. Dropped, it says so at once; it did after a restart.
 - An answer that got through later, sent again by harness or with "Send
   again", is still in the desk's chat after a restart. It was gone.
 - What harness answered itself is still in the desk's chat after a restart:

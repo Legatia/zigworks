@@ -361,6 +361,51 @@ pub const Place = struct {
     /// The review a save's question leads to (`inbox.Item.review`): the
     /// desk leaves the line about it out.
     review: []const u8 = "",
+    /// The desk's message that shows it already (`Core.deskFirst`; 0: the
+    /// desk doesn't show it). Null: the desk gets it once it went.
+    drawn: ?u64 = null,
+};
+
+/// What the desk shows already, on its way to the channel (`Core.later`).
+const Outgoing = struct {
+    arena: std.heap.ArenaAllocator,
+    what: What,
+
+    const What = union(enum) {
+        /// Harness's line in `conv`, the desk's message `drawn`.
+        say: struct { conv: []const u8, text: []const u8, drawn: u64 },
+        /// The same with buttons (`/inbox`'s Show buttons).
+        list: struct { conv: []const u8, place: Place, text: []const u8, buttons: []const [2][]const u8, drawn: u64 },
+        /// The owner's words, typed on the desk.
+        echo: struct { place: Place, text: []const u8 },
+        /// Message `id` changed: its new text, with topic links in it.
+        edit: struct { place: Place, id: i64, text: []const u8, links: []const topics_mod.Entity = &.{} },
+        /// Its buttons are gone.
+        clear: struct { place: Place, id: i64 },
+
+        fn copy(w: What, a: std.mem.Allocator) !What {
+            switch (w) {
+                .say => |x| return .{ .say = .{ .conv = try a.dupe(u8, x.conv), .text = try a.dupe(u8, x.text), .drawn = x.drawn } },
+                .list => |x| {
+                    const bs = try a.alloc([2][]const u8, x.buttons.len);
+                    for (x.buttons, bs) |b, *o| o.* = .{ try a.dupe(u8, b[0]), try a.dupe(u8, b[1]) };
+                    return .{ .list = .{ .conv = try a.dupe(u8, x.conv), .place = try placed(a, x.place), .text = try a.dupe(u8, x.text), .buttons = bs, .drawn = x.drawn } };
+                },
+                .echo => |x| return .{ .echo = .{ .place = try placed(a, x.place), .text = try a.dupe(u8, x.text) } },
+                .edit => |x| {
+                    const ls = try a.dupe(topics_mod.Entity, x.links);
+                    for (ls) |*l| l.url = try a.dupe(u8, l.url);
+                    return .{ .edit = .{ .place = try placed(a, x.place), .id = x.id, .text = try a.dupe(u8, x.text), .links = ls } };
+                },
+                .clear => |x| return .{ .clear = .{ .place = try placed(a, x.place), .id = x.id } },
+            }
+        }
+
+        /// Where it goes; what the desk keeps of it is there already.
+        fn placed(a: std.mem.Allocator, p: Place) !Place {
+            return .{ .name = try a.dupe(u8, p.name), .chat = p.chat, .thread = p.thread, .quiet = p.quiet, .item = p.item };
+        }
+    };
 };
 
 /// The messages a text went out in: the first one's id and how many.
@@ -614,10 +659,11 @@ fn safeFileName(a: std.mem.Allocator, name: []const u8) ![]const u8 {
     return out;
 }
 
-/// In front of the channel: every post goes on as it would, and one that
-/// got through to a conversation only the owner reads also goes into the
-/// desk's history and feed (an item's buttons mark its item, an urgent
-/// alert's [I'm on it] the alert).
+/// In front of the channel: every post goes on as it would, and one to a
+/// conversation only the owner reads also goes into the desk's history and
+/// feed (an item's buttons mark its item, an urgent alert's [I'm on it] the
+/// alert): before the channel has it where its sender says so
+/// (`Core.deskFirst`), else once it got through.
 const DeskTee = struct {
     core: *Core,
     inner: Channel,
@@ -649,6 +695,7 @@ const DeskTee = struct {
 
     fn send(ctx: *anyopaque, place: Place, text: []const u8) anyerror!Sent {
         const d = of(ctx);
+        d.core.outWait();
         const sent = d.inner.send(d.inner.ctx, place, text) catch |e| return d.unpaired(e, place, text);
         d.keep(place, text, 0, false, d.chanOf(sent.first), &.{});
         return sent;
@@ -660,6 +707,8 @@ const DeskTee = struct {
     /// what comes here with its marks already taken out for the channel's
     /// entities.
     fn keep(d: *DeskTee, place: Place, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8) void {
+        // (it stands there already)
+        if (place.drawn != null) return;
         const typed = place.item != 0 or (place.written == null and d.inner.rich != null);
         const own = place.written orelse text;
         if (own.len > 0) d.core.deskNoteAs(place.name, own, item, urgent, chan, bs, typed, place.review);
@@ -682,6 +731,7 @@ const DeskTee = struct {
 
     fn rich(ctx: *anyopaque, place: Place, text: []const u8, entities: []const topics_mod.Entity) anyerror!Sent {
         const d = of(ctx);
+        d.core.outWait();
         const sent = d.inner.rich.?(d.inner.ctx, place, text, entities) catch |e| return d.unpaired(e, place, text);
         d.keep(place, text, 0, false, d.chanOf(sent.first), &.{});
         return sent;
@@ -689,6 +739,7 @@ const DeskTee = struct {
 
     fn buttons(ctx: *anyopaque, place: Place, text: []const u8, bs: []const [2][]const u8) ?i64 {
         const d = of(ctx);
+        d.core.outWait();
         const id = d.inner.buttons(d.inner.ctx, place, text, bs) orelse return null;
         d.noted(place, text, bs, id);
         return id;
@@ -696,14 +747,15 @@ const DeskTee = struct {
 
     fn buttonsRich(ctx: *anyopaque, place: Place, text: []const u8, entities: []const topics_mod.Entity, bs: []const [2][]const u8) ?i64 {
         const d = of(ctx);
+        d.core.outWait();
         const id = d.inner.buttons_rich.?(d.inner.ctx, place, text, entities, bs) orelse return null;
         d.noted(place, text, bs, id);
         return id;
     }
 
-    /// A post with buttons that got through: on the desk, an item's
-    /// marked with its item, an urgent alert's as urgent; the desk alone
-    /// keeps the buttons an item's box doesn't show, to be pressed there.
+    /// A post with buttons: on the desk, an item's marked with its item,
+    /// an urgent alert's as urgent; the desk alone keeps the buttons an
+    /// item's box doesn't show, to be pressed there.
     fn noted(d: *DeskTee, place: Place, text: []const u8, bs: []const [2][]const u8, id: i64) void {
         const m = marks(bs);
         const own: []const [2][]const u8 = if (d.core.alone and m.item == 0) bs else &.{};
@@ -712,6 +764,7 @@ const DeskTee = struct {
 
     fn document(ctx: *anyopaque, place: Place, name: []const u8, data: []const u8) anyerror!i64 {
         const d = of(ctx);
+        d.core.outWait();
         const id = try d.inner.document.?(d.inner.ctx, place, name, data);
         var buf: [400]u8 = undefined;
         var arena: std.heap.ArenaAllocator = .init(d.core.gpa);
@@ -743,20 +796,21 @@ const DeskTee = struct {
 
     fn clear(ctx: *anyopaque, place: Place, id: i64) void {
         const d = of(ctx);
-        d.inner.clear(d.inner.ctx, place, id);
         d.changed(place, id, null);
+        if (d.core.afterDesk(.{ .clear = .{ .place = place, .id = id } })) return;
+        d.inner.clear(d.inner.ctx, place, id);
     }
     fn edit(ctx: *anyopaque, place: Place, id: i64, text: []const u8) void {
         const d = of(ctx);
-        d.inner.edit.?(d.inner.ctx, place, id, text);
         d.changed(place, id, text);
+        if (d.core.afterDesk(.{ .edit = .{ .place = place, .id = id, .text = text } })) return;
+        d.inner.edit.?(d.inner.ctx, place, id, text);
     }
-    /// The channel's message `id` changed: the desk's own, found by that id
-    /// on the desk alone, else by its item (`text` null: the buttons only
-    /// gone). A closed item's text on the desk is `Place.written`.
+    /// The channel's message `id` changed: on the desk alone, the message
+    /// it knows by that id (`text` null: the buttons only gone). With a
+    /// channel the desk's own change by their item (`Core.deskItemClosed`).
     fn changed(d: *DeskTee, place: Place, id: i64, text: ?[]const u8) void {
-        if (d.core.alone) return d.core.deskEdited(.{ .chan = id }, place.written orelse text);
-        if (place.item != 0) if (place.written) |w| d.core.deskEdited(.{ .item = .{ .conv = place.name, .id = place.item } }, w);
+        if (d.core.alone) d.core.deskEdited(.{ .chan = id }, place.written orelse text);
     }
     fn sendTo(ctx: *anyopaque, chat_id: i64, text: []const u8) anyerror!void {
         const d = of(ctx);
@@ -772,6 +826,7 @@ const DeskTee = struct {
     }
     fn replace(ctx: *anyopaque, place: Place, id: i64, text: []const u8, entities: []const topics_mod.Entity) anyerror!void {
         const d = of(ctx);
+        if (d.core.afterDesk(.{ .edit = .{ .place = place, .id = id, .text = text, .links = entities } })) return;
         return d.inner.replace.?(d.inner.ctx, place, id, text, entities);
     }
     fn pin(ctx: *anyopaque, place: Place, id: i64) anyerror!void {
@@ -1314,6 +1369,12 @@ pub const Core = struct {
     /// Clients' listings and calls that go or wait for an approval: they
     /// read the MCP servers' tool lists, so /reload is Busy meanwhile.
     proxy_active: std.atomic.Value(u32),
+    /// What the desk shows and the channel hasn't had yet, in order
+    /// (`later`); the thread that sends it, while there is any.
+    out_mutex: Io.Mutex,
+    out_jobs: std.ArrayList(*Outgoing),
+    out_running: bool,
+    out_active: std.atomic.Value(u32),
     /// What it runs with (SHA-256 over its address and each served
     /// client's name, token, servers and money), for /reload.
     proxy_key: [32]u8,
@@ -1896,6 +1957,10 @@ pub const Core = struct {
 
         c.acp_hub = null;
         c.proxy_active = .init(0);
+        c.out_mutex = .init;
+        c.out_jobs = .empty;
+        c.out_running = false;
+        c.out_active = .init(0);
         c.proxy_key = @splat(0);
         c.proxy_mutex = .init;
         c.proxy_note = &.{};
@@ -2203,7 +2268,8 @@ pub const Core = struct {
         // no call of an app from now on; those going end (their runs stopped)
         if (c.app_server) |s| s.stop();
         c.app_server = null;
-        while (c.bg_active.load(.acquire) > 0 or c.app_active.load(.acquire) > 0 or c.proxy_active.load(.acquire) > 0 or c.polling.load(.acquire) or c.mail_job.running.load(.acquire) or c.diary.reading.load(.acquire) or c.errands.running.load(.acquire) or c.habits_running.load(.acquire) or c.away.job.load(.acquire) or c.trips.job.load(.acquire) or c.mail_signin_running.load(.acquire) or c.mail_tokens_running.load(.acquire)) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
+        while (c.bg_active.load(.acquire) > 0 or c.app_active.load(.acquire) > 0 or c.proxy_active.load(.acquire) > 0 or c.polling.load(.acquire) or c.mail_job.running.load(.acquire) or c.diary.reading.load(.acquire) or c.errands.running.load(.acquire) or c.habits_running.load(.acquire) or c.away.job.load(.acquire) or c.trips.job.load(.acquire) or c.mail_signin_running.load(.acquire) or c.mail_tokens_running.load(.acquire) or c.out_active.load(.acquire) > 0) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
+        c.out_jobs.deinit(c.gpa);
         for (c.app_jobs.items) |j| {
             j.arena.deinit();
             c.gpa.destroy(j);
@@ -2863,7 +2929,146 @@ pub const Core = struct {
     /// Says harness's own line (a command's reply, Queued, an error) in
     /// conversation `conv`.
     pub fn sayIn(c: *Core, conv: []const u8, text: []const u8) void {
+        if (at_desk and c.sayLater(conv, text)) return;
         c.deliverIn(conv, text) catch {};
+    }
+
+    // ---- the desk first, its channel after ----
+
+    /// This thread answers the owner: a turn of theirs, or a request of
+    /// the desk's (`deskwin.Note.answer`).
+    threadlocal var to_owner: bool = false;
+    /// This thread serves a request of the desk's: it waits for no channel.
+    threadlocal var at_desk: bool = false;
+    /// This thread is `outRun`'s.
+    threadlocal var on_out: bool = false;
+    /// The desk's message this thread wrote last, and the last one it drew
+    /// that the channel then did not take (`keepDelivery`); 0: none.
+    threadlocal var drew: u64 = 0;
+    threadlocal var not_taken: u64 = 0;
+
+    /// Shows a post on the desk before its channel gets it: what a channel
+    /// does with it is said under it (`deskLost`). The desk's message, for
+    /// `Place.drawn`; 0: the desk doesn't show that conversation. Null: the
+    /// desk alone is the channel, or nobody is paired yet (DeskTee).
+    fn deskFirst(c: *Core, place: Place, text: []const u8, bs: []const [2][]const u8) ?u64 {
+        if (c.alone or (place.chat == 0 and c.desk_tee.inner.open_topic != null)) return null;
+        drew = 0;
+        if (bs.len > 0) c.desk_tee.noted(place, text, bs, 0) else c.desk_tee.keep(place, text, place.item, false, 0, &.{});
+        return drew;
+    }
+
+    /// The channel of `conv` did not take the desk's message `id`.
+    fn deskLost(c: *Core, conv: []const u8, id: u64) void {
+        if (id == 0) return;
+        not_taken = id;
+        c.deskWent(.{ .id = id }, .{ .lost = .{ .to = c.channelName(conv), .answer = to_owner } });
+    }
+
+    /// `conv`'s channel, as it is called on the desk; "": the terminal.
+    fn channelName(c: *Core, conv: []const u8) []const u8 {
+        return switch (c.viaOf(conv)) {
+            .whatsapp => "WhatsApp",
+            .imessage => "iMessage",
+            .terminal => "",
+            else => "Telegram",
+        };
+    }
+
+    /// What became of a message of the desk's, noted there and sent to the
+    /// pages when it reads otherwise now.
+    fn deskWent(c: *Core, which: deskwin.History.Noted, how: deskwin.History.Went) void {
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        if (c.desk_history.went(a, which, how) catch return) |got| c.deskPushEdit(a, got);
+    }
+
+    /// `sayIn` for a request of the desk's: the line stands there at once
+    /// and goes to the channel after. False: say it as ever.
+    fn sayLater(c: *Core, conv: []const u8, text: []const u8) bool {
+        if (c.chan == null or c.alone or mail_mod.isEmail(conv)) return false;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const r = c.placeOf(a, conv) catch return false;
+        const msg = c.asSent(a, r.prefix, text) catch return false;
+        const drawn = c.deskFirst(r.place, msg, &.{}) orelse return false;
+        if (!c.afterDesk(.{ .say = .{ .conv = conv, .text = text, .drawn = drawn } })) _ = c.sendTextDrawn(conv, text, null, false, drawn) catch {};
+        return true;
+    }
+
+    /// Sends `what` after the desk's request this thread serves; false:
+    /// this thread serves none, or it can't be kept (send it now).
+    fn afterDesk(c: *Core, what: Outgoing.What) bool {
+        if (!at_desk or c.alone) return false;
+        c.later(what) catch return false;
+        return true;
+    }
+
+    fn later(c: *Core, what: Outgoing.What) !void {
+        const j = try c.gpa.create(Outgoing);
+        errdefer c.gpa.destroy(j);
+        j.arena = .init(c.gpa);
+        errdefer j.arena.deinit();
+        j.what = try what.copy(j.arena.allocator());
+        c.out_mutex.lockUncancelable(c.io);
+        defer c.out_mutex.unlock(c.io);
+        try c.out_jobs.append(c.gpa, j);
+        errdefer _ = c.out_jobs.pop();
+        if (c.out_running) return;
+        const th = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, outRun, .{c});
+        th.detach();
+        c.out_running = true;
+        _ = c.out_active.fetchAdd(1, .acq_rel);
+    }
+
+    /// Sends what waits, one after the other, until nothing does.
+    fn outRun(c: *Core) void {
+        to_owner = true;
+        on_out = true;
+        while (true) {
+            const j = blk: {
+                c.out_mutex.lockUncancelable(c.io);
+                defer c.out_mutex.unlock(c.io);
+                if (c.out_jobs.items.len > 0) break :blk c.out_jobs.orderedRemove(0);
+                c.out_running = false;
+                break;
+            };
+            c.outSend(j.what);
+            j.arena.deinit();
+            c.gpa.destroy(j);
+        }
+        // (the last thing done with the core)
+        _ = c.out_active.fetchSub(1, .acq_rel);
+    }
+
+    fn outSend(c: *Core, what: Outgoing.What) void {
+        const inner = c.desk_tee.inner;
+        switch (what) {
+            .say => |x| _ = c.sendTextDrawn(x.conv, x.text, null, false, x.drawn) catch {},
+            // (its buttons not taken: the list alone)
+            .list => |x| if (inner.buttons(inner.ctx, x.place, x.text, x.buttons) == null) {
+                _ = c.sendTextDrawn(x.conv, x.text, null, false, x.drawn) catch {};
+            },
+            .echo => |x| _ = inner.send(inner.ctx, x.place, x.text) catch |e| {
+                c.log.write(.chat, false, .{ .event = "desk echo not sent", .why = whyUndelivered(e) }) catch {};
+            },
+            .edit => |x| {
+                if (x.links.len > 0) if (inner.replace) |f| {
+                    if (f(inner.ctx, x.place, x.id, x.text, x.links)) |_| return else |_| {}
+                };
+                if (inner.edit) |f| f(inner.ctx, x.place, x.id, x.text) else inner.clear(inner.ctx, x.place, x.id);
+            },
+            .clear => |x| inner.clear(inner.ctx, x.place, x.id),
+        }
+    }
+
+    /// Before a post goes to the channel: what the desk showed before it
+    /// goes there first.
+    fn outWait(c: *Core) void {
+        if (on_out) return;
+        while (c.out_active.load(.acquire) > 0) c.io.sleep(.fromMilliseconds(5), .awake) catch {};
     }
 
     /// Sends `text` to `main`; an error (logged) when it did not get there.
@@ -2926,6 +3131,13 @@ pub const Core = struct {
 
     /// `sendTextAs`, nothing noted for a card.
     fn sendTextOpts(c: *Core, conv: []const u8, text: []const u8, written: ?[]const u8, quiet: bool) !Sent {
+        return c.sendTextDrawn(conv, text, written, quiet, null);
+    }
+
+    /// `sendTextOpts`; `drawn_in`: the desk's message that shows it already
+    /// (`Place.drawn`); null: the desk gets it now, before its channel.
+    fn sendTextDrawn(c: *Core, conv: []const u8, text: []const u8, written: ?[]const u8, quiet: bool, drawn_in: ?u64) !Sent {
+        not_taken = 0;
         // the butler's address: by mail, in the thread
         if (mail_mod.isEmail(conv)) return c.mailSay(text, quiet);
         const ch = c.chan orelse return error.NoChannel;
@@ -2934,18 +3146,25 @@ pub const Core = struct {
         const a = arena.allocator();
         var r = try c.placeOf(a, conv);
         var again = false;
+        var drawn = drawn_in;
         while (true) {
             const msg = try c.asSent(a, r.prefix, text);
             var place = r.place;
             place.quiet = quiet;
             if (written) |w| place.written = try c.asSent(a, r.prefix, w);
-            if (ch.send(ch.ctx, place, msg)) |sent| return sent else |e| {
+            if (drawn == null) drawn = c.deskFirst(place, msg, &.{});
+            place.drawn = drawn;
+            if (ch.send(ch.ctx, place, msg)) |sent| {
+                if (drawn_in) |id| c.deskWent(.{ .id = id }, .through);
+                return sent;
+            } else |e| {
                 if (e == error.TopicRefused and !again) {
                     again = true;
                     c.topicRefused(conv);
                     r = try c.placeOf(a, conv);
                     continue;
                 }
+                if (drawn) |id| c.deskLost(conv, id);
                 c.log.write(.chat, false, .{ .event = "not delivered", .why = whyUndelivered(e), .bytes = text.len }) catch {};
                 return e;
             }
@@ -3062,6 +3281,7 @@ pub const Core = struct {
     /// `written`: an agent's post as it wrote it (Place.written).
     fn sendTextRich(c: *Core, conv: []const u8, text: []const u8, ents: []const topics_mod.Entity, written: ?[]const u8, quiet: bool) !Sent {
         if (ents.len == 0) return c.sendTextOpts(conv, text, written, quiet);
+        not_taken = 0;
         if (mail_mod.isEmail(conv)) return c.mailSay(text, quiet);
         const ch = c.chan orelse return error.NoChannel;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
@@ -3069,6 +3289,7 @@ pub const Core = struct {
         const a = arena.allocator();
         var r = try c.placeOf(a, conv);
         var again = false;
+        var drawn: ?u64 = null;
         while (true) {
             const pre = if (r.prefix) |p| try std.fmt.allocPrint(a, "[{s}] ", .{p}) else "";
             const shifted = try a.dupe(topics_mod.Entity, ents);
@@ -3077,6 +3298,8 @@ pub const Core = struct {
             var place = r.place;
             place.quiet = quiet;
             if (written) |w| place.written = try c.asSent(a, r.prefix, w);
+            if (drawn == null) drawn = c.deskFirst(place, msg, &.{});
+            place.drawn = drawn;
             const sending = if (ch.rich) |f| f(ch.ctx, place, msg, shifted) else ch.send(ch.ctx, place, msg);
             if (sending) |sent| return sent else |e| {
                 if (e == error.TopicRefused and !again) {
@@ -3085,6 +3308,7 @@ pub const Core = struct {
                     r = try c.placeOf(a, conv);
                     continue;
                 }
+                if (drawn) |id| c.deskLost(conv, id);
                 c.log.write(.chat, false, .{ .event = "not delivered", .why = whyUndelivered(e), .bytes = text.len }) catch {};
                 return e;
             }
@@ -4104,6 +4328,7 @@ pub const Core = struct {
         const ch = c.chan orelse return;
         if (ch.edit == null) return c.say(line);
         var edits: std.ArrayList(Edit) = .empty;
+        var closed: Closed = .{};
         {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
@@ -4112,7 +4337,9 @@ pub const Core = struct {
             const text = std.fmt.allocPrint(a, "{s}\n{s}", .{ c.outcomeLine(a, it) catch return, line }) catch return;
             const kept = inbox_mod.closedOnDesk(a, it) catch return;
             for (it.shown.items) |sh| edits.append(a, .{ .chat = sh.chat, .thread = sh.thread, .message = sh.message, .body = body, .text = text, .item = id, .desk = kept }) catch {};
+            closed = .{ .item = id, .desk = kept, .outcome = text };
         }
+        c.deskItemClosed(a, closed);
         c.applyEdits(edits.items, null);
     }
 
@@ -5795,6 +6022,7 @@ pub const Core = struct {
     /// agent's post as it wrote it (Place.written), which the desk keeps
     /// whole, with the last message.
     fn sendWithButtons(c: *Core, a: std.mem.Allocator, conv: []const u8, agent_name: []const u8, text_in: []const u8, written: ?[]const u8, labels: []const []const u8, extra: ?[2][]const u8, quiet: bool) !Sent {
+        not_taken = 0;
         const ch = c.chan orelse return error.NoChannel;
         var r = try c.placeOf(a, conv);
         r.place.quiet = quiet;
@@ -5809,6 +6037,17 @@ pub const Core = struct {
             const x = try c.asSent(a, r.prefix, w);
             break :blk if (x.len <= deskwin.History.max_text) x else null;
         } else null;
+        // the desk first: whole, or each part
+        r.place.drawn = blk: {
+            const last = parts.len - 1;
+            if (whole == null) for (parts[0..last]) |part| {
+                _ = c.deskFirst(r.place, part, &.{}) orelse break :blk null;
+            };
+            var place = r.place;
+            place.written = whole;
+            break :blk c.deskFirst(place, parts[last], bs);
+        };
+        errdefer if (r.place.drawn) |id| c.deskLost(conv, id);
         if (whole != null) r.place.written = "";
         var sent: Sent = .{};
         for (parts[0 .. parts.len - 1]) |part| {
@@ -5966,7 +6205,8 @@ pub const Core = struct {
     const Edit = struct { chat: i64, thread: i64, message: i64, body: []const u8 = "", text: []const u8, pointer: []const u8 = "", title: []const u8 = "", item: u64 = 0, desk: []const u8 = "" };
 
     /// How an item closed: its messages' new texts, and the outcome alone.
-    const Closed = struct { edits: []const Edit = &.{}, outcome: []const u8 = "" };
+    /// `item` and `desk` (`Edit`): what the desk's own messages become.
+    const Closed = struct { edits: []const Edit = &.{}, outcome: []const u8 = "", item: u64 = 0, desk: []const u8 = "" };
 
     /// The keys of a question's choices, in order.
     const choice_keys = [_][]const u8{ "1", "2", "3", "4" };
@@ -6182,6 +6422,7 @@ pub const Core = struct {
             conv = a.dupe(u8, it.conversation) catch "main";
             waiter = a.dupe(u8, it.waiter) catch "";
         }
+        c.deskItemClosed(a, closed);
         // where messages can't be changed (the terminal), an expiry is said
         c.applyEdits(closed.edits, if (status == .expired) .{ .conv = conv, .text = closed.outcome } else null);
         // an urgent alert's question: answered, someone is on it
@@ -6214,7 +6455,19 @@ pub const Core = struct {
             .{ .chat = s.chat, .thread = s.thread, .message = s.message, .text = out, .pointer = a.dupe(u8, it.conversation) catch "", .title = a.dupe(u8, inbox_mod.readable(a, it.title) catch "") catch "" }
         else
             .{ .chat = s.chat, .thread = s.thread, .message = s.message, .body = body, .text = out, .item = it.id, .desk = kept }) catch {};
-        return .{ .edits = edits.items, .outcome = out };
+        // a post that never got through: its answer on the desk says so
+        if (it.post != null) c.deskWent(.{ .kept = it.id }, .dropped);
+        return .{ .edits = edits.items, .outcome = out, .item = it.id, .desk = kept };
+    }
+
+    /// An item closed: every message of the desk's that shows it says how,
+    /// its line in main too, whatever a channel has of it. (The desk
+    /// alone's change as its channel's do: DeskTee.)
+    fn deskItemClosed(c: *Core, a: std.mem.Allocator, x: Closed) void {
+        if (c.alone or x.item == 0 or x.outcome.len == 0) return;
+        const whole = if (x.desk.len > 0) c.masks.scrubAlloc(a, c.closedText(a, x.desk, x.outcome, deskwin.History.max_text)) catch return else "";
+        const how = c.masks.scrubAlloc(a, x.outcome) catch return;
+        for (c.desk_history.closed(a, x.item, whole, how) catch return) |got| c.deskPushEdit(a, got);
     }
 
     /// The last message of a question, as it was asked, without the lines
@@ -6400,23 +6653,31 @@ pub const Core = struct {
         place.review = review;
         place.written = "";
         const prefix = if (where.prefix) |p| std.fmt.allocPrint(a, "[{s}] ", .{p}) catch "" else "";
-        for (parts[0 .. parts.len - 1]) |part| {
-            _ = ch.send(ch.ctx, place, c.fillLinks(a, std.fmt.allocPrint(a, "{s}{s}", .{ prefix, part }) catch part)) catch return c.notShown(id);
-        }
         const asked = std.fmt.allocPrint(a, "{s}{s}", .{ prefix, parts[parts.len - 1] }) catch parts[parts.len - 1];
         const last = c.fillLinks(a, asked);
-        place.written = c.fillLinks(a, std.mem.concat(a, u8, &.{ prefix, whole }) catch whole);
+        // on the desk first; asked there, it doesn't need the channel once
+        // the owner has written there
+        const on_desk = c.fillLinks(a, std.mem.concat(a, u8, &.{ prefix, whole }) catch whole);
+        place.written = on_desk;
+        place.drawn = c.deskFirst(place, last, bs);
+        const here = (place.drawn orelse 0) != 0 and c.desk_written.load(.acquire);
+        place.written = "";
+        for (parts[0 .. parts.len - 1]) |part| {
+            _ = ch.send(ch.ctx, place, c.fillLinks(a, std.fmt.allocPrint(a, "{s}{s}", .{ prefix, part }) catch part)) catch return c.notShownBut(id, here, pointer);
+        }
+        place.written = on_desk;
         // a question answered in words only has no buttons: its message is
         // the one a reply answers
         const msg = if (bs.len == 0)
-            (ch.send(ch.ctx, place, last) catch return c.notShown(id)).first
+            (ch.send(ch.ctx, place, last) catch return c.notShownBut(id, here, pointer)).first
         else
-            ch.buttons(ch.ctx, place, last, bs) orelse return c.notShown(id);
+            ch.buttons(ch.ctx, place, last, bs) orelse return c.notShownBut(id, here, pointer);
         // noted; a press that came meanwhile counts only from this message
         var early_take: ?[]const u8 = null;
         var early_elsewhere: ?i64 = null;
         var dropped: ?inbox_mod.Shown = null;
         var closed_meanwhile: ?[]const u8 = null;
+        var closed: Closed = .{};
         {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
@@ -6428,7 +6689,8 @@ pub const Core = struct {
                 // closed while it was being sent: this message says so too
                 const how = c.outcomeLine(a, it) catch "Closed";
                 closed_meanwhile = c.closedText(a, closedPart(a, it, asked) catch asked, how, message_max);
-                place.written = c.closedText(a, inbox_mod.closedOnDesk(a, it) catch asked, how, deskwin.History.max_text);
+                closed = .{ .item = id, .desk = inbox_mod.closedOnDesk(a, it) catch asked, .outcome = how };
+                place.written = c.closedText(a, closed.desk, how, deskwin.History.max_text);
             } else if (it.early) |e| {
                 it.early = null;
                 if (e.message == msg) early_take = a.dupe(u8, e.key()) catch null else early_elsewhere = e.message;
@@ -6436,6 +6698,7 @@ pub const Core = struct {
             c.saveInbox();
             c.log.write(.inbox, it.private, .{ .event = "shown", .item = id, .title = logTitle(it), .message = msg }) catch {};
         }
+        c.deskItemClosed(a, closed);
         if (dropped) |d| ch.clear(ch.ctx, .{ .chat = d.chat, .thread = d.thread }, d.message);
         if (closed_meanwhile) |text| if (ch.edit) |f| f(ch.ctx, place, msg, text) else ch.clear(ch.ctx, place, msg);
         if (early_elsewhere) |m| c.tellOutOfDate(place.chat, place.thread, m);
@@ -6516,6 +6779,8 @@ pub const Core = struct {
         place.quiet = quiet;
         place.item = id;
         place.review = review;
+        place.drawn = c.deskFirst(place, line.buf.items, bs);
+        if (place.drawn) |m| c.desk_history.isLine(m);
         const msg = (if (line.ents.items.len > 0) if (ch.buttons_rich) |f| f(ch.ctx, place, line.buf.items, line.ents.items, bs) else ch.buttons(ch.ctx, place, line.buf.items, bs) else ch.buttons(ch.ctx, place, line.buf.items, bs)) orelse return;
         c.inbox.mutex.lockUncancelable(c.io);
         defer c.inbox.mutex.unlock(c.io);
@@ -6524,6 +6789,14 @@ pub const Core = struct {
         it.shown.append(it.arena.allocator(), .{ .chat = place.chat, .thread = place.thread, .message = msg, .short = true }) catch return;
         c.saveInbox();
         c.log.write(.inbox, it.private, .{ .event = "pointer", .item = id, .title = logTitle(it), .message = msg }) catch {};
+    }
+
+    /// The channel did not take item `id`: shown all the same when the
+    /// owner is asked on the desk (`here`), its line in main too.
+    fn notShownBut(c: *Core, id: u64, here: bool, pointer: bool) bool {
+        _ = c.notShown(id);
+        if (here and pointer) c.pointItem(id);
+        return here;
     }
 
     /// Showing item `id` failed: a press now is out of date.
@@ -6751,7 +7024,7 @@ pub const Core = struct {
         } else null;
         if (post) |p| if (std.mem.eql(u8, key, "again")) {
             // sent again now: it closes only once it got through
-            c.deliverIn(p.conversation, p.text) catch |e| {
+            c.sendKept(id, p) catch |e| {
                 {
                     c.inbox.mutex.lockUncancelable(c.io);
                     defer c.inbox.mutex.unlock(c.io);
@@ -7742,8 +8015,14 @@ pub const Core = struct {
         const text = try std.fmt.allocPrint(a, "Waiting for you, oldest first:{s}{s}", .{ lines.items, if (more > 0) try std.fmt.allocPrint(a, "\nAnd {d} more: harness inbox lists them all.", .{more}) else "" });
         const ch = c.chan orelse return text;
         const r = try c.placeOf(a, conv);
+        var place = r.place;
+        place.drawn = c.deskFirst(place, text, bs.items);
+        if (place.drawn) |id| if (c.afterDesk(.{ .list = .{ .conv = conv, .place = place, .text = text, .buttons = bs.items, .drawn = id } })) return "";
         // the buttons could not go: the list alone
-        if (ch.buttons(ch.ctx, r.place, text, bs.items) == null) return text;
+        if (ch.buttons(ch.ctx, place, text, bs.items) == null) {
+            const id = place.drawn orelse return text;
+            _ = c.sendTextDrawn(conv, text, null, false, id) catch {};
+        }
         return "";
     }
 
@@ -9633,6 +9912,9 @@ pub const Core = struct {
     /// `queued`: the log's line it had while it waited in line (0: none).
     fn chatTurnWith(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, forwarded: bool, said_private: bool, from_job: bool, editor: ?*acpserve.Wait, own_words: bool, queued: u64) void {
         if (editor) |w| w.started.store(true, .release);
+        const was_to_owner = to_owner;
+        to_owner = !from_job;
+        defer to_owner = was_to_owner;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         // the definition as it is now: a change saved later applies to the next message
@@ -10800,7 +11082,10 @@ pub const Core = struct {
             const when = promises.whenText(a, p.due, p.day_only, c.zone()) catch continue;
             const text = std.fmt.allocPrint(a, "A promise of the agent's has passed its time: p{d}, due {s}: {s}\nAsk it here to do it now, or /promise drop p{d} releases it. /promises lists them.", .{ p.id, when, p.what, p.id }) catch continue;
             c.log.write(.chat, false, .{ .event = "promise past its time", .id = p.id, .conversation = p.conv }) catch {};
-            c.deliverIn(p.conv, text) catch c.deliverIn("main", text) catch {};
+            c.deliverIn(p.conv, text) catch {
+                // (the desk shows it where it belongs)
+                _ = c.sendTextDrawn("main", text, null, false, if (not_taken != 0) not_taken else null) catch {};
+            };
         }
     }
 
@@ -11331,8 +11616,27 @@ pub const Core = struct {
             c.logOpen(it);
             break :blk it.id;
         };
+        // the desk shows it already: whether it is still to come, there too
+        if (not_taken != 0) c.deskWent(.{ .id = not_taken }, .{ .kept = .{ .item = id, .again = d.retry } });
+        not_taken = 0;
         if (!d.retry) _ = c.showItem(id, "main");
         return id;
+    }
+
+    /// Sends the post item `id` keeps to its channel. The desk shows it
+    /// since it first went; no more, it stands there again once it got
+    /// through.
+    fn sendKept(c: *Core, id: u64, p: inbox_mod.Post) !void {
+        const drawn = c.desk_history.keptAs(id);
+        // (Telegram is off since: there it is delivered)
+        if (c.alone) return if (drawn != 0) c.deskWent(.{ .id = drawn }, .through) else c.deliverIn(p.conversation, p.text);
+        _ = try c.sendTextDrawn(p.conversation, p.text, null, false, drawn);
+        if (drawn != 0) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const r = try c.placeOf(a, p.conversation);
+        _ = c.deskFirst(r.place, try c.asSent(a, r.prefix, p.text), &.{});
     }
 
     /// The scheduler's `ran` for `key` is `v` (a brief's day, a task's time).
@@ -11536,7 +11840,7 @@ pub const Core = struct {
             };
         };
         const kp = keyParts(p.of);
-        c.deliverIn(p.conversation, p.text) catch |e| {
+        c.sendKept(id, p) catch |e| {
             if (p.of.len > 0)
                 c.log.write(kp.kind, false, .{ .name = kp.name, .event = "not delivered", .why = whyUndelivered(e), .tries = p.tries + 1 }) catch {}
             else {
@@ -11545,6 +11849,7 @@ pub const Core = struct {
                 if (c.inbox.find(id)) |it| c.log.write(.inbox, it.private, .{ .event = "not delivered", .item = id, .title = logTitle(it), .why = whyUndelivered(e), .tries = p.tries + 1 }) catch {};
             }
             const stop = !worthRetry(e);
+            if (stop) c.deskWent(.{ .kept = id }, .{ .kept = .{ .item = id, .again = false } });
             {
                 c.inbox.mutex.lockUncancelable(c.io);
                 defer c.inbox.mutex.unlock(c.io);
@@ -14186,6 +14491,7 @@ pub const Core = struct {
             if (known) continue;
             const closed = c.closeLocked(a, it, .void, .{ .text = "its instance is not going", .at = c.now(), .via = .harness });
             any = true;
+            c.deskItemClosed(a, closed);
             for (closed.edits) |e| c.keepEdit(e) catch continue;
         }
         if (any) c.saveInbox();
@@ -22353,8 +22659,8 @@ pub const Core = struct {
         return !c.isShared(conv);
     }
 
-    /// Harness's post `text` in `conv` got through: into the desk's
-    /// history, and its feed, with the channel's id of the message, the
+    /// Harness's post `text` in `conv`: into the desk's history (`drew`),
+    /// and its feed, with the channel's id of the message, the
     /// buttons the desk alone shows under it, whether it is shown as
     /// typed, and the review its line leads to.
     fn deskNoteAs(c: *Core, conv: []const u8, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8, plain: bool, review: []const u8) void {
@@ -22369,7 +22675,7 @@ pub const Core = struct {
             _ = c.deskRecord(conv, .{ .from = .harness, .text = rest[0..cut], .at = c.now(), .plain = plain }) catch {};
             rest = rest[cut..];
         };
-        _ = c.deskRecord(conv, .{ .from = .harness, .text = rest, .at = c.now(), .item = item, .urgent = urgent, .plain = plain, .chan = chan, .buttons = bs, .review = review }) catch {};
+        drew = c.deskRecord(conv, .{ .from = .harness, .text = rest, .at = c.now(), .item = item, .urgent = urgent, .plain = plain, .chan = chan, .buttons = bs, .review = review }) catch 0;
     }
 
     /// A message the desk keeps changed (an outcome in place of its
@@ -22379,7 +22685,11 @@ pub const Core = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const masked: ?[]const u8 = if (text) |x| (c.masks.scrubAlloc(a, x) catch return) else null;
-        const got = (c.desk_history.edit(a, which, masked) catch return) orelse return;
+        if (c.desk_history.edit(a, which, masked) catch return) |got| c.deskPushEdit(a, got);
+    }
+
+    /// A message of the desk's reads otherwise now: to its pages.
+    fn deskPushEdit(c: *Core, a: std.mem.Allocator, got: deskwin.History.Found) void {
         var out: std.ArrayList(u8) = .empty;
         out.appendSlice(a, "\"conv\":") catch return;
         util.jsonString(&out, a, got.conv) catch return;
@@ -22587,11 +22897,10 @@ pub const Core = struct {
     }
 
     /// At start: the history of conversations that aren't private, from
-    /// the log's last 4 MB (the owner's turns, and the posts that got
-    /// through). A private conversation's words are never in the log. A
-    /// message harness never answered, since it stopped, says so, and one
-    /// whose answer did not get through; one harness answered itself has
-    /// that line again. A post's Undo button is not made again: `/undo RUN`
+    /// the log's last 4 MB (the owner's turns, and the posts: one that did
+    /// not get through says so under it). A private conversation's words are
+    /// never in the log. A message harness never answered, since it stopped,
+    /// says so; one harness answered itself has that line again. A post's Undo button is not made again: `/undo RUN`
     /// stands behind what the run changed, while it can be undone.
     fn deskFill(c: *Core) void {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
@@ -22648,9 +22957,12 @@ pub const Core = struct {
                 going.begin(v, conv, when);
                 _ = c.desk_history.add(conv, .{ .from = .you, .text = words, .at = when }) catch {};
             } else {
-                going.sent(v, ev);
-                if (!Unanswered.through(v, ev)) continue;
-                const to = jv.str(jv.get(v, "to")) orelse continue;
+                const to = jv.str(jv.get(v, "to")) orelse "";
+                const note = going.noteOf(v, ev, to);
+                going.sent(v, ev, note);
+                if (note == null and !Unanswered.through(v, ev)) continue;
+                // (it got through later: it stands where it was written)
+                if (jv.get(v, "final") == null and std.mem.indexOfScalar(i64, going.placed.items, Unanswered.num(v, "item")) != null) continue;
                 const own = Unanswered.ownLine(v);
                 const words = own orelse jv.str(jv.get(v, "text")) orelse continue;
                 if (c.convPrivate(to) or !c.deskShows(to)) continue;
@@ -22662,7 +22974,8 @@ pub const Core = struct {
                 // (a log of before has harness's own lines in the text)
                 const after = jv.str(jv.get(v, "after")) orelse "";
                 const said = std.fmt.allocPrint(a, "{s}{s}{s}{s}{s}{s}", .{ tag, if (tag.len > 0) " " else "", words, if (after.len > 0) "\n\n" else "", after, going.undo(v, after) }) catch words;
-                _ = c.desk_history.add(to, .{ .from = .harness, .text = said, .at = when }) catch {};
+                _ = c.desk_history.add(to, .{ .from = .harness, .text = said, .at = when, .note = note orelse .{} }) catch {};
+                if (note != null) going.placed.append(a, Unanswered.num(v, "item")) catch {};
             }
         }
         going.stopped();
@@ -22678,8 +22991,14 @@ pub const Core = struct {
         list: std.ArrayList(Message) = .empty,
         /// Those that still wait in line, by their line in the log.
         waiting: std.ArrayList(Waiting) = .empty,
-        /// What became of the kept posts, read ahead (`outcome`).
+        /// What became of the kept posts, read ahead (`outcome`); those
+        /// whose post has a line with its words; the words of those that
+        /// got through later.
         outcomes: std.ArrayList(KeptEnd) = .empty,
+        worded: std.ArrayList(i64) = .empty,
+        arrived: std.ArrayList(Arrived) = .empty,
+        /// Those that stand in the history already.
+        placed: std.ArrayList(i64) = .empty,
         /// The runs whose end harness's own line in the log says, read
         /// ahead too.
         told: std.ArrayList(i64) = .empty,
@@ -22711,6 +23030,7 @@ pub const Core = struct {
         /// The inbox item closed with log line `seq`; `got`: its post got
         /// through.
         const KeptEnd = struct { item: i64, seq: i64, got: bool };
+        const Arrived = struct { item: i64, text: []const u8 };
 
         fn num(v: std.json.Value, key: []const u8) i64 {
             return jv.int(jv.get(v, key)) orelse 0;
@@ -22824,13 +23144,34 @@ pub const Core = struct {
             const eql = std.mem.eql;
             const item = num(v, "item");
             if (eql(u8, ev, "open")) {
-                const i = u.of(num(v, "rid")) orelse return;
+                const i = u.of(num(v, "rid")) orelse return u.kept(v, item);
                 u.list.items[i].items.append(u.a, item) catch {};
             } else if ((u.ending and eql(u8, ev, "withdrawn")) or (eql(u8, ev, "void") and eql(u8, jv.str(jv.get(v, "why")) orelse "", restarted_why))) {
                 for (u.list.items) |*m| if (std.mem.indexOfScalar(i64, m.items.items, item) != null) {
                     m.asked = true;
                 };
             }
+        }
+
+        /// A post of a run the owner did not start (a brief's), kept as
+        /// item `item` with no line that has its words: they stand where it
+        /// was written, from the item or from the line of its later way.
+        fn kept(u: *Unanswered, v: std.json.Value, item: i64) void {
+            if (!std.mem.eql(u8, jv.str(jv.get(v, "type")) orelse "", "delivery") or std.mem.indexOfScalar(i64, u.worded.items, item) != null) return;
+            const conv = jv.str(jv.get(v, "conversation")) orelse return;
+            const when = util.parseIso(jv.str(jv.get(v, "time")) orelse "") orelse return;
+            if (u.c.convPrivate(conv) or !u.c.deskShows(conv)) return;
+            const note = u.noteBy(item, num(v, "seq"), conv, false);
+            const words = for (u.arrived.items) |x| {
+                if (x.item == item) break x.text;
+            } else blk: {
+                u.c.inbox.mutex.lockUncancelable(u.c.io);
+                defer u.c.inbox.mutex.unlock(u.c.io);
+                const it = u.c.inbox.find(@intCast(item)) orelse return;
+                break :blk u.a.dupe(u8, (it.post orelse return).text) catch return;
+            };
+            _ = u.c.desk_history.add(conv, .{ .from = .harness, .text = words, .at = when, .note = note }) catch return;
+            u.placed.append(u.a, item) catch {};
         }
 
         fn yes(v: std.json.Value, key: []const u8) bool {
@@ -22889,6 +23230,14 @@ pub const Core = struct {
                 u.told.append(u.a, num(v, "rid")) catch {};
                 return;
             }
+            if (!of_inbox and num(v, "item") != 0) {
+                if (!through(v, ev)) {
+                    u.worded.append(u.a, num(v, "item")) catch {};
+                } else if (jv.get(v, "final") == null) if (jv.str(jv.get(v, "text"))) |words| {
+                    const after = jv.str(jv.get(v, "after")) orelse "";
+                    u.arrived.append(u.a, .{ .item = num(v, "item"), .text = std.fmt.allocPrint(u.a, "{s}{s}{s}", .{ words, if (after.len > 0) "\n\n" else "", after }) catch words }) catch {};
+                };
+            }
             const got = if (!of_inbox)
                 // a run's own line names the item it is kept as
                 if (eql(u8, ev, "sent") and jv.get(v, "final") == null) true else return
@@ -22900,27 +23249,33 @@ pub const Core = struct {
             u.outcomes.append(u.a, .{ .item = num(v, "item"), .seq = num(v, "seq"), .got = got }) catch {};
         }
 
-        /// The line under a message whose answer did not get through and was
-        /// kept as inbox item `item` (0: it was not) by log line `seq`. Null:
-        /// it got through later, and stands where it came.
-        fn undelivered(u: *Unanswered, item: i64, seq: i64) ?[]const u8 {
-            const lost = "The answer was not delivered.";
+        /// What post `v` to `to` says under it, as its channel did not take
+        /// it: none when it did later. Null: another post.
+        fn noteOf(u: *Unanswered, v: std.json.Value, ev: []const u8, to: []const u8) ?deskwin.Note {
+            if (!std.mem.eql(u8, ev, "kept") and !(std.mem.eql(u8, ev, "failed") and num(v, "parts") == 0)) return null;
+            return u.noteBy(num(v, "item"), num(v, "seq"), to, u.mainOf(v) != null);
+        }
+
+        /// The same of a post kept as inbox item `item` (0: it was not) by
+        /// log line `seq`.
+        fn noteBy(u: *Unanswered, item: i64, seq: i64, to: []const u8, answer: bool) deskwin.Note {
+            const lost: deskwin.Note = .{ .state = .lost, .to = u.c.channelName(to), .answer = answer };
             if (item == 0) return lost;
-            for (u.outcomes.items) |o| if (o.item == item and o.seq > seq) return if (o.got) null else lost;
+            for (u.outcomes.items) |o| if (o.item == item and o.seq > seq) return if (o.got) .{} else lost;
             u.c.inbox.mutex.lockUncancelable(u.c.io);
             defer u.c.inbox.mutex.unlock(u.c.io);
-            const it = u.c.inbox.find(@intCast(item)) orelse return null;
-            if (it.status != .open) return null;
+            const it = u.c.inbox.find(@intCast(item)) orelse return .{};
+            if (it.status != .open) return .{};
             const post = it.post orelse return lost;
             // (over its time it closes at the next tick)
             const again = post.next != 0 and (it.expires == 0 or u.c.now() < it.expires);
-            return if (again) "The answer is not delivered yet." else lost;
+            return .{ .state = if (again) .yet else .lost, .to = lost.to, .answer = answer, .kept = @intCast(item) };
         }
 
         /// A post: the run's last one is its answer, once it got through,
         /// and so is harness's own line at its end; of a reply the gate
         /// refused harness said so.
-        fn sent(u: *Unanswered, v: std.json.Value, ev: []const u8) void {
+        fn sent(u: *Unanswered, v: std.json.Value, ev: []const u8, note: ?deskwin.Note) void {
             const eql = std.mem.eql;
             if (!yes(v, "final") and ownLine(v) == null) return;
             const i = u.mainOf(v) orelse return;
@@ -22931,9 +23286,11 @@ pub const Core = struct {
                 const plain = "The answer was not posted.";
                 u.answered(i, if (jv.str(jv.get(v, "why"))) |why| std.fmt.allocPrint(u.a, "The answer was not posted: {s}.", .{why}) catch plain else plain);
                 if (m.line.len > 0) u.say(m.conv, m.line, m.at);
-            } else if (eql(u8, ev, "kept") or eql(u8, ev, "held") or eql(u8, ev, "failed")) {
-                if (u.undelivered(num(v, "item"), num(v, "seq"))) |text| u.answered(i, text) else _ = u.list.orderedRemove(i);
-            }
+            } else if (note) |n| {
+                // it stands there itself, unless its words aren't in the log
+                const says = n.words(u.a) catch "";
+                if (jv.str(jv.get(v, "text")) == null and says.len > 0) u.answered(i, says) else _ = u.list.orderedRemove(i);
+            } else if (eql(u8, ev, "held")) u.answered(i, "The answer was not delivered.");
         }
 
         /// A run's last line: its reply is posted after it; else harness
@@ -23029,6 +23386,13 @@ pub const Core = struct {
         const eql = std.mem.eql;
         const get = call.method == .GET or call.method == .HEAD;
         const post = call.method == .POST;
+        // what the owner does on the desk waits for no channel
+        at_desk = post;
+        to_owner = post;
+        defer {
+            at_desk = false;
+            to_owner = false;
+        }
         c.desk_last.store(c.now(), .release);
         if (get and eql(u8, call.path, "state")) return .{ .body = try c.deskState(a) };
         if (get and eql(u8, call.path, "history")) return c.deskHistoryOf(a, queryGet(call.query, "conv") orelse "main");
@@ -23575,7 +23939,6 @@ pub const Core = struct {
     fn deskEcho(c: *Core, a: std.mem.Allocator, conv: []const u8, text: []const u8) void {
         // no Telegram: nothing to echo to
         if (c.chan == null or c.alone) return;
-        const inner = c.desk_tee.inner;
         const one = std.mem.trim(u8, text, " \t\r\n");
         const cut = util.cut(one, 200);
         const line = c.masks.scrubAlloc(a, std.fmt.allocPrint(a, "You, on the desk: {s}{s}", .{ cut, if (cut.len < one.len) "…" else "" }) catch return) catch return;
@@ -23583,9 +23946,7 @@ pub const Core = struct {
         var place = r.place;
         place.quiet = true;
         const msg = if (r.prefix) |pfx| std.fmt.allocPrint(a, "[{s}] {s}", .{ pfx, line }) catch line else line;
-        _ = inner.send(inner.ctx, place, msg) catch |e| {
-            c.log.write(.chat, false, .{ .event = "desk echo not sent", .why = whyUndelivered(e) }) catch {};
-        };
+        if (!c.afterDesk(.{ .echo = .{ .place = place, .text = msg } })) c.outSend(.{ .echo = .{ .place = place, .text = msg } });
     }
 
     /// `GET history?conv=NAME`: its last 50 messages, and for a private
@@ -23644,6 +24005,15 @@ pub const Core = struct {
             for (open_items.items, 0..) |it, i| {
                 if (i > 0) try items.append(a, ',');
                 try inbox_mod.render(&items, a, it, .page);
+                // a post that did not get through: to which channel, and
+                // whether it is tried again
+                if (it.post) |p| if (std.mem.eql(u8, it.kind, "delivery")) {
+                    const note: deskwin.Note = .{ .state = if (p.next != 0) .yet else .lost, .to = c.channelName(p.conversation), .answer = std.mem.eql(u8, it.run orelse "", "chat") };
+                    items.items.len -= 1;
+                    try items.appendSlice(a, ",\"note\":");
+                    try util.jsonString(&items, a, try note.words(a));
+                    try items.append(a, '}');
+                };
                 if (it.urgent) urgent_n += 1;
             }
             open_n = open_items.items.len;
@@ -40003,6 +40373,8 @@ fn barCall(f: *Fix, method: std.http.Method, path: []const u8, body: []const u8)
 
 /// One call of the desk's API, as the app server hands it over.
 fn deskCall(f: *Fix, method: std.http.Method, path: []const u8, query: []const u8, body: []const u8) appserver.Answer {
+    // (with what it left for the channel, unless a test holds that)
+    defer if (method == .POST) f.core.outWait();
     return Core.deskApi(f.core, f.e.arena.allocator(), .{ .method = method, .path = path, .query = query, .body = body, .stop = &app_never_stops });
 }
 
@@ -55354,7 +55726,7 @@ test "desk_alone_an_answer_that_did_not_get_through_says_so_after_the_restart" {
     defer f.deinit();
     const a = f.e.arena.allocator();
     const stopped = "\"from\":\"harness\",\"text\":\"Not answered: harness stopped.\"";
-    const lost = "\"from\":\"harness\",\"text\":\"The answer was not delivered.\"";
+    const lost = "\"note\":\"The answer was not delivered to Telegram.\"";
     const m1 = "\"from\":\"you\",\"text\":\"M1\"";
     const m2 = "\"from\":\"you\",\"text\":\"M2\"";
     const here = "\"text\":\"Here.\"";
@@ -55390,15 +55762,14 @@ test "desk_alone_an_answer_that_did_not_get_through_says_so_after_the_restart" {
     h = try deskHistory(&f, "main");
     try expectOrder(h, &.{ m1, here, m2, stopped });
     try t.expectEqual(1, std.mem.count(u8, h, stopped));
-    // no post got through: each message says so, before the next one
+    // no post got through: each answer says so under it
     const failed = try std.mem.replaceOwned(u8, a, log, "\"event\":\"sent\"", "\"event\":\"failed\"");
     try expectHas(failed, "\"parts\":1");
     try reopenAlone(&f, .{ .log = try std.mem.replaceOwned(u8, a, failed, "\"parts\":1", "\"parts\":0"), .inbox = "" });
     h = try deskHistory(&f, "main");
-    try expectOrder(h, &.{ m1, lost, m2, lost });
+    try expectOrder(h, &.{ m1, here, lost, m2, "\"text\":\"There.\"", lost });
     try t.expectEqual(2, std.mem.count(u8, h, lost));
     try t.expectEqual(0, std.mem.count(u8, h, "Not answered"));
-    try t.expect(std.mem.indexOf(u8, h, here) == null);
     // the text of these got through, a file after it did not
     try reopenAlone(&f, .{ .log = failed, .inbox = "" });
     h = try deskHistory(&f, "main");
@@ -55413,7 +55784,7 @@ test "desk_alone_an_answer_that_did_not_get_through_says_so_after_the_restart" {
     const box = try inboxFile(&f);
     try reopenAlone(&f, .{ .log = kept, .inbox = box });
     h = try deskHistory(&f, "main");
-    try expectOrder(h, &.{ m1, here, m2, lost });
+    try expectOrder(h, &.{ m1, here, m2, "\"text\":\"There.\"", lost });
     try t.expectEqual(1, std.mem.count(u8, h, lost));
     try reopenAlone(&f, .{ .log = kept, .inbox = "" });
     h = try deskHistory(&f, "main");
@@ -55848,8 +56219,8 @@ test "an_answer_kept_in_the_inbox_stands_in_the_chat_as_it_went" {
     try f.init("", "", "");
     defer f.deinit();
     const a = f.e.arena.allocator();
-    const yet = "harness: The answer is not delivered yet.\n";
-    const lost = "harness: The answer was not delivered.\n";
+    const yet = " [The answer is not delivered to Telegram yet.]\n";
+    const lost = " [The answer was not delivered to Telegram.]\n";
     const long = try longText(a, log_mod.max_field + 500);
     // four answers that don't get through, the first a long one the model did not finish
     try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":\"{s}\"}}],\"stop_reason\":\"max_tokens\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":4096}}}}", .{long}));
@@ -55862,7 +56233,8 @@ test "an_answer_kept_in_the_inbox_stands_in_the_chat_as_it_went" {
     f.rec.setFail(null);
     // harness still sends them again
     try reopenAlone(&f, null);
-    try t.expectEqualStrings("you: M1\n" ++ yet ++ "you: M2\n" ++ yet ++ "you: M3\n" ++ yet ++ "you: M4\n" ++ yet, try deskSays(&f, "main"));
+    const first = try std.fmt.allocPrint(a, "you: M1\nharness: {s}…", .{long[0..log_mod.max_field]});
+    try t.expectEqualStrings(try std.mem.concat(a, u8, &.{ first, yet, "you: M2\nharness: Second.", yet, "you: M3\nharness: Third.", yet, "you: M4\nharness: Fourth.", yet }), try deskNotes(&f, "main"));
     // one gets through, one the owner sends again, one is dropped, one's 7 days are over
     f.core.resendItem(1);
     try t.expectEqual(Core.Took.taken, f.core.answerItem(2, "again", null, .bar));
@@ -55873,18 +56245,135 @@ test "an_answer_kept_in_the_inbox_stands_in_the_chat_as_it_went" {
     try t.expectEqual(2, std.mem.count(u8, log, "\"to\":\"main\",\"event\":\"sent\""));
     try expectHas(log, "…\",\"after\":\"The reply was cut at the model's output limit.\",\"delivered\":true,\"item\":1,");
     try expectHas(log, "\"to\":\"main\",\"event\":\"sent\",\"bytes\":7,\"text\":\"Second.\",\"after\":null,\"delivered\":true,\"item\":2,");
-    // each answer stands once, where it came, and only the lost ones have a line
-    const kept = try std.fmt.allocPrint(a, "harness: {s}…||The reply was cut at the model's output limit.\nharness: Second.\n", .{long[0..log_mod.max_field]});
-    const now = try std.mem.concat(a, u8, &.{ "you: M1\nyou: M2\nyou: M3\n", lost, "you: M4\n", lost, kept });
-    for (0..2) |_| {
-        try reopenAlone(&f, null);
-        try t.expectEqualStrings(now, try deskSays(&f, "main"));
+    // each answer stands once, under its message, and only the lost ones
+    // have a line under them, at once and after each start
+    const now = try std.mem.concat(a, u8, &.{ first, "\nyou: M2\nharness: Second.\nyou: M3\nharness: Third.", lost, "you: M4\nharness: Fourth.", lost });
+    for (0..3) |i| {
+        if (i > 0) try reopenAlone(&f, null);
+        try t.expectEqualStrings(now, try deskNotes(&f, "main"));
     }
+    try expectHas(try deskSays(&f, "main"), "…||The reply was cut at the model's output limit.\n");
     try t.expect((try log_mod.check(t.io, a, f.core.paths.log, null)).ok);
     // long after, when the inbox has none of them any more
     try reopenAlone(&f, .{ .log = try logText(&f), .inbox = "" });
     // (harness's warning about the log is behind them)
-    try t.expect(std.mem.startsWith(u8, try deskSays(&f, "main"), now));
+    try t.expect(std.mem.startsWith(u8, try deskNotes(&f, "main"), now));
+}
+
+/// `deskSays`, each message's note behind it: "harness: Hello. [Not
+/// delivered to Telegram.]"; a long message its first line only.
+fn deskNotes(f: *Fix, conv: []const u8) ![]const u8 {
+    const a = f.e.arena.allocator();
+    const v = jv.parse(a, try deskHistory(f, conv)) orelse return error.TestUnexpectedResult;
+    var out: std.ArrayList(u8) = .empty;
+    for (jv.arr(jv.get(v, "messages")) orelse &.{}) |m| {
+        try out.print(a, "{s}: {s}", .{ jv.str(jv.get(m, "from")).?, firstLine(jv.str(jv.get(m, "text")).?) });
+        if (jv.str(jv.get(m, "note"))) |n| try out.print(a, " [{s}]", .{n});
+        try out.append(a, '\n');
+    }
+    return out.items;
+}
+
+/// What the desk sends on a thread of its own, as its window does.
+fn deskPosts(f: *Fix, body: []const u8) void {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    _ = Core.deskApi(f.core, arena.allocator(), .{ .method = .POST, .path = "send", .query = "", .body = body, .stop = &app_never_stops });
+}
+
+test "the_desk_answers_at_once_whatever_a_channel_does" {
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = on\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.script(1, model.textReply("It is noon."));
+    try f.core.startWorker();
+    const sent = [_][]const u8{ "/help inbox", "/inbox", "What time is it?" };
+    // Telegram takes a call and doesn't answer: nothing on the desk waits
+    // for it, neither a command's answer nor a turn's
+    {
+        f.rec.mutex.lockUncancelable(t.io);
+        var threads: [sent.len]std.Thread = undefined;
+        for (sent, &threads) |x, *th| th.* = try std.Thread.spawn(.{}, deskPosts, .{ &f, try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{x}) });
+        const got = blk: {
+            for ([_][]const u8{ "/inbox: what waits for you", "Nothing is waiting for you.", "It is noon." }) |x| if (waitDesk(&f, "history", "conv=main", x)) |_| {} else |e| break :blk e;
+        };
+        f.rec.mutex.unlock(t.io);
+        for (threads) |th| th.join();
+        try got;
+    }
+    try f.rec.waitFor("It is noon.");
+    // each stands once, with nothing under it, there and in Telegram
+    const says = try deskNotes(&f, "main");
+    for ([_][]const u8{ "harness: Nothing is waiting for you.\n", "harness: It is noon.\n" }) |x| try t.expectEqual(1, std.mem.count(u8, says, x));
+    try t.expect(std.mem.indexOf(u8, says, "[") == null);
+    try t.expectEqual(1, f.rec.count("Nothing is waiting for you."));
+    try t.expectEqual(1, f.rec.count("It is noon."));
+    // as it was typed: the echo first
+    try t.expect(f.rec.indexOf("You, on the desk: What time is it?") < f.rec.indexOf("It is noon."));
+}
+
+test "an_answer_telegram_did_not_take_stands_on_the_desk_and_says_so" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    f.core.desk_feed.push("mark", "");
+    try f.e.script(1, model.textReply("One."));
+    try f.e.script(2, model.textReply("Two."));
+    try f.e.script(3, model.textReply("Three."));
+    f.rec.setFail(error.TelegramRefused);
+    // a command's answer isn't sent again
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/inbox\"}");
+    try t.expectEqualStrings("you: /inbox\nharness: Nothing is waiting for you. [The answer was not delivered to Telegram.]\n", try deskNotes(&f, "main"));
+    // a turn's is
+    for ([_][]const u8{ "M1", "M2", "M3" }) |m| f.core.chatTurn(m);
+    const yet = "[The answer is not delivered to Telegram yet.]\n";
+    const lost = "[The answer was not delivered to Telegram.]\n";
+    const before = "harness: Nothing is waiting for you. " ++ lost;
+    try expectHas(try deskNotes(&f, "main"), before ++ "harness: One. " ++ yet ++ "harness: Two. " ++ yet ++ "harness: Three. " ++ yet);
+    // the card under Needs you says it too
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"note\":\"The answer is not delivered to Telegram yet.\"");
+    // tried again and not taken: as it was
+    f.core.resendItem(1);
+    try t.expectEqual(Core.Took.failed, f.core.answerItem(1, "again", null, .bar));
+    try t.expectEqual(1, std.mem.count(u8, try deskNotes(&f, "main"), "harness: One. " ++ yet));
+    // got through: no note, and it stands once; dropped: it says so at once
+    f.rec.setFail(null);
+    f.core.resendItem(1);
+    try t.expectEqual(Core.Took.taken, f.core.answerItem(2, "again", null, .bar));
+    try t.expectEqual(Core.Took.taken, f.core.answerItem(3, "drop", null, .bar));
+    try expectHas(try deskNotes(&f, "main"), before);
+    try expectHas(try deskNotes(&f, "main"), "harness: One.\nharness: Two.\nharness: Three. " ++ lost);
+    for ([_][]const u8{ "One.", "Two." }) |x| try t.expectEqual(1, f.rec.count(x));
+    try t.expectEqual(0, f.rec.count("Three."));
+    // an open desk hears of each at once: the message again, its note changed or gone
+    try expectHas(deskCall(&f, .GET, "events", "after=1&wait=0", "").body, "\"type\":\"edit\"");
+    // and the same after a restart
+    f.core.chatTurn("M4");
+    try reopenAlone(&f, null);
+    try expectHas(try deskNotes(&f, "main"), "you: M1\nharness: One.\nyou: M2\nharness: Two.\nyou: M3\nharness: Three. " ++ lost);
+}
+
+test "a_question_telegram_did_not_take_is_answered_on_the_desk" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo hi\"}"));
+    try f.e.script(2, model.textReply("It said hi."));
+    try f.core.startWorker();
+    f.rec.setFail(error.TelegramRefused);
+    f.rec.mutex.lockUncancelable(t.io);
+    f.rec.buttons_fail = true;
+    f.rec.mutex.unlock(t.io);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"Say hi.\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    const st = jv.parse(a, deskCall(&f, .GET, "state", "", "").body).?;
+    const it = (jv.arr(jv.get(st, "items")) orelse return error.TestUnexpectedResult)[0];
+    const got = deskCall(&f, .POST, "answer", "", try std.fmt.allocPrint(a, "{{\"id\":1,\"key\":\"once\",\"created\":\"{s}\"}}", .{jv.str(jv.get(it, "created")).?}));
+    try t.expectEqual(std.http.Status.ok, got.status);
+    const h = try waitDesk(&f, "history", "conv=main", "It said hi.");
+    try expectHas(h, "\\nAllowed once, ");
 }
 
 test "a_private_answer_that_gets_through_later_leaves_no_words_in_the_log" {
