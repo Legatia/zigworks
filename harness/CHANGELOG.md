@@ -99,6 +99,9 @@ under `harness-vVERSION`.
   in the log, in the line of the denied call; they are not any more. Nor are
   they in `state/inbox`, whose file had them until the run read them, and
   words sent after `/private on` are private whatever question they answer.
+- The receipt of a download or fetch that was led to another host, which you
+  answered in words, has its decision again. It had none, or the other
+  host's.
 - "You in Telegram" and "You in the terminal" over a message on the desk
   stay after a restart; they became "You".
 - An answer that got through later, sent again by harness or with "Send

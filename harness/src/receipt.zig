@@ -378,7 +378,10 @@ const Collect = struct {
         const kind = l.str("kind") orelse "";
         const is_gate = std.mem.eql(u8, kind, "gate");
         const is_result = std.mem.eql(u8, kind, "tool") or std.mem.eql(u8, kind, "send");
-        const ends = is_result or std.mem.eql(u8, kind, "model") or std.mem.eql(u8, kind, "turn");
+        // (the owner's words to a question asked while a call was going end
+        // no step: the call goes on)
+        const words = std.mem.eql(u8, l.str("event") orelse "", "answered in words");
+        const ends = is_result or std.mem.eql(u8, kind, "model") or (std.mem.eql(u8, kind, "turn") and !words);
         if (seq < c.n) {
             if (is_gate) try c.pending.append(c.a, l) else if (ends) c.pending.clearRetainingCapacity();
             return true;
@@ -869,6 +872,27 @@ test "a_redirects_gate_line_goes_with_its_call_and_the_same_call_twice_is_two" {
         try t.expectEqualStrings("https://a.example/", jv.str(jv.get(v, "arg")).?);
         try t.expect((try f.check(text, null, true)).ok);
     };
+}
+
+test "words_that_answered_a_redirects_question_end_no_step" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const rid = try f.l.writeRun(.turn, false, .{ .run = "chat", .by = "owner", .agent = "main" }, .{ .text = "read the page" });
+    const tag: log_mod.Tag = .{ .rid = rid, .run = "chat", .agent = "main" };
+    const first = try f.l.writeRun(.gate, false, tag, .{ .tool = "fetch", .decision = "allow", .why = "allowed by the owner", .arg = "https://a.example/" });
+    // it leads to another host: asked while the call is going
+    const words = try f.l.writeRun(.turn, false, .{ .rid = rid, .run = "chat" }, .{ .event = "answered in words", .item = 7, .text = "not that one" });
+    const hop = try f.l.writeRun(.gate, false, tag, .{ .tool = "fetch", .decision = "deny", .why = "denied by the owner", .arg = "https://b.example/" });
+    const result = try f.l.writeRun(.tool, false, tag, .{ .tool = "fetch", .arg = "https://a.example/", .is_error = true, .output = "refused", .bytes = @as(usize, 7) });
+    for ([_]u64{ first, hop, result }) |n| {
+        const text = try f.receipt(n);
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "start:{d} decision:{d} also:{d} result:{d} ", .{ rid, first, hop, result }), try roles(a, text));
+        try t.expect((try f.check(text, null, true)).ok);
+    }
+    // the line itself is no call
+    try t.expect(std.mem.indexOf(u8, try f.problem(words), "is a turn line") != null);
 }
 
 test "a_line_of_no_run_and_a_post_get_receipts_and_other_kinds_do_not" {
