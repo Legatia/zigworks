@@ -171,8 +171,8 @@ under `harness-vVERSION`.
   gate still takes it for the schedule's.
 - A conversation's run is called by the first words of its message in the
   log's page, in `harness log runs` and on the desk's card, where every one
-  was "chat"; a private conversation's is "Private message". A character that
-  nobody sees or that turns text round is written as its code there. `harness
+  was "chat"; a private conversation's is "Private message", and a case's
+  is called by the case ("Case 2: Lost parcel"). A character that nobody sees or that turns text round is written as its code there. `harness
   log runs`, the desk and the floating window put a message's words in
   quotation marks, and no other title.
 - `/bedtime`, `/evening` and the answers to `/setup` are answered at once

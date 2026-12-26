@@ -114,14 +114,15 @@ pub const Start = struct {
 
     /// What the run is called where it is shown: a conversation's by the
     /// first words of its message ("Private message" when it is private), a
-    /// helper by its number and its task's, a schedule's, a goal's, a
+    /// case's by the case ("Case 2: Lost parcel"), a helper by its number and its task's, a schedule's, a goal's, a
     /// trigger's, a workflow's and an app's own run by that word and its
     /// name ("Schedule: morning"), any other as the log has it. `masks`: the
     /// stored secrets' values, masked before the words are cut.
     pub fn title(s: Start, a: std.mem.Allocator, masks: ?*masks_mod.List) ![]const u8 {
         const chat = std.mem.eql(u8, s.label, "chat");
         if (chat or s.helper) {
-            const said = if (s.private) "" else try firstWords(a, if (masks) |m| try m.scrubAlloc(a, s.text) else s.text);
+            const text = if (masks) |m| try m.scrubAlloc(a, s.text) else s.text;
+            const said = if (s.private) "" else try firstWords(a, (if (s.job) caseOf(text) else null) orelse text);
             if (chat) return if (s.private) private_title else if (said.len > 0) said else s.label;
             const n = s.label[if (std.mem.lastIndexOf(u8, s.label, "/h")) |i| i + 2 else 0..];
             return std.fmt.allocPrint(a, "Helper {s}{s}{s}", .{ n, if (said.len > 0) ": " else "", said });
@@ -137,6 +138,21 @@ pub const Start = struct {
         return s.label;
     }
 };
+
+/// Harness's note that starts a case's turn, from where the case's page
+/// follows with its number and title (`cases.wakeText`); null: another note.
+fn caseOf(text: []const u8) ?[]const u8 {
+    const note = "(harness: case ";
+    if (!std.mem.startsWith(u8, text, note)) return null;
+    const n = text[note.len..][0 .. std.mem.indexOfScalar(u8, text[note.len..], ':') orelse return null];
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    _ = lines.first();
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "Case ") or !std.mem.startsWith(u8, line["Case ".len..], n)) continue;
+        if (std.mem.startsWith(u8, line["Case ".len + n.len ..], ": ")) return line;
+    }
+    return null;
+}
 
 /// The title of a private conversation's run.
 pub const private_title = "Private message";

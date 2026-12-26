@@ -22504,7 +22504,7 @@ pub const Core = struct {
         defer arena.deinit();
         // masked before its words are cut: half a value would pass
         const masked = c.masks.scrubAlloc(arena.allocator(), text) catch return 0;
-        const label = deskwin.runLabel(arena.allocator(), by, masked, private) catch return 0;
+        const label = deskwin.runLabel(arena.allocator(), by, masked, private, note) catch return 0;
         const said = !note and deskwin.runSaid(arena.allocator(), by, masked, private) catch return 0;
         const id = blk: {
             c.desk_mutex.lockUncancelable(c.io);
@@ -56289,6 +56289,24 @@ test "what_a_run_by_hand_leaves_open_is_the_owners" {
     waitIdle(f.core);
     try expectHas(appCall(&f, "inbox", .GET, "inbox", "", "").body, "\"by\":\"schedule:watch\"");
 }
+test "a_cases_run_is_called_by_the_case" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.core.startWorker();
+    try f.e.script(1, model.textReply("I'll write to them."));
+    try expectHas(try f.core.command(a, "/case new Lost parcel"), "Case 1");
+    _ = try f.core.command(a, "/case 1 task Ask the carrier for the receipt");
+    _ = try f.core.command(a, "/case 1 done 1");
+    try f.rec.waitFor("I'll write to them.");
+    _ = try waitDesk(&f, "history", "conv=main", "I'll write to them.");
+    try expectHas(appCall(&f, "log", .GET, "log/runs", "", "").body, "\"label\":\"Case 1: Lost parcel\"");
+    const lines = appCall(&f, "log", .GET, "log", "", "").body;
+    try expectHas(lines, "\"run\":\"Case 1: Lost parcel\"");
+    try expectNot(lines, "\"run\":\"(harness");
+}
+
 /// The id of the desk's last message in `conv` with buttons (5 s).
 fn deskButtonsMsg(f: *Fix, conv: []const u8, label: []const u8) !i64 {
     const a = f.e.arena.allocator();
