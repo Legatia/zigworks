@@ -17054,17 +17054,16 @@ pub const Core = struct {
         show: []const u8,
 
         fn of(rest_in: []const u8) WfWords {
-            const rest = std.mem.trim(u8, rest_in, " \t\r\n");
-            const sp = std.mem.indexOfAny(u8, rest, " \t") orelse rest.len;
-            const word = rest[0..sp];
-            const arg = std.mem.trim(u8, rest[sp..], " \t");
+            const w = util.splitWord(rest_in);
+            const word = w.word;
+            const arg = w.rest;
             const eql = std.mem.eql;
             if (word.len == 0) return .usage;
             // (as /goal and /trigger say it; "run" alone may be a workflow's name)
             if (eql(u8, word, "start") or (eql(u8, word, "run") and arg.len > 0)) {
                 if (arg.len == 0) return .usage;
-                const nsp = std.mem.indexOfAny(u8, arg, " \t\r\n") orelse arg.len;
-                return .{ .start = .{ .name = arg[0..nsp], .text = std.mem.trim(u8, arg[nsp..], " \t\r\n") } };
+                const x = util.splitWord(arg);
+                return .{ .start = .{ .name = x.word, .text = x.rest } };
             }
             if (eql(u8, word, "stop")) return if (arg.len == 0) .usage else .{ .stop = arg };
             if (eql(u8, word, "resume")) return if (arg.len == 0) .usage else .{ .again = arg };
@@ -20073,8 +20072,7 @@ pub const Core = struct {
                 };
                 break :blk x.name;
             },
-            .stop, .again, .rm => |x| if (std.mem.indexOfAny(u8, x, " \t\r\n") == null) return rest else return "(withheld)",
-            .show => return rest,
+            .stop, .again, .rm, .show => |x| if (std.mem.indexOfAny(u8, x, " \t\r\n") == null) return rest else return "(withheld)",
             .usage => return if (std.mem.indexOfAny(u8, rest, " \t\r\n") == null) rest else "(withheld)",
         };
         return std.fmt.allocPrint(a, "start {s} (withheld)", .{name}) catch "start (withheld)";
@@ -23897,9 +23895,10 @@ pub const Core = struct {
         if (!control) c.deskOwner(conv, text, "desk");
         c.desk_written.store(true, .release);
         // a live session is started at this computer: the desk's window is
-        if (std.ascii.startsWithIgnoreCase(text, "/live") and (text.len == 5 or text[5] == ' ')) {
-            try c.log.write(.chat, c.convPrivate(conv), .{ .event = "command", .command = "/live", .args = std.mem.trim(u8, text["/live".len..], " \t") });
-            const reply = try c.liveCommand(a, conv, std.mem.trim(u8, text["/live".len..], " \t"), .window);
+        const first = util.splitWord(text);
+        if (std.ascii.eqlIgnoreCase(first.word, "/live")) {
+            try c.log.write(.chat, c.convPrivate(conv), .{ .event = "command", .command = "/live", .args = first.rest });
+            const reply = try c.liveCommand(a, conv, first.rest, .window);
             if (reply.len > 0) c.sayIn(conv, reply);
             return .{ .body = "{\"ok\":true}" };
         }
@@ -37256,6 +37255,17 @@ test "a_private_reminder_keeps_its_text_out_of_the_log" {
         return error.TestUnexpectedResult;
     }
     try t.expectEqual(4, std.mem.count(u8, lt2, "\"args\":\"start pills (withheld)\""));
+    // a line break between its words is as good as a blank
+    for ([_][]const u8{ "/workflow\nstart pills redpill", "/workflow start\npills\nredpill" }) |cmd| {
+        const said = try f.core.command(a, cmd);
+        // (started, or in line behind the ones going)
+        if (std.mem.indexOf(u8, said, "pills#") == null) try expectHas(said, "this start waits in line");
+    }
+    for ([_][]const u8{ "/workflow pills\nredpill", "/workflow stop\npills\nredpill", "/med\nadd redpill at 08:00", "/med\nrm\nredpill" }) |cmd| _ = try f.core.command(a, cmd);
+    const lt3 = try logText(&f);
+    try expectNot(lt3, "redpill");
+    try t.expectEqual(6, std.mem.count(u8, lt3, "\"args\":\"start pills (withheld)\""));
+    try expectHas(lt3, "\"command\":\"/med\",\"args\":\"add (withheld)\"");
     try expectHas(lt2, "\"args\":\"start pils (withheld)\"");
     try expectHas(lt2, "\"command\":\"/meds\",\"args\":\"add (withheld)\"");
     // names alone stay

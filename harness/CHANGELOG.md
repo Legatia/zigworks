@@ -274,7 +274,9 @@ under `harness-vVERSION`.
 - `/Pair CODE` with a capital pairs, as a phone's keyboard writes it.
 - The text a private workflow is started with stays out of the log however
   the start is typed: `/workflow run`, `/workflows start` and `/workflows
-  run` left it there. So does the medicine in `/meds add`.
+  run` left it there. So does the medicine in `/meds add`. A line break
+  after a command's word is read as a blank: `/med`, `add NAME at 08:00`
+  on the next line, wasn't a command, and its line in the log had the name.
 - An answer sent with `/answer N` stays out of the log, and out of the
   desk's "You, on the desk: …" in Telegram, where the conversation or the
   item is private or the item asks for a password or a code.

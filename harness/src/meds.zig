@@ -63,12 +63,11 @@ pub const usage =
 
 /// `/med …` or `/meds`.
 pub fn parseCommand(a: Allocator, cmd: []const u8, rest_in: []const u8) !Command {
-    const rest = std.mem.trim(u8, rest_in, " \t\r\n");
-    if (std.mem.eql(u8, cmd, "/meds")) return if (rest.len == 0) .list else .{ .usage = usage };
-    if (rest.len == 0) return .list;
-    const sp = std.mem.indexOfAny(u8, rest, " \t") orelse rest.len;
-    const op = rest[0..sp];
-    const arg = std.mem.trim(u8, rest[sp..], " \t");
+    const w = util.splitWord(rest_in);
+    const op = w.word;
+    const arg = w.rest;
+    if (std.mem.eql(u8, cmd, "/meds")) return if (op.len == 0) .list else .{ .usage = usage };
+    if (op.len == 0) return .list;
     if (std.ascii.eqlIgnoreCase(op, "add")) {
         const at = lastAt(arg) orelse return .{ .usage = "Say the times after at: /med add NAME at 08:00, 20:00." };
         const name = std.mem.trim(u8, arg[0..at], " \t");
@@ -148,10 +147,10 @@ fn clockOf(w: []const u8) ?u16 {
 
 /// `/med`'s words as the log keeps them: the first, never a name.
 pub fn loggedArgs(rest: []const u8) []const u8 {
-    const r = std.mem.trim(u8, rest, " \t");
-    if (r.len == 0) return "";
-    const sp = std.mem.indexOfAny(u8, r, " \t") orelse return if (std.ascii.eqlIgnoreCase(r, "add") or std.ascii.eqlIgnoreCase(r, "rm") or std.ascii.eqlIgnoreCase(r, "tell")) r else "(withheld)";
-    const op = r[0..sp];
+    const w = util.splitWord(rest);
+    const op = w.word;
+    if (op.len == 0) return "";
+    if (w.rest.len == 0) return if (std.ascii.eqlIgnoreCase(op, "add") or std.ascii.eqlIgnoreCase(op, "rm") or std.ascii.eqlIgnoreCase(op, "tell")) op else "(withheld)";
     if (std.ascii.eqlIgnoreCase(op, "add")) return "add (withheld)";
     if (std.ascii.eqlIgnoreCase(op, "rm")) return "rm (withheld)";
     if (std.ascii.eqlIgnoreCase(op, "tell")) return "tell (withheld)";
