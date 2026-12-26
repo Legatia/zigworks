@@ -4814,7 +4814,7 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     try expectHas(js, "const i = has.findIndex((m) => isRow(x, m));");
     try expectHas(js, "(x.row ? m.id === x.row : m.id > (x.after || 0)) && sameWords(m.text, x.text);");
     try expectHas(js, "      unsent(x.conv, x.text, \"the page was reloaded before harness had it\");");
-    try t.expectEqual(1, std.mem.count(u8, js, "post(\"send\", { conv: mine.conv, text });"));
+    try t.expectEqual(1, std.mem.count(u8, js, "post(\"send\", { conv: mine.conv, text, ...(to && { answers: to.id, created: to.created }) });"));
     // the address names the open conversation, and another one named there is opened
     try expectHas(js, "if (to && to !== S.conv && (!S.data || listed(to))) openConv(to);\n  else address();");
     // the card never stands over its frame's top
