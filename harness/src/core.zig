@@ -30561,6 +30561,14 @@ fn waitIdle(c: *Core) void {
     while ((c.bg_active.load(.acquire) > 0 or c.away.job.load(.acquire) or c.trips.job.load(.acquire)) and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
 }
 
+/// waitIdle, and until the chat worker is idle too: it is busy until a moment
+/// after a run's last words, and what is sent then is queued.
+fn waitWorker(c: *Core) void {
+    var waited: u32 = 0;
+    while (c.busy.load(.acquire) and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    waitIdle(c);
+}
+
 /// /reload once nothing is running: the chat worker clears `busy` a moment
 /// after a run's last words, which waitIdle doesn't wait for. Busy for 8
 /// seconds is the answer.
@@ -56422,8 +56430,8 @@ test "desk_alone_a_run_that_changed_files_says_how_to_undo_it_after_a_restart" {
     for ([_][2][]const u8{ .{ "M1", "Did A." }, .{ "M2", "Did B." }, .{ "M3", "Did none." } }) |m| {
         _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{m[0]}));
         _ = try waitDesk(&f, "history", "conv=main", m[1]);
+        waitWorker(f.core);
     }
-    waitIdle(f.core);
     const changed = "||Changed 1 file in notes/.";
     try t.expectEqualStrings("you: M1\nharness: Did A." ++ changed ++ "\nyou: M2\nharness: Did B." ++ changed ++ "\nyou: M3\nharness: Did none.\n", try deskSays(&f, "main"));
     const rids = try sentRuns(&f);
@@ -57626,11 +57634,12 @@ test "until_an_owner_is_paired_a_runs_undo_is_on_the_desk" {
     try f.core.startWorker();
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"write a\"}");
     const id = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
-    waitIdle(f.core);
+    waitWorker(f.core);
     try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, id, 0));
     try t.expect(!isIn(&f, notes, "a.md"));
     try expectHas(deskCall(&f, .GET, "history", "conv=main", "").body, "removed notes/a.md.");
 }
+
 test "desk_alone_undo_refused_while_a_run_goes_can_be_pressed_again" {
     var f: Fix = undefined;
     try f.initAlone("", "");
