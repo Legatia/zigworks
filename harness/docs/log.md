@@ -92,6 +92,7 @@ line of that start is a `config` line `lines missing before this one`
 `main`: "Lines of the log are missing before line 813 (2026-12-04
 09:30:12): it ended before the last line harness noted." Where that start
 has no chat (`harness memory list`), or the message doesn't get through, it
-is said later. A log that has grown past that line is as it should be.
+is said later. A start that fails writes its line too, but leaves the message
+to the next one, so each loss is said once. A log that has grown past that line is as it should be.
 Stored secrets are masked in every field, what you type included.
 `harness receipt N` signs one tool call's lines so they can be handed to someone else ([Receipts](security-and-injection.md#receipts-harness-receipt)).

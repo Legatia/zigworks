@@ -1742,7 +1742,7 @@ pub const Core = struct {
         c.log = try log_mod.Log.open(gpa, io, c.paths.log);
         errdefer c.log.close();
         // before this start writes a line, and its status over the last one's
-        c.checkLogAgainstStatus();
+        const lost_at = c.checkLogAgainstStatus();
         try c.log.setSecrets(c.secret_list);
         // persona.md: never stops harness (it falls back and says why)
         c.persona = .{};
@@ -2084,7 +2084,10 @@ pub const Core = struct {
         c.sandboxDefaultUpgrade();
         c.sandboxMissingLine();
         try c.log.write(.config, false, .{ .event = "start", .pid = pidNumber() });
-        // the status says who holds the folder now, not who held it last
+        // the status says who holds the folder now, not who held it last;
+        // and which line the log ends with, so a loss found above is told
+        // just before (a start that ended earlier leaves it to the next one)
+        if (lost_at) |l| c.noticeLogLoss(l);
         c.writeStatus() catch {};
         c.mcp_arena = .init(gpa);
         c.mcp_tools = &.{};
@@ -2835,19 +2838,28 @@ pub const Core = struct {
     /// home, one without a status and a log that grew past that line (an
     /// unclean stop) are fine; else its last lines were cut off, or never
     /// reached the disk: a line of its own says so, for the next status
-    /// names the log's end as it is now, and so does a notice in main. It
-    /// waits for a chat where this start has none (one command), and names
-    /// that line and when, so that a second loss is said too.
-    fn checkLogAgainstStatus(c: *Core) void {
+    /// names the log's end as it is now, and so does a notice in main
+    /// (`noticeLogLoss`). Returns that line's number and when.
+    fn checkLogAgainstStatus(c: *Core) ?LogLoss {
         var buf: [256]u8 = undefined;
-        const noted = log_mod.statusLogHash(Io.Dir.cwd().readFile(c.io, c.paths.status, &buf) catch return) orelse return;
-        if (c.log.contains(&noted) catch true) return;
+        const noted = log_mod.statusLogHash(Io.Dir.cwd().readFile(c.io, c.paths.status, &buf) catch return null) orelse return null;
+        if (c.log.contains(&noted) catch true) return null;
         // (one that can't be written: the next that can has its number)
         const seq = c.log.writeSeq(.config, false, .{ .event = "lines missing before this one", .why = "the log ended before the last line harness noted", .expected = @as([]const u8, &noted) }) catch c.log.lastLine().seq + 1;
+        return .{ .line = seq, .at = util.nowSeconds(c.io) };
+    }
+
+    /// Lines gone from the log's end: the line that says so, and when.
+    const LogLoss = struct { line: u64, at: i64 };
+
+    /// The notice of it waits for a chat where this start has none (one
+    /// command), and names that line and when, so that a second loss is
+    /// said too.
+    fn noticeLogLoss(c: *Core, lost: LogLoss) void {
         var tb: [20]u8 = undefined;
-        const iso = util.isoTime(&tb, c.zone().local(util.nowSeconds(c.io)));
+        const iso = util.isoTime(&tb, c.zone().local(lost.at));
         var text: [160]u8 = undefined;
-        c.notice(by_log, "log", std.fmt.bufPrint(&text, "Lines of the log are missing before line {d} ({s} {s}): it ended before the last line harness noted.", .{ seq, iso[0..10], iso[11..19] }) catch unreachable, false);
+        c.notice(by_log, "log", std.fmt.bufPrint(&text, "Lines of the log are missing before line {d} ({s} {s}): it ended before the last line harness noted.", .{ lost.line, iso[0..10], iso[11..19] }) catch unreachable, false);
     }
 
     /// Who the notice of missing log lines is from.
@@ -30212,6 +30224,45 @@ test "the_notice_of_missing_log_lines_waits_for_a_chat_and_each_loss_is_told_onc
     f.core.tick();
     try t.expectEqual(2, f.rec.count(says));
     try t.expectEqualStrings("", fileText(&f, f.core.notices.path));
+}
+
+// (each of them finds the same loss: the status still names the old end)
+test "starts_that_fail_after_the_check_of_the_log_leave_one_notice_of_its_loss" {
+    const says = "Lines of the log are missing before line ";
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const p = try Paths.init(a, f.home);
+    f.core.close();
+    try cutLog(a, p.log, 1);
+    const status = try Io.Dir.cwd().readFileAlloc(t.io, p.status, a, .unlimited);
+    // the list of conversations can't be read
+    const had = Io.Dir.cwd().readFileAlloc(t.io, p.conversations, a, .unlimited) catch null;
+    Io.Dir.cwd().deleteFile(t.io, p.conversations) catch {};
+    try Io.Dir.cwd().createDirPath(t.io, p.conversations);
+    for (0..2) |_| if (Core.open(t.allocator, t.io, f.home, .{})) |c| {
+        f.core = c;
+        return error.Started;
+    } else |_| {};
+    try t.expectEqualStrings(status, try Io.Dir.cwd().readFileAlloc(t.io, p.status, a, .unlimited));
+    try Io.Dir.cwd().deleteDir(t.io, p.conversations);
+    if (had) |x| try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.conversations, .data = x });
+    // the first that gets through says it, by the line it wrote itself
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    var line: i64 = 0;
+    var it = std.mem.splitScalar(u8, try logText(&f), '\n');
+    while (it.next()) |l| if (std.mem.indexOf(u8, l, "\"event\":\"lines missing before this one\"") != null) {
+        line = jv.int(jv.get(jv.parse(a, l).?, "seq")).?;
+    };
+    const kept = fileText(&f, f.core.notices.path);
+    try t.expectEqual(1, countOf(kept, says));
+    try expectHas(kept, try std.fmt.allocPrint(a, says ++ "{d} (", .{line}));
+    f.core.attach(f.rec.channel());
+    try t.expectEqual(1, f.rec.count(says));
+    try restart(&f);
+    f.core.tick();
+    try t.expectEqual(1, f.rec.count(says));
 }
 
 fn waitFile(e: *model.TestEnv, name: []const u8) !void {
