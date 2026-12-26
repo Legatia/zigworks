@@ -2529,6 +2529,7 @@ await check("log/app.js: a key, a press or a scroll of the reader's ends the goi
   };
   eq(await late(() => {}), 60, 'nothing done:');
   for (const kind of ['keydown', 'pointerdown', 'click', 'wheel', 'touchmove']) eq(await late((p) => does(p, kind)), 'the top', kind + ':');
+  eq(await late((p) => p.type('step')), 'the top', 'words that come without a key (pasted from a menu, dictated):');
   eq((await late((p, win) => { p.high = (li) => (li.querySelector('button') ? 300 : 0); win.scrollTo(0, 40); })) > 1000, true, 'scrolled by the bar at its side:');
   // a run its address names, slow to come
   const opens = async (then) => {
