@@ -139,7 +139,8 @@ sent again: neither an item it opens, nor `/overview`, nor a topic's
 is off the list; when it doesn't get through it is there again, and a line
 in main says why. Each chat gets what the desk left for it in its order; one that
 hangs holds up no other, and an urgent trigger's alert goes ahead of what
-waits. When harness stops, only the message that is being sent is waited
+waits. What a step of `/setup` says and asks goes out once the step is
+done, so no other step waits for a channel. When harness stops, only the message that is being sent is waited
 for: the rest is not sent, and each has a line `not delivered` in the log
 (`why`: "harness stopped"). A stop by a signal gives them 2 seconds.
 

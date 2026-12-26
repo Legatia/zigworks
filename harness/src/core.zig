@@ -2973,12 +2973,15 @@ pub const Core = struct {
         c.deliverIn(conv, text) catch {};
     }
 
-    /// What the tick finds to say or show while it holds the settings lock:
-    /// done once that is let go. A channel may hang, and a reload, `/trigger`
-    /// and the desk wait for the lock.
+    /// What a thread finds to say or show while it holds a lock others wait
+    /// for (the tick the settings lock, a step of setup `setup_mutex`): done
+    /// once that is let go, in its order. A channel may hang, and a post
+    /// waits for what the desk left for its chat.
     const Held = struct {
         arena: std.heap.ArenaAllocator,
         list: std.ArrayList(What) = .empty,
+        /// What gathered before it on this thread.
+        outer: ?*Held = null,
 
         const What = union(enum) {
             say: Line,
@@ -2986,14 +2989,29 @@ pub const Core = struct {
             promise: Line,
             /// Item `id`, without a sound when `hush`.
             show: struct { id: u64, hush: bool },
+            /// `deliverNotices`.
+            notices,
         };
         const Line = struct { conv: []const u8, text: []const u8 };
+
+        /// From here on this thread's posts are gathered; before the lock.
+        fn start(h: *Held) void {
+            h.outer = held;
+            held = h;
+        }
+
+        /// They go out; after the lock.
+        fn finish(h: *Held, c: *Core) void {
+            held = h.outer;
+            h.do(c);
+            h.arena.deinit();
+        }
 
         /// False: it can't be kept (do it now).
         fn add(h: *Held, what: What) bool {
             const a = h.arena.allocator();
             const own: What = switch (what) {
-                .show => what,
+                .show, .notices => what,
                 inline .say, .promise => |l, tag| @unionInit(What, @tagName(tag), .{ .conv = a.dupe(u8, l.conv) catch return false, .text = a.dupe(u8, l.text) catch return false }),
             };
             h.list.append(a, own) catch return false;
@@ -3001,15 +3019,32 @@ pub const Core = struct {
         }
 
         fn do(h: *Held, c: *Core) void {
-            for (h.list.items) |w| switch (w) {
-                .say => |l| c.sayIn(l.conv, l.text),
-                .promise => |l| c.sayPromise(l.conv, l.text),
-                .show => |x| _ = c.showItemHow(x.id, null, x.hush),
-            };
+            for (h.list.items) |w| {
+                if (held) |o| if (o.add(w)) continue;
+                switch (w) {
+                    .say => |l| c.sayIn(l.conv, l.text),
+                    .promise => |l| c.sayPromise(l.conv, l.text),
+                    .show => |x| _ = c.showItemHow(x.id, null, x.hush),
+                    .notices => c.deliverNotices(),
+                }
+            }
+            h.list.clearRetainingCapacity();
         }
     };
-    /// This thread holds the settings lock in the tick.
+    /// Where this thread's posts are gathered; null: they go out at once.
     threadlocal var held: ?*Held = null;
+
+    /// Says `text` in `conv` before a step of setup that takes a while; the
+    /// setup lock is let go for it.
+    fn sayMeanwhile(c: *Core, conv: []const u8, text: []const u8) void {
+        c.sayIn(conv, text);
+        const h = held orelse return;
+        held = h.outer;
+        c.setup_mutex.unlock(c.io);
+        h.do(c);
+        c.setup_mutex.lockUncancelable(c.io);
+        held = h;
+    }
 
     // ---- the desk first, its channel after ----
 
@@ -6999,10 +7034,61 @@ pub const Core = struct {
         if (dropped) |d| ch.clear(ch.ctx, .{ .chat = d.chat, .thread = d.thread }, d.message);
         if (closed_meanwhile) |text| if (ch.edit) |f| f(ch.ctx, place, msg, text) else ch.clear(ch.ctx, place, msg);
         if (early_elsewhere) |m| c.tellOutOfDate(place.chat, place.thread, m);
-        if (early_take) |k| _ = c.answerItem(id, k, null, pressVia(place.chat));
+        if (early_take) |k| {
+            // (the queue's thread only sends)
+            if (on_out) {
+                c.answerApart(id, k, pressVia(place.chat), pointer);
+                return true;
+            }
+            _ = c.answerItem(id, k, null, pressVia(place.chat));
+        }
         // shown in the topic it was filed in: a pointer in main
         if (pointer) c.pointItem(id);
         return true;
+    }
+
+    /// A press that came before `outRun` knew its message's number.
+    const Apart = struct {
+        c: *Core,
+        id: u64,
+        key: [64]u8,
+        len: usize,
+        via: inbox_mod.Via,
+        pointer: bool,
+
+        fn run(p: *Apart) void {
+            const c = p.c;
+            to_owner = true;
+            _ = c.answerItem(p.id, p.key[0..p.len], null, p.via);
+            if (p.pointer) c.pointItem(p.id);
+            c.gpa.destroy(p);
+            // (the last thing done with the core)
+            _ = c.out_active.fetchSub(1, .acq_rel);
+        }
+    };
+
+    /// Item `id` answered with `key` on a thread of its own, its pointer in
+    /// main after it: an answer may take a while, and it may wait for a lock
+    /// whose holder waits for `outRun`'s chat. Counted as `outRun` is.
+    fn answerApart(c: *Core, id: u64, key: []const u8, via: inbox_mod.Via, pointer: bool) void {
+        _ = c.out_active.fetchAdd(1, .acq_rel);
+        const started: anyerror!void = blk: {
+            const p = c.gpa.create(Apart) catch |e| break :blk e;
+            p.* = .{ .c = c, .id = id, .key = undefined, .len = @min(key.len, 64), .via = via, .pointer = pointer };
+            @memcpy(p.key[0..p.len], key[0..p.len]);
+            const th = std.Thread.spawn(.{}, Apart.run, .{p}) catch |e| {
+                c.gpa.destroy(p);
+                break :blk e;
+            };
+            th.detach();
+            break :blk {};
+        };
+        started catch |e| {
+            _ = c.out_active.fetchSub(1, .acq_rel);
+            // it stays open: the owner presses again
+            c.log.write(.inbox, false, .{ .event = "press not taken", .item = id, .why = @errorName(e) }) catch {};
+            if (pointer) c.pointItem(id);
+        };
     }
 
     /// Whether item `id`, shown in its conversation, gets a pointer in
@@ -11803,15 +11889,11 @@ pub const Core = struct {
         // an upgrade's notices that did not get through yet (a minute apart)
         if (now_s >= c.notices_retry_s.load(.acquire)) c.deliverNotices();
         var after: Held = .{ .arena = .init(c.gpa) };
-        defer after.arena.deinit();
-        {
-            c.settings_mutex.lockUncancelable(c.io);
-            defer c.settings_mutex.unlock(c.io);
-            held = &after;
-            defer held = null;
-            c.tickSettled(now_s);
-        }
-        after.do(c);
+        after.start();
+        defer after.finish(c);
+        c.settings_mutex.lockUncancelable(c.io);
+        defer c.settings_mutex.unlock(c.io);
+        c.tickSettled(now_s);
     }
 
     /// The part of the tick under the settings lock: it calls no channel
@@ -15187,6 +15269,7 @@ pub const Core = struct {
     /// not get through stops it; it is tried again at the next tick.
     fn deliverNotices(c: *Core) void {
         if (c.chan == null) return;
+        if (held) |h| if (h.add(.notices)) return;
         // one sender at a time (the tick, attach, a move): none twice
         if (c.notices_busy.swap(true, .acq_rel)) return;
         defer c.notices_busy.store(false, .release);
@@ -19144,6 +19227,9 @@ pub const Core = struct {
     /// `/away lights NAME, …|none`: the rules lines of what away mode
     /// switches, written again; only home.ini's lights that aren't guarded.
     fn awayLightsCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
+        var after: Held = .{ .arena = .init(c.gpa) };
+        after.start();
+        defer after.finish(c);
         c.setup_mutex.lockUncancelable(c.io);
         defer c.setup_mutex.unlock(c.io);
         const h = c.homeNow(a) orelse return "There is no home file yet: /setup home first.";
@@ -19508,7 +19594,7 @@ pub const Core = struct {
         const prog = c.findProgram(a, "calmcp", c.cfg.butler.calmcp) orelse
             return std.fmt.allocPrint(a, "calmcp isn't {s}: put it there (it comes with harness), or set [butler] calmcp = its path in config.ini and /reload; then /setup calendar again.", .{if (c.cfg.butler.calmcp.len > 0) "where [butler] calmcp says" else "next to harness or on PATH"});
         const env: [2][]const u8 = .{ if (google) "CALDAV_TOKEN" else "CALDAV_PASSWORD", secret };
-        c.sayIn(conv, try std.fmt.allocPrint(a, "Reading {s} …", .{first}));
+        c.sayMeanwhile(conv, try std.fmt.allocPrint(a, "Reading {s} …", .{first}));
         const found = c.runProgram(a, &.{ prog, "discover", first, user }, env, 90);
         if (!found.ok) {
             const why = calmcpWords(found.err);
@@ -19654,6 +19740,9 @@ pub const Core = struct {
     /// `/setup [home [URL] | home leave|ask|allow NAME | car [CLIENT
     /// VEHICLE USER [API]] | routines]`. One step of setup at a time.
     fn setupCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+        var after: Held = .{ .arena = .init(c.gpa) };
+        after.start();
+        defer after.finish(c);
         c.setup_mutex.lockUncancelable(c.io);
         defer c.setup_mutex.unlock(c.io);
         var words = std.mem.tokenizeAny(u8, rest, " \t");
@@ -19882,7 +19971,7 @@ pub const Core = struct {
         const prog = c.findProgram(a, "homemcp", c.cfg.butler.homemcp) orelse
             return std.fmt.allocPrint(a, "homemcp isn't {s}: put it there (it comes with harness), or set [butler] homemcp = its path in config.ini and /reload; then /setup home again.", .{if (c.cfg.butler.homemcp.len > 0) "where [butler] homemcp says" else "next to harness or on PATH"});
         const secret: ?[2][]const u8 = if (token) |tk| .{ "HA_TOKEN", tk } else null;
-        c.sayIn(conv, try std.fmt.allocPrint(a, "Reading {s} …", .{url}));
+        c.sayMeanwhile(conv, try std.fmt.allocPrint(a, "Reading {s} …", .{url}));
         const found = c.runProgram(a, &.{ prog, "discover", url }, secret, 60);
         if (!found.ok) {
             const why = programWords(found.err);
@@ -20053,6 +20142,9 @@ pub const Core = struct {
     /// An answer to a setup or routine item (`run` says which); written
     /// and applied before the item closes. error: nothing written.
     fn setupAnswer(c: *Core, a: std.mem.Allocator, run: []const u8, conv: []const u8, key: []const u8, words: ?[]const u8) !Core.SetupDone {
+        var after: Held = .{ .arena = .init(c.gpa) };
+        after.start();
+        defer after.finish(c);
         c.setup_mutex.lockUncancelable(c.io);
         defer c.setup_mutex.unlock(c.io);
         const eql = std.mem.eql;
@@ -48869,6 +48961,9 @@ const Evening = struct {
             if (!loaded(c)) return "The evening message is off. /evening 21:00 turns it on.";
             return c.startText(a, name, try c.startInstance(a, name, .{ .at = c.now(), .by = "owner", .input = "" }));
         }
+        var after: Core.Held = .{ .arena = .init(c.gpa) };
+        after.start();
+        defer after.finish(c);
         c.setup_mutex.lockUncancelable(c.io);
         defer c.setup_mutex.unlock(c.io);
         if (std.ascii.eqlIgnoreCase(rest, "off")) return off(c, a);
@@ -48999,6 +49094,9 @@ const Evening = struct {
     /// start and at /reload as no longer used. Anything failing: logged
     /// and said, tried again at the next start.
     fn moveOld(c: *Core) void {
+        var after: Core.Held = .{ .arena = .init(c.gpa) };
+        after.start();
+        defer after.finish(c);
         // the tick's or a command's, whichever comes first; the other
         // waits here until the move is done (as Meds.moveOld)
         c.evening_move_mutex.lockUncancelable(c.io);
@@ -57470,6 +57568,115 @@ test "an_urgent_alert_waits_for_nothing_the_desk_left" {
     try f.rec.waitFor("The tide is out.");
     try t.expect(f.rec.indexOf("/inbox: what waits for you") < f.rec.indexOf("Nothing is waiting for you."));
     try t.expect(f.rec.indexOf("Nothing is waiting for you.") < f.rec.indexOf("The tide is out."));
+}
+
+/// The buttons Telegram shows and answers for only when let go: it has them
+/// already, so the owner can press one.
+const LateNumber = struct {
+    b: Recorder.Buttons = .{},
+    has: std.atomic.Value(bool) = .init(false),
+    held: std.atomic.Value(bool) = .init(true),
+
+    /// `Recorder.early`'s: the first buttons shown.
+    fn shown(ctx: *anyopaque, b: *const Recorder.Buttons) void {
+        const l: *LateNumber = @ptrCast(@alignCast(ctx));
+        if (l.has.load(.acquire)) return;
+        l.b = b.*;
+        l.has.store(true, .release);
+        while (l.held.load(.acquire)) t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    }
+
+    fn press(l: *LateNumber, f: *Fix, key: []const u8) !void {
+        var ms: u32 = 0;
+        while (!l.has.load(.acquire)) : (ms += 5) {
+            if (ms > 5000) return error.TestTimedOut;
+            t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        }
+        f.core.handleCallback(42, l.b.msg, l.b.get(key).?);
+    }
+
+    fn letGo(l: *LateNumber) void {
+        l.held.store(false, .release);
+    }
+};
+
+/// The owner's message in Telegram, on a thread of its own as Telegram's.
+const Writing = struct {
+    f: *Fix,
+    text: []const u8,
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn run(w: *Writing) void {
+        w.f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = w.text, .message_id = 9001 }) catch {};
+        w.done.store(true, .release);
+    }
+};
+
+/// Whether `done` comes within 5 s. Else what waits for the desk's posts to
+/// main is let on, so that a standstill ends with the test.
+fn endsAlone(f: *Fix, done: *std.atomic.Value(bool)) bool {
+    var ms: u32 = 0;
+    while (!done.load(.acquire)) : (ms += 5) {
+        if (ms > 5000) {
+            f.core.out_mutex.lockUncancelable(t.io);
+            defer f.core.out_mutex.unlock(t.io);
+            for (f.core.out_jobs.items) |j| j.chat = 1;
+            return false;
+        }
+        t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    }
+    return true;
+}
+
+test "an_early_press_and_a_setup_step_in_telegram_do_not_wait_for_each_other" {
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = off\n", "", "");
+    defer f.deinit();
+    // the desk's offer: Telegram shows it, its answer to harness is late
+    var late: LateNumber = .{};
+    f.rec.early = .{ .ctx = &late, .press = LateNumber.shown };
+    defer late.letGo();
+    _ = deskCallNow(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/setup topics\"}");
+    try late.press(&f, "later");
+    // and another step of setup, in Telegram
+    var w: Writing = .{ .f = &f, .text = "/setup butler" };
+    const th = try std.Thread.spawn(.{}, Writing.run, .{&w});
+    const drawn = waitDesk(&f, "history", "conv=main", "How shall I address you?");
+    late.letGo();
+    const ended = endsAlone(&f, &w.done);
+    th.join();
+    outDone(&f);
+    _ = try drawn;
+    try t.expect(ended);
+    // each once: the press is taken, both offers are there
+    try f.rec.waitIn("main", try std.fmt.allocPrint(f.e.arena.allocator(), "EDIT {d}: Topics: House", .{late.b.msg}));
+    try t.expectEqual(1, f.rec.count("\nKeep everything in main, "));
+    try t.expectEqual(1, f.rec.count("BUTTONS Topics: House"));
+    try t.expectEqual(1, f.rec.count("BUTTONS I can answer you here as a butler"));
+    try t.expectEqual(.answered, f.core.inbox.find(1).?.status);
+    try t.expectEqual(.open, f.core.inbox.find(2).?.status);
+    try expectOrder(try deskSays(&f, "main"), &.{ "Topics: House", "|Keep everything in main, ", "How shall I address you?" });
+}
+
+test "a_setup_step_that_telegram_keeps_waiting_holds_up_no_other" {
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = off\n", "", "");
+    defer f.deinit();
+    var hang: Recorder.Hang = .{ .text = "How shall I address you?" };
+    f.rec.hang = &hang;
+    var w: Writing = .{ .f = &f, .text = "/setup butler" };
+    const th = try std.Thread.spawn(.{}, Writing.run, .{&w});
+    var q: Asking = .{ .f = &f, .body = "{\"conv\":\"main\",\"text\":\"/setup topics\"}" };
+    const got = blk: {
+        defer hang.letGo();
+        hang.waitHanging() catch |e| break :blk e;
+        break :blk q.whileHanging(&hang);
+    };
+    th.join();
+    outDone(&f);
+    _ = try got;
+    try expectOrder(try deskSays(&f, "main"), &.{ "How shall I address you?", "Topics: House" });
+    try f.rec.waitFor("BUTTONS Topics: House");
 }
 
 /// Four posts of the desk's, the first of which hangs in Telegram.

@@ -92,7 +92,8 @@ under `harness-vVERSION`.
   the desk.
 - `/trigger`, a change of the settings and the desk no longer wait while
   Telegram takes its time with a notice, a promise past its time or a paused
-  goal.
+  goal. Nor does a `/setup` wait while Telegram takes its time with what
+  another one says, or a change of the settings with an upgrade's notice.
 - A message that answered an open question (it denies the call, the agent
   goes on with your words) stays in the desk's chat after a restart, and
   `/history` finds it. It was gone. In a private conversation its words were
