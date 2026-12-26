@@ -277,9 +277,10 @@ under `harness-vVERSION`.
   Nor did any once harness had been started again after the sign-in: its
   MCP servers were given the secrets read at harness's start. A server's
   key or app password stored anew with `harness secret add` counts after
-  `/reload` now; it took a restart. A `/stop` while the servers start
-  again for a renewed token no longer leaves mail down: they start again
-  once nothing runs.
+  `/reload` now; it took a restart. While the system's store can't be read,
+  a server gets the newest value harness has had. A `/stop` while the
+  servers start again for a renewed token no longer leaves mail down: they
+  start again once nothing runs.
 - A `/reload` reads a provider's new key before it holds anything up: while
   macOS asks whether harness may read it, messages, `/stop` and the desk
   go on.

@@ -9828,12 +9828,14 @@ pub const Core = struct {
     /// A stored secret for an MCP server or a provider: from the store
     /// now (one added or changed since harness started, a mail sign-in's
     /// renewed token), which is then masked like the others; the one read
-    /// at start only while harness starts, and when the store has none or
-    /// can't be read. Null when none is stored.
+    /// at start only while harness starts, and when the store has none.
+    /// When the store can't be read, the newest one harness has had. Null
+    /// when none is stored.
     fn secretValue(c: *Core, a: std.mem.Allocator, name: []const u8) ?[]const u8 {
         const st = c.store orelse return c.secrets.get(name);
         if (c.secrets_fresh) if (c.secrets.get(name)) |v| return v;
-        const v = (st.get(c.io, a, name) catch null) orelse return c.secrets.get(name);
+        const read = st.get(c.io, a, name) catch return c.masks.newest(name) orelse c.secrets.get(name);
+        const v = read orelse return c.secrets.get(name);
         // never handed to a server unless it is masked from now on
         c.masks.add(name, v) catch return null;
         return v;
@@ -32772,6 +32774,39 @@ test "a_start_takes_the_secrets_just_read_and_a_question_takes_none_of_the_serve
     try expectHas(f.core.mcp_note, "mail (3 tools)");
     try expectHas(f.core.mcp_note, "two (3 tools)");
     try expectHas(try mailServerSecret(&f), "app-password-of-now");
+}
+
+test "a_secret_the_store_cannot_read_now_is_the_newest_harness_has_not_the_one_of_its_start" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    const program = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[mail]\ncommand = \"{s}\" --mcp\nsecret = FAKE_SECRET:mail-mine\n", .{program}) });
+    f.core.close();
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .named = &.{.{ .name = "mail-mine", .value = "token-of-the-start" }} });
+    f.core.attach(f.rec.channel());
+    f.core.store = st;
+    // (a header whose parts aren't there: an error, not "none stored")
+    const broken = "#parts 2";
+    // never renewed: the one of the start
+    try st.put(t.io, "mail-mine", broken);
+    try t.expectError(error.StoreFailed, st.get(t.io, a, "mail-mine"));
+    try t.expectEqualStrings("token-of-the-start", f.core.secretValue(a, "mail-mine").?);
+    // renewed, and the store can't be read at the servers' next start
+    f.core.keepMailToken(st, "mine", "token-renewed-1");
+    try st.put(t.io, "mail-mine", broken);
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try expectHas(try mailServerSecret(&f), "token-renewed-1");
+    // the owner put an earlier one back since, and harness read it
+    try st.put(t.io, "mail-mine", "token-of-the-start");
+    try t.expectEqualStrings("token-of-the-start", f.core.secretValue(a, "mail-mine").?);
+    try st.put(t.io, "mail-mine", broken);
+    try t.expectEqualStrings("token-of-the-start", f.core.secretValue(a, "mail-mine").?);
+    // one harness never had: none
+    try st.put(t.io, "other", broken);
+    try t.expectEqual(null, f.core.secretValue(a, "other"));
 }
 
 test "folders_ini_is_guarded_watched_and_applied_on_reload" {
