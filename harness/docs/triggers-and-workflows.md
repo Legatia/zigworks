@@ -297,7 +297,8 @@ night` starts it when your whole message (or voice note) is one of them,
 without a model call; case, spaces and punctuation don't count, a phrase
 starts one workflow only, and `start` must name `owner`. `tag no` sends
 its posts and questions without `[NAME#N]` in front (the butler's
-routines use it). `escalate 5m anna, 15m piotr` (urgent only) says who is
+routines use it); a step that failed is then "Workflow NAME, step STEP
+failed". `escalate 5m anna, 15m piotr` (urgent only) says who is
 told when you don't answer its alert, `escalate no` no one (see
 Emergencies).
 
@@ -371,7 +372,8 @@ otherwise), `goto STEP` and `end`.
   no alert: no "I'm on it", no escalation. `private yes` keeps its text
   out of the log (its gate and inbox lines hold a mark, its journal and
   step lines the value only; its instance's start line and the
-  `/workflow start` line leave out the start's text). Each showing and
+  line of the command that started it, however it was spelled, leave out
+  the start's text). Each showing and
   each member told is counted in the instance's state before it is
   sent, so a restart says nothing twice. Refused when read: `remind` in
   an `urgent yes` workflow; `button`, `again`, `tell`, `ring` or
@@ -477,7 +479,8 @@ sections `[workflow:NAME]`), labelled `workflow NAME#N/STEP`.
 - **Commands.** `/workflows` lists each workflow, who may start it, who
   saved it, its instances and what they wait on, and starts in line;
   `/workflow NAME` shows the file and harness's reading; `/workflow
-  NAME#N` an instance and its journal; `/workflow start NAME [text]`;
+  NAME#N` an instance and its journal; `/workflow start NAME [text]`
+  (`run` for `start` does the same);
   `/workflow stop NAME#N|NAME`; `/workflow resume NAME#N` (a paused or
   failed instance runs its step again); `/workflow rm NAME` (stops its
   instances; the file's last text is kept in

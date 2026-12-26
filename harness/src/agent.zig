@@ -125,6 +125,9 @@ pub const Reply = struct {
     text: []const u8 = "",
     /// The inbox item it was asked in; 0: none was made.
     item: u64 = 0,
+    /// The question asked for a password, a code or the like: the words are
+    /// the agent's alone, never the log's.
+    secret: bool = false,
 };
 
 /// Tells the owner something beside the answer, at once.
@@ -1350,9 +1353,6 @@ pub const Run = struct {
     /// Who started the run and its definition; a helper's names the run
     /// that delegated it.
     who: who_mod.Who = .{},
-    /// A schedule's, a trigger's or a goal's run the owner started by hand:
-    /// the log's first line says so. What it may do goes by `who` alone.
-    by_hand: bool = false,
     /// The conversation the run reports to (a chat turn's: where its
     /// message came from; a task's or brief's: its `to`; a helper's: its
     /// parent's); "": none (every line of the run names it).
@@ -1729,7 +1729,7 @@ pub const Run = struct {
             .conversation = if (r.conversation.len > 0) r.conversation else null,
             .run = r.label,
             .by = if (first) r.who.by else null,
-            .started_by = if (first and r.by_hand) "owner" else null,
+            .started_by = if (first and r.who.by_hand) "owner" else null,
             .agent = if (first or kind == .gate or kind == .tool) r.who.agent else null,
             .parent = if (first) r.parent_rid else null,
             .queued = if (first) r.queued else 0,
@@ -2655,7 +2655,7 @@ fn proposeItem(r: *Run, a: std.mem.Allocator, rev: *memreview.List, text_in: []c
     if (text.len > 2000 or (lesson and text.len > memory.max_lesson)) return refuse(r, "not proposed: an item is at most 2000 bytes, a lesson 400", text);
     if (rests <= 0) return refuse(r, "not proposed: give run, the number of the run in the log this rests on (history shows it). A review proposes nothing it can't point to.", text);
     const src = r.history orelse return refuse(r, "not proposed: this run can't read the log, so what it rests on can't be checked", text);
-    const seen = try history_mod.runView(a, r.io, src.log_path, src.scopeOf(r.who.by, r.conversation), @intCast(rests), 512);
+    const seen = try history_mod.runView(a, r.io, src.log_path, src.scopeOf(r.who.by, r.conversation), @intCast(rests), 512, r.zone);
     if (std.mem.startsWith(u8, seen, "No run ")) return refuse(r, try std.fmt.allocPrint(a, "not proposed: there is no run {d} in the log. Give the run history showed.", .{rests}), text);
     if (std.mem.indexOf(u8, seen, " is private: ") != null) return refuse(r, try std.fmt.allocPrint(a, "not proposed: run {d} was private, and nothing rests on a private run", .{rests}), text);
     const from = try memorySource(r, a, false);
@@ -4077,7 +4077,7 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
         try out.appendSlice(arena, "\nWhat you know about the owner:\n");
         try out.appendSlice(arena, memory_care_line);
         for (shown.items) |it| {
-            if (!it.lesson) try out.print(arena, "- {s}{s}\n", .{ it.body, try memory.suffix(arena, it) });
+            if (!it.lesson) try out.print(arena, "- {s}{s}\n", .{ it.body, try memory.suffix(arena, it, r.zone) });
         }
     }
     if (shown.left_out > 0) try out.print(arena, "({d} more memory item{s} not shown here; those a message is about come with it{s}.)\n", .{ shown.left_out, if (shown.left_out == 1) " is" else "s are", if (r.allows(.recall)) ", and recall finds them" else "" });
@@ -4128,7 +4128,7 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
     if (shown.tail.len > 0) {
         try out.appendSlice(arena, "\nFrom your memory, for this message:\n");
         if (shown.items.len == lessons) try out.appendSlice(arena, memory_care_line);
-        for (shown.tail) |it| try out.print(arena, "- {s}{s}\n", .{ it.body, try memory.suffix(arena, it) });
+        for (shown.tail) |it| try out.print(arena, "- {s}{s}\n", .{ it.body, try memory.suffix(arena, it, r.zone) });
     }
     // its open promises: with the message too (which is past its time
     // changes with the clock)
@@ -6105,7 +6105,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
                 defer r.lock.unlock(r.io);
                 // in place of an item: that one says the new text, the old is gone
                 if (replaces.len > 0) {
-                    const got = (r.mem.correctAs(a, replaces, arg, now_s, changed) catch |e| break :blk tools.Output{ .text = memoryWhy(e), .is_error = true }) orelse
+                    const got = (r.mem.correctAs(a, replaces, arg, now_s, changed, r.zone) catch |e| break :blk tools.Output{ .text = memoryWhy(e), .is_error = true }) orelse
                         break :blk tools.Output{ .text = "no memory item with that id or that exact text: recall finds an item and gives its id", .is_error = true };
                     const it = r.mem.find(got.id).?;
                     if (std.mem.eql(u8, it.body, got.was)) break :said try std.fmt.allocPrint(a, "{s} says that already", .{got.id});
@@ -7268,6 +7268,7 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
     if (size > max_question) return .{ .text = try std.fmt.allocPrint(a, "refused: too long to ask the owner ({d} bytes; a question and its draft are at most {d})", .{ size, max_question }), .is_error = true };
     if (try decideAndAsk(r, a, .ask_owner, "ask_owner", question, "", r.now())) |why|
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+    var secret = false;
     const out: tools.Output = out: {
         const asker = r.asker orelse break :out .{ .text = "no one to ask", .is_error = true };
         if (r.deadline_s > 0 and r.deadline_s * 1000 - util.nowMs(r.io) < 100) break :out .{ .text = "no time left in the turn to ask the owner", .is_error = true };
@@ -7292,7 +7293,10 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
         break :out switch (got.answer) {
             .answered => if (draft != null)
                 (if (eql(u8, got.key, "drop")) tools.Output{ .text = "dropped" } else if (got.text.len > 0) tools.Output{ .text = try std.fmt.allocPrint(a, "draft replaced by the owner: {s}", .{got.text}) } else tools.Output{ .text = "draft used as it is" })
-            else if (eql(u8, got.key, "text")) tools.Output{ .text = try std.fmt.allocPrint(a, "wrote: {s}", .{got.text}) } else tools.Output{ .text = try std.fmt.allocPrint(a, "chose: {s}", .{got.text}) },
+            else if (eql(u8, got.key, "text")) wrote: {
+                secret = got.secret;
+                break :wrote tools.Output{ .text = try std.fmt.allocPrint(a, "wrote: {s}", .{got.text}) };
+            } else tools.Output{ .text = try std.fmt.allocPrint(a, "chose: {s}", .{got.text}) },
             .timeout => .{ .text = "no answer in time", .is_error = true },
             .unsent => .{ .text = "the question could not be sent to the owner", .is_error = true },
             .withdrawn => .{ .text = if (r.env.stop.load(.acquire)) "stopped by the owner" else "no one is left to answer", .is_error = true },
@@ -7301,7 +7305,7 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
             .deferred => .{ .text = "no answer now", .is_error = true },
         };
     };
-    try r.logRun(.tool, r.isPrivate(), .{ .tool = "ask_owner", .arg = question, .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
+    try r.logRun(.tool, r.isPrivate(), .{ .tool = "ask_owner", .arg = question, .is_error = out.is_error, .output = if (secret) "wrote: (withheld)" else out.text, .bytes = out.text.len });
     return out;
 }
 
@@ -9062,10 +9066,10 @@ pub const CaseDesk = struct {
     delegable: *const fn (ctx: *anyopaque, a: std.mem.Allocator, id: u32) ?[]const u8,
 };
 
-const case_description = "A case: a matter with an institution that runs for weeks or months (inherited shares at a transfer agent, an insurance claim, a pension transfer), kept on a page the owner reads with /case N. do: start (title, by: a deadline day, fee_max and currency: the most fees may come to, helper: the definition delegated for it), list, show, step (text, who: you, institution or alfie, due, party: a checklist step), task (text, due: a step only the owner can do, such as sign, get a medallion stamp, post the originals, show ID; the owner is reminded and marks it done themselves), done (step: a step of yours or the institution's; never the owner's), party (name, mail: addresses or @domains, phone: replies from them are matched to the case by harness), ref (label, value, party: a reference number), doc (path in the workspace, note: linked with its SHA-256), letter (dir in or out, how mail, post, letter, call or other, party, what, ref, doc), match (from, ref, what, doc: a scanned letter, filed on the case its sender and reference match), wait (days or until, for: up to 365 days; a turn starts here when it ends or a reply matches), note (text: for this case only), fee (tool: a money tool as server/tool, input: the whole call, for: declares a fee within the case's cap; then make exactly that call, asked as every payment), share (label, value: asks the owner to add a value to what the case's company agents may be sent). It grants nothing: every contact, payment and document read is its own tool's call, asked as always. What others write goes into letters' fields and notes only.";
+const case_description = "A case: a matter with an institution that runs for weeks or months (inherited shares at a transfer agent, an insurance claim, a pension transfer), kept on a page the owner reads with /case N. do: start (title, by: a deadline day, fee_max and currency: the most fees may come to, helper: the definition delegated for it), list, show, step (text, who: you, institution or agent, due, party: a checklist step), task (text, due: a step only the owner can do, such as sign, get a medallion stamp, post the originals, show ID; the owner is reminded and marks it done themselves), done (step: a step of yours or the institution's; never the owner's), party (name, mail: addresses or @domains, phone: replies from them are matched to the case by harness), ref (label, value, party: a reference number), doc (path in the workspace, note: linked with its SHA-256), letter (dir in or out, how mail, post, letter, call or other, party, what, ref, doc), match (from, ref, what, doc: a scanned letter, filed on the case its sender and reference match), wait (days or until, for: up to 365 days; a turn starts here when it ends or a reply matches), note (text: for this case only), fee (tool: a money tool as server/tool, input: the whole call, for: declares a fee within the case's cap; then make exactly that call, asked as every payment), share (label, value: asks the owner to add a value to what the case's company agents may be sent). It grants nothing: every contact, payment and document read is its own tool's call, asked as always. What others write goes into letters' fields and notes only.";
 
 const case_schema =
-    \\{"type":"object","properties":{"do":{"type":"string","enum":["start","list","show","step","task","done","party","ref","doc","letter","match","wait","note","fee","share"]},"case":{"type":"integer","description":"The case's number (not for start, list and match)."},"title":{"type":"string"},"by":{"type":"string","description":"start: the deadline, 2027-01-31."},"fee_max":{"type":"number"},"currency":{"type":"string"},"helper":{"type":"string"},"text":{"type":"string"},"who":{"type":"string","enum":["you","institution","alfie"]},"due":{"type":"string","description":"a day, 2026-12-12, or 7d"},"party":{"type":"string"},"step":{"type":"integer"},"name":{"type":"string"},"mail":{"type":"string","description":"addresses and @domains, comma-separated"},"phone":{"type":"string"},"label":{"type":"string"},"value":{"type":"string"},"path":{"type":"string"},"note":{"type":"string"},"dir":{"type":"string","enum":["in","out"]},"how":{"type":"string","enum":["mail","post","letter","call","other"]},"what":{"type":"string"},"ref":{"type":"string"},"doc":{"description":"a document's number, or (match) a path in the workspace"},"from":{"type":"string"},"days":{"type":"integer"},"until":{"type":"string"},"for":{"type":"string"},"tool":{"type":"string","description":"fee: the money tool, server/tool"},"input":{"type":"object","description":"fee: the money tool's whole input"}},"required":["do"]}
+    \\{"type":"object","properties":{"do":{"type":"string","enum":["start","list","show","step","task","done","party","ref","doc","letter","match","wait","note","fee","share"]},"case":{"type":"integer","description":"The case's number (not for start, list and match)."},"title":{"type":"string"},"by":{"type":"string","description":"start: the deadline, 2027-01-31."},"fee_max":{"type":"number"},"currency":{"type":"string"},"helper":{"type":"string"},"text":{"type":"string"},"who":{"type":"string","enum":["you","institution","agent"]},"due":{"type":"string","description":"a day, 2026-12-12, or 7d"},"party":{"type":"string"},"step":{"type":"integer"},"name":{"type":"string"},"mail":{"type":"string","description":"addresses and @domains, comma-separated"},"phone":{"type":"string"},"label":{"type":"string"},"value":{"type":"string"},"path":{"type":"string"},"note":{"type":"string"},"dir":{"type":"string","enum":["in","out"]},"how":{"type":"string","enum":["mail","post","letter","call","other"]},"what":{"type":"string"},"ref":{"type":"string"},"doc":{"description":"a document's number, or (match) a path in the workspace"},"from":{"type":"string"},"days":{"type":"integer"},"until":{"type":"string"},"for":{"type":"string"},"tool":{"type":"string","description":"fee: the money tool, server/tool"},"input":{"type":"object","description":"fee: the money tool's whole input"}},"required":["do"]}
 ;
 
 const case_def: model.ToolDef = .{ .name = "case", .description = case_description, .schema_json = case_schema };
@@ -9074,9 +9078,9 @@ const case_def: model.ToolDef = .{ .name = "case", .description = case_descripti
 /// pays or starts anything.
 const case_helper_def: model.ToolDef = .{
     .name = "case",
-    .description = "The case you were delegated for, on its page: show it, note something for this case only (text), add a checklist step (text, who: institution or alfie, due, party), mark a step done (step; never the owner's), link a workspace document (path, note) or note a letter (dir, how, party, what, ref, doc). Contacts, payments and the owner's questions are Alfie's: say what is needed in your answer. The case's company agents, where your tools list them, take only values on the case's share list.",
+    .description = "The case you were delegated for, on its page: show it, note something for this case only (text), add a checklist step (text, who: institution or agent, due, party), mark a step done (step; never the owner's), link a workspace document (path, note) or note a letter (dir, how, party, what, ref, doc). Contacts, payments and the owner's questions are the main agent's: say what is needed in your answer. The case's company agents, where your tools list them, take only values on the case's share list.",
     .schema_json =
-    \\{"type":"object","properties":{"do":{"type":"string","enum":["show","note","step","done","doc","letter"]},"case":{"type":"integer"},"text":{"type":"string"},"who":{"type":"string","enum":["institution","alfie"]},"due":{"type":"string"},"party":{"type":"string"},"step":{"type":"integer"},"path":{"type":"string"},"note":{"type":"string"},"dir":{"type":"string","enum":["in","out"]},"how":{"type":"string","enum":["mail","post","letter","call","other"]},"what":{"type":"string"},"ref":{"type":"string"},"doc":{"type":"integer"}},"required":["do","case"]}
+    \\{"type":"object","properties":{"do":{"type":"string","enum":["show","note","step","done","doc","letter"]},"case":{"type":"integer"},"text":{"type":"string"},"who":{"type":"string","enum":["institution","agent"]},"due":{"type":"string"},"party":{"type":"string"},"step":{"type":"integer"},"path":{"type":"string"},"note":{"type":"string"},"dir":{"type":"string","enum":["in","out"]},"how":{"type":"string","enum":["mail","post","letter","call","other"]},"what":{"type":"string"},"ref":{"type":"string"},"doc":{"type":"integer"}},"required":["do","case"]}
     ,
 };
 
@@ -9411,7 +9415,7 @@ fn helperRun(h: *Helper) !void {
     w.holds_place = placed;
     w.label = std.fmt.bufPrint(&label_buf, "{s}/h{d}", .{ util.cut(p.label, 40), h.n }) catch "helper";
     // started by what started its parent, delegated by its parent's definition
-    w.who = .{ .agent = d.name, .by = p.who.by, .parent = &p.who };
+    w.who = .{ .agent = d.name, .by = p.who.by, .parent = &p.who, .by_hand = p.who.by_hand };
     w.parent_rid = if (p.rid != 0) p.rid else null;
     // its tools: its definition's, within the task's and its starter's
     w.narrow = h.task.tools;

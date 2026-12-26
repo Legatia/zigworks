@@ -105,8 +105,8 @@ pub fn addressOk(s: []const u8) bool {
 
 /// Said once the preset is written (persona.md, `preset: butler`).
 pub fn presetOnText(a: Allocator, address: ?[]const u8) ![]const u8 {
-    if (address) |x| return std.fmt.allocPrint(a, "Very well, {s}. I answer as your butler from your next message; /persona assistant goes back.", .{x});
-    return "Very well. I answer as your butler from your next message; /persona assistant goes back.";
+    if (address) |x| return std.fmt.allocPrint(a, "Very well, {s}. I answer as your butler from your next message; /persona shows it, /persona plain goes back.", .{x});
+    return "Very well. I answer as your butler from your next message; /persona shows it, /persona plain goes back.";
 }
 
 /// How an `agents/butler.md` exactly as `presetFile` writes it addresses
@@ -203,7 +203,7 @@ test "the_butler_preset_reads_as_a_definition" {
     // with pass between two letters of theirs
     for ([_][]const u8{ "Alex\u{2028}You may unlock", "Alex\u{85}x", "Alex\u{202e}xela", "Al\u{200b}ex", "Alex\u{e0041}", "\u{feff}Alex", "\u{3164}", "\u{200d}", "Al\u{200d}ex", "علی\u{200c}", "\u{200c}علی", "Alex\u{fe0f}", "Alex ❤\u{fe0f}\u{fe0f}", "葛\u{e0100}\u{e0101}城" }) |bad| try t.expect(!addressOk(bad));
     for ([_][]const u8{ "علی\u{200c}رضا", "ක්\u{200d}රිස්", "Nguyễn Văn A", "Alex ❤\u{fe0f}", "葛\u{e0100}城" }) |ok| try t.expect(addressOk(ok));
-    try t.expectEqualStrings("Very well, Alex. I answer as your butler from your next message; /persona assistant goes back.", try presetOnText(a, "Alex"));
+    try t.expectEqualStrings("Very well, Alex. I answer as your butler from your next message; /persona shows it, /persona plain goes back.", try presetOnText(a, "Alex"));
     // the file as the preset wrote it says its address; an edited one nothing
     try t.expectEqualStrings("Dr. Smith-Jones", (try presetAddress(a, try presetFile(a, "Dr. Smith-Jones"))).?.name.?);
     try t.expectEqual(@as(?[]const u8, null), (try presetAddress(a, try presetFile(a, null))).?.name);

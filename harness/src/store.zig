@@ -36,6 +36,11 @@ fn partName(buf: []u8, name: []const u8, i: usize) Error![]const u8 {
     return std.fmt.bufPrint(buf, "{s}.{d}", .{ name, i }) catch error.BadName;
 }
 
+/// Tests: told of every read before it is made (a system's store may ask the
+/// owner first, and the read then waits for the answer).
+pub var test_read: ?TestRead = null;
+pub const TestRead = struct { ctx: *anyopaque, before: *const fn (ctx: *anyopaque, name: []const u8) void };
+
 pub const Store = union(enum) {
     /// A directory; each secret is a file in it, readable by the user only.
     dir: []const u8,
@@ -115,6 +120,7 @@ pub const Store = union(enum) {
     /// variable, a key, a token) need not know how it was kept. Caller
     /// frees.
     pub fn get(s: Store, io: Io, gpa: std.mem.Allocator, name: []const u8) Error!?[]u8 {
+        if (builtin.is_test) if (test_read) |r| r.before(r.ctx, name);
         const raw = (try s.getOne(io, gpa, name)) orelse return null;
         const n = partsIn(raw) orelse return raw;
         gpa.free(raw);

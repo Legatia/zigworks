@@ -290,7 +290,7 @@
     by = String(by);
     var colon = by.indexOf(":");
     if (by === "owner") return "you";
-    return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1) + "”";
+    return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1).split("/")[0] + "”";
   }
 
   // a value as the log keeps it: its words, or for a private line its size
@@ -345,6 +345,7 @@
     "inbox not written": "Inbox not written",
     "inbox open": "opened",
     "inbox remind": "Reminder of what waits",
+    "inbox void": "withdrawn",
     "job input-required": "needs input",
     "memory add": "added",
     "memory correct": "corrected",
@@ -389,6 +390,8 @@
   var ABOUT = ["title", "name", "text", "skill", "command", "key", "signal", "preset", "server", "instance"];
   // the log's own fields, and those the row's second line says
   var ASIDE = { seq: 1, time: 1, kind: 1, event: 1, prev: 1, rid: 1, parent: 1, run: 1, by: 1, started_by: 1, sha256: 1 };
+  // where an answer came from, and an undo; another line's "via" stays as the log has it
+  var VIA = { bar: "from the desk", desk: "from the desk", telegram: "from Telegram", terminal: "from the terminal", whatsapp: "from WhatsApp", imessage: "from iMessage", phone: "on a call", acp: "from a client", harness: "by harness", fallback: "by harness, as nobody answered" };
   // fields that are sentences
   var SENTENCE = { title: 1, text: 1, why: 1, detail: 1, note: 1 };
 
@@ -574,6 +577,7 @@
       if (k === "conversation") {
         if (left[k] !== "main") add("in " + place(left[k]), false);
       } else if (id === "files restore" && (k === "left" || k === "kept")) add(uncopied(left[k]), false);
+      else if (k === "via" && VIA[left[k]]) add(VIA[left[k]], false);
       else add((k === "is_error" ? "error" : spaced(k)) + ": " + value(k), !!SENTENCE[k]);
     });
     // (their last full stop may have gone with what came after it)

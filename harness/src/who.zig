@@ -22,6 +22,10 @@ pub const Who = struct {
     /// The run that delegated this one: its definition is the first that
     /// delegated, its parent's the next.
     parent: ?*const Who = null,
+    /// A schedule's, a trigger's or a goal's run the owner started by hand,
+    /// and its helpers': what is said of it names the owner. What it may do
+    /// goes by `by` alone.
+    by_hand: bool = false,
 
     /// A run nobody watches, so nobody can answer a question in it: one a
     /// schedule, a trigger, a workflow, a goal or harness's own job

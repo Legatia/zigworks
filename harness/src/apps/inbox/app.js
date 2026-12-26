@@ -139,7 +139,7 @@
     by = String(by || "owner");
     var colon = by.indexOf(":");
     if (by === "owner") return "you";
-    return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1) + "”";
+    return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1).split("/")[0] + "”";
   }
 
   // a private item's text comes as its size alone
@@ -276,13 +276,15 @@
     var own = it.status === "answered" || it.status === "done";
     // (a key that is no choice of the item's is harness's own: only an answer's is said)
     if (choice) how += ": " + choice.label;
-    else if (a.key && it.status === "answered") how += ": " + plain(a.key);
+    else if (a.key && a.key !== "text" && it.status === "answered") how += ": " + plain(a.key);
     var end = [how];
     if (typeof a.text === "string" && a.text) {
       // the owner's words in quotation marks (after the choice, when there is one); harness's reason for closing it after a colon
       var given = plain(a.text);
       // (more of the line follows: " · " ends the reason, not a full stop)
       if (!own) end[0] += ": " + given.replace(/([^.\s])\.$/, "$1");
+      // (an answer harness doesn't keep: a password's, a code's)
+      else if (given === "(withheld)") end[0] += ": " + given;
       else end[0] += how.indexOf(": ") < 0 ? ": “" + given + "”" : " (“" + given + "”)";
     } else if (words(a.text)) end.push(words(a.text));
     end.push(when(a.at || (it.status === "expired" ? it.expires : "")));

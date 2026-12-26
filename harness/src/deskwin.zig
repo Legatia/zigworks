@@ -364,14 +364,28 @@ pub const History = struct {
         return null;
     }
 
-    /// The message the channel knows as `chan` (not 0), or the one that
-    /// shows an item in a conversation.
+    /// The messages that have the button `data`, whatever their conversation.
+    pub fn withButton(h: *History, a: std.mem.Allocator, data: []const u8) ![]const Found {
+        h.mutex.lockUncancelable(h.io);
+        defer h.mutex.unlock(h.io);
+        var out: std.ArrayList(Found) = .empty;
+        for (h.convs.items) |c| for (c.msgs.items) |m| for (m.buttons) |b| if (std.mem.eql(u8, b[1], data)) {
+            try out.append(a, .{ .conv = try a.dupe(u8, c.name), .msg = try copyMsg(a, m) });
+            break;
+        };
+        return out.items;
+    }
+
+    /// A message by its id, the one the channel knows as `chan` (not 0),
+    /// or the one that shows an item in a conversation.
     pub const Which = union(enum) {
+        id: u64,
         chan: i64,
         item: struct { conv: []const u8, id: u64 },
 
         fn is(w: Which, conv: []const u8, m: Msg) bool {
             return switch (w) {
+                .id => |n| m.id == n,
                 .chan => |n| n != 0 and m.chan == n,
                 .item => |i| i.id != 0 and m.item == i.id and std.mem.eql(u8, conv, i.conv),
             };
@@ -566,9 +580,10 @@ pub fn stateOf(f: Facts) State {
 }
 
 /// The status card's label of a run: the first words of the owner's own
-/// message ("Private message" for a private one), else what started it.
-pub fn runLabel(a: std.mem.Allocator, by: []const u8, text: []const u8, private: bool) ![]const u8 {
-    if (std.mem.eql(u8, by, "owner")) return (session.Start{ .label = "chat", .by = by, .text = text, .private = private }).title(a, null);
+/// message ("Private message" for a private one; the case for harness's
+/// own `note` that wakes one), else what started it.
+pub fn runLabel(a: std.mem.Allocator, by: []const u8, text: []const u8, private: bool, note: bool) ![]const u8 {
+    if (std.mem.eql(u8, by, "owner")) return (session.Start{ .label = "chat", .by = by, .text = text, .private = private, .job = note }).title(a, null);
     // (a workflow's without its step)
     if (session.Started.of(by)) |s| return std.fmt.allocPrint(a, "{s}: {s}", .{ s.word, s.name[0 .. std.mem.indexOfScalar(u8, s.name, '/') orelse s.name.len] });
     return std.fmt.allocPrint(a, "Run: {s}", .{by});
@@ -908,15 +923,21 @@ test "run_labels_name_who_started_it" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try t.expectEqualStrings("Find me a two-bedroom near Kazimierz", try runLabel(a, "owner", "Find me a two-bedroom near Kazimierz\nunder 4000", false));
-    try t.expectEqualStrings("Look up the price of a two-bedroom flat near Kazimierz,…", try runLabel(a, "owner", "Look up the price of a two-bedroom flat near Kazimierz, please, today", false));
-    try t.expectEqualStrings("chat", try runLabel(a, "owner", " \n", false));
-    try t.expectEqualStrings("Private message", try runLabel(a, "owner", "Find me a two-bedroom near Kazimierz", true));
-    try t.expectEqualStrings("Schedule: morning", try runLabel(a, "schedule:morning", "Check the price.", false));
-    try t.expectEqualStrings("Trigger: leak", try runLabel(a, "trigger:leak", "x", false));
-    try t.expectEqualStrings("Workflow: water", try runLabel(a, "workflow:water/ask", "x", false));
-    try t.expectEqualStrings("App: notes", try runLabel(a, "app:notes", "x", false));
-    try t.expectEqualStrings("Run: member:anna", try runLabel(a, "member:anna", "x", false));
+    try t.expectEqualStrings("Find me a two-bedroom near Kazimierz", try runLabel(a, "owner", "Find me a two-bedroom near Kazimierz\nunder 4000", false, false));
+    try t.expectEqualStrings("Look up the price of a two-bedroom flat near Kazimierz,…", try runLabel(a, "owner", "Look up the price of a two-bedroom flat near Kazimierz, please, today", false, false));
+    try t.expectEqualStrings("chat", try runLabel(a, "owner", " \n", false, false));
+    try t.expectEqualStrings("Private message", try runLabel(a, "owner", "Find me a two-bedroom near Kazimierz", true, false));
+    const woken = "(harness: case 2: a letter came (Case 1: x). Its page follows.)\nCase 2: Lost parcel\nparty: none\n";
+    try t.expectEqualStrings("Case 2: Lost parcel", try runLabel(a, "owner", woken, false, true));
+    try t.expectEqualStrings("Private message", try runLabel(a, "owner", woken, true, true));
+    // typed by the owner it is the owner's words; another note is its words
+    try t.expect(std.mem.startsWith(u8, try runLabel(a, "owner", woken, false, false), "(harness: case 2"));
+    try t.expectEqualStrings("(harness: case 2: no page)", try runLabel(a, "owner", "(harness: case 2: no page)\nCase 21: Other\n", false, true));
+    try t.expectEqualStrings("Schedule: morning", try runLabel(a, "schedule:morning", "Check the price.", false, false));
+    try t.expectEqualStrings("Trigger: leak", try runLabel(a, "trigger:leak", "x", false, false));
+    try t.expectEqualStrings("Workflow: water", try runLabel(a, "workflow:water/ask", "x", false, false));
+    try t.expectEqualStrings("App: notes", try runLabel(a, "app:notes", "x", false, false));
+    try t.expectEqualStrings("Run: member:anna", try runLabel(a, "member:anna", "x", false, false));
     // only the owner's words are said to be theirs
     try t.expect(try runSaid(a, "owner", "Private message", false));
     try t.expect(!try runSaid(a, "owner", "Private message", true));

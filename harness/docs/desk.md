@@ -7,9 +7,11 @@ bot the only way in: replies, briefs, task results, items, urgent alerts
 all reach it, and a message's own buttons (quick replies,
 Undo, Taken, I'm on it) are pressed there; files a post carries are kept in
 `state/desk-files/` and named on the desk. Posts to a group or a member's
-chat aren't sent while Telegram is off. With a bot token stored and nobody
-paired yet, harness's posts go to the desk once you have written there,
-without a reply's buttons (quick replies, Undo), and a post's files aren't
+chat aren't sent while Telegram is off. With Telegram on, a run's Undo is
+under its message on the desk too: pressed in either, the outcome stands in
+both; quick replies and Taken are pressed in Telegram then. With a bot
+token stored and nobody paired yet, harness's posts go to the desk once you
+have written there, of their buttons only Undo, and a post's files aren't
 delivered until you pair. The avatar takes most
 of it, the chat runs along the bottom, and the side panel holds Needs you,
 Conversations, Apps and Lately. It's a small app of its own, `harness-desk`, that shows
@@ -167,8 +169,8 @@ formatted, in the chat or under Needs you: you approve exactly the
 characters shown. One that hides or reorders text comes as its code
 (`\u{202E}`), in a marked box, as in Files. Your own messages stay as typed too.
 Buttons answer items as Telegram's
-do; while an item's own field holds words, only "Send" answers it, in its
-other list too. While an answer is on its way the item takes no other, in
+do; while an item's own field holds words, only the button beside it
+("Send", "Answer") answers it, in its other list too. While an answer is on its way the item takes no other, in
 neither list, whatever conversation is opened meanwhile; a refusal is said
 in both. Other words than those sent, typed in the other list, stay after
 it, closed, until you dismiss them. An item that is answered elsewhere or runs out while its
@@ -217,6 +219,33 @@ are read after it. A recording harness didn't take is kept ("Recording not
 sent: …"), with "Try again", until it is taken, dismissed, or another
 starts. It goes with the tab like a text, up to 2 MB; with a bigger one, or
 while one is being recorded, the browser asks before the page is left.
+**A question answered in words** is a card in the chat like any other item,
+with a field and "Answer", and shows its outcome when it closes. What you
+type in the message field answers it too while it is the only one open in
+that conversation, and the line over the field says so before you send
+("Sending this answers the open question."). It doesn't when the
+question's text hasn't been in view, when it came less than half a second
+before you sent, or when it asks for a secret (a password, a PIN, a token,
+or any "code" but a QR code; in German inside a longer word too,
+"Routerpasswort"): that one is answered on its card. With an approval open
+beside it, your words deny the approval ("Sending this denies the open
+question."). A message sent while two or more such questions are open is a
+message, and harness says what it waits for ("Queued until you answer the 2
+open questions; /stop cancels the current turn.").
+What is sent does what that line said, or nothing. When the question closed
+in the meantime, or an approval opened just before you sent, the words are
+back in the field with the reason: "Not sent: that question is closed.",
+"Not sent: another question waits too. Answer it on its card.", "Not sent: a
+question waits here. Read it first." From then the words answer or deny
+only once the line over the field has said so for half a second: a second
+Enter right after the refusal does neither. Words whose reply was lost, sent
+again as they were, are still for the question they were for, and the line
+says so while nothing else waits beside it; with more written under them they
+are a message. An app or another
+page names what its words are for with `POST send`: `answers` or `denies` (the
+item's number) and `created` (its time). Without them they are a message,
+refused (409) while an approval waits in that conversation. harness checks
+all of this but what was in view.
 While anything runs, **Stop** beside Send does what `/stop` does: it stops
 every run, background ones too, and a live session. A live session shows in
 the top bar: the app and desktop it is on, until when, its last action, and

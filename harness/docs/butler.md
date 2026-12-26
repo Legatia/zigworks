@@ -441,8 +441,8 @@ reminder still comes at 00:15 when harness starts then.
   every time, whatever the rules.
 - **What is kept:** the workflow and its `triggers.ini` sections, each
   reminder's instance in `state/workflows/med-N/`, and its inbox item. The
-  log never names a medication: `/med`'s line keeps its first word ("add
-  (withheld)"), the `med` lines (kind `config`) carry a count, the workflow
+  log never names a medication: the line of `/med` or `/meds` keeps its
+  first word ("add (withheld)"), the `med` lines (kind `config`) carry a count, the workflow
   and its schedules are `med-N`, and `private yes` keeps the reminder's text
   out of the log and the journal (the inbox keeps it only while the
   reminder is open). A message of yours that names one is logged as any
@@ -467,6 +467,11 @@ reminder still comes at 00:15 when harness starts then.
 them), your first message of the night, in any of your chats, gets one
 line: "It's past half eleven." Once a night (`state/bedtime`); commands
 and taps don't count.
+
+What `/bedtime`, `/evening` or an answer to `/setup` writes into the
+settings files is applied at once. While a run goes on it can't be, and the
+answer says so: "Bedtime 23:30 is written; it applies after /reload, when
+nothing is running." `/bedtime` and `/evening` alone say it until then.
 
 **Habits.** Once a week (from 10:00, a week after the last look) harness
 reads the log for what you asked the home to do: homemcp's `home_set`
@@ -543,7 +548,9 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
 - To main, when it has something for tomorrow, followed by a line per
   topic with news (Topics); topic news alone no longer makes an evening
   message. In quiet hours without a sound.
-- `/evening` says when it runs; `/evening 21:30` writes the workflow and
+- `/evening` says when it runs, and that it is off when
+  `workflows/evening.wf` is gone or its start line doesn't name the
+  schedule; `/evening 21:30` writes the workflow and
   its schedule again at that time (the text it replaces is kept in
   `state/workflows/evening/versions/`); `/evening off` takes
   `[evening-at]` out of `triggers.ini` and the schedule out of the
@@ -573,9 +580,9 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
 setup asks once: "I can answer you here as a butler: courteous, brief and
 discreet. How shall I address you? Reply with the name or title you like
 (Sam, Mr Nowak), or tap Plainly." [Plainly] [Not now]. Your answer
-shows `persona.md` (`personality: alfie` and the address; [Persona](agents.md#persona)),
-then writes it; `main` keeps answering, in its butler's manner, from your
-next message (`/persona plain` goes back). `main` gives no medical
+writes `persona.md` (`personality: alfie` and the address; [Persona](agents.md#persona));
+`/persona` shows it. `main` keeps answering, in its butler's manner, from
+your next message (`/persona plain` goes back). `main` gives no medical
 advice, whatever the persona.
 
 ## Birthdays

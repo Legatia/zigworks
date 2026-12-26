@@ -1016,16 +1016,89 @@ function sendOff() {
   sayDenies();
 }
 
+// The question that what is sent now answers: the only one in this
+// conversation that is answered in words alone (`it`), once its text was read
+// (`read`) and with no approval waiting beside it. `at`: since when, held for
+// half a second as a new row of answers is (Infinity: no frame has shown it
+// yet); what is sent within that was written before the question came, and is
+// a message. `came`: when it came.
+let meant = { key: "", it: null, read: false, at: Infinity, came: 0 };
+// The call that what is sent now denies: the only one a run waits with in this
+// conversation; `at` as above (sent within that, it is refused: harness lets
+// no words deny a call they don't name).
+let denied = { key: "", it: null, read: false, at: Infinity };
+// (the one of either that was answered from here, until harness's facts say so too)
+let meantSent = "";
+function deniedNow(calls) {
+  const it = calls.length === 1 ? calls[0] : null;
+  const key = it ? keyOf(it) : "";
+  if (key !== denied.key) {
+    denied = { key, it, read: !!it, at: Infinity };
+    if (it) meantShown(denied);
+  }
+  denied.it = it;
+}
+// (what waits in this conversation, but for what is being answered on its card)
+const callsHere = () => S.items.filter((it) => it.kind === "approval" && it.waiter === "run" && it.text === "reason" && it.conversation === S.conv && !answered.has(keyOf(it)));
+const asksHere = () => S.items.filter((it) => it.text === "answer" && !(it.choices || []).length && it.conversation === S.conv && !answered.has(keyOf(it)));
+function meantNow(approvals) {
+  const open = asksHere().filter((it) => keyOf(it) !== meantSent);
+  const it = !approvals && open.length === 1 ? open[0] : null;
+  const key = it ? keyOf(it) : "";
+  if (key !== meant.key) {
+    meant = { key, it, read: false, at: Infinity, came: performance.now() };
+    // (it is a moment before its text can have been read: nothing is said of that)
+    if (it) setTimeout(sayDenies, 700);
+  }
+  meant.it = it;
+  if (!it || it.secret || meant.read) return;
+  meant.read = openItems().some((box) => keyOf(box.it) === key && isRead(box));
+  if (meant.read) meantShown(meant);
+}
+const meantShown = (m) => requestAnimationFrame(() => {
+  m.at = Date.now();
+  setTimeout(sayDenies, 510);
+});
+/** The half second counts anew, from the next frame on; `all`: of what holds already too. */
+function meantAnew(all) {
+  for (const m of [meant, denied]) {
+    if (!m.read || (!all && Date.now() - m.at >= 500)) continue;
+    m.at = Infinity;
+    meantShown(m);
+  }
+}
+// (a window hidden before the half second is over: it counts anew)
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) meantAnew(false);
+});
+
 /**
- * What a message would do while a run waits in this conversation for its
- * answer, said over the field before it is sent: harness takes it as the
- * reason of a no (core.zig, wordsAnswer), and with several waiting it passes
- * it to none of them. (A command goes its own way, and a recording is queued.)
+ * What a message would do while something waits in this conversation for its
+ * answer, said over the field before it is sent. An approval of a run: harness
+ * takes the words as the reason of a no, and with several waiting it passes
+ * them to none. One question in words: they answer it, but not unread, and
+ * never one that asks for a secret. What is sent names the item the line was
+ * about; when that doesn't take it any more harness refuses it (core.zig,
+ * fieldRefuses). (A command goes its own way, and a recording is queued.)
  */
 function sayDenies() {
   const text = noSend() ? "" : $("msg").value.trim();
-  const n = !text || text[0] === "/" ? 0 : S.items.filter((it) => it.kind === "approval" && it.waiter === "run" && it.text === "reason" && it.conversation === S.conv).length;
-  const said = n === 0 ? "" : n === 1 ? "Sending this denies the open question." : "Answer the " + n + " open questions first. A message isn't passed on until then.";
+  const calls = callsHere().filter((it) => keyOf(it) !== meantSent);
+  const n = calls.length;
+  deniedNow(calls);
+  meantNow(n);
+  // (words back in the field, still for the item they were sent for: said at
+  // once, not only when the facts are read again, while harness would take them)
+  const again = resentTo(text);
+  const kept = !again ? [] : again.names.denies ? callsHere() : callsHere().length ? [] : asksHere();
+  let said = "";
+  if (!text || text[0] === "/") said = "";
+  else if (kept.length === 1 && keyOf(kept[0]) === again.key) said = again.names.denies ? "Sending this denies the open question." : "Sending this answers the open question.";
+  else if (n > 0) said = n === 1 ? "Sending this denies the open question." : "Answer the " + n + " open questions first. A message isn't passed on until then.";
+  else if (meant.it && meant.it.secret) said = "This doesn't answer the open question. Answer it on its card.";
+  // (not before it holds: what is sent within the half second is a message)
+  else if (meant.read) said = Date.now() - meant.at >= 500 ? "Sending this answers the open question." : "";
+  else if (meant.it && performance.now() - meant.came > 600) said = "This doesn't answer the open question: its text isn't in view.";
   if (said !== $("denyNote").textContent) overLog(() => noteNow("denyNote", said), $("denyNote"));
 }
 
@@ -1429,7 +1502,7 @@ function still(box, off, pressed) {
 /**
  * Which answers of `box` (an item's, or a message with buttons) are off:
  * every one, once one is on its way and while harness isn't answering; all
- * but "Send", while the field holds text; those that allow something, until
+ * but the field's own, while it holds text; those that allow something, until
  * what they allow has been read (itemTexts), which they say.
  */
 function offs(box) {
@@ -1461,7 +1534,7 @@ const REFUSING = ["deny", "drop", "later", "no", "never", "dismiss", "skip", "ca
 
 const WORDED = "Send your words, or clear the field to use the other answers.";
 /**
- * While the field of a box holds text, "Send" is its lit answer and the
+ * While the field of a box holds text, its own button is the lit answer and the
  * others are off (aria-disabled): a press on one says why, in the box's
  * line, and answers nothing (see answer). The words belong to the item: the
  * other list's drawing of it has the others off too. Emptied again, all are
@@ -1701,7 +1774,7 @@ function closeBox(box, said) {
  */
 async function answer(box, it, key, text, pressed) {
   if (link !== "ok" || box.classList.contains("sent") || answered.has(keyOf(it)) || unsettled(pressed)) return;
-  // the field holds text: only "Send" answers
+  // the field holds text: only its own button answers
   if (key && hasWords(box)) return say(box, WORDED);
   // nothing is allowed unread, nor by an answer that is out of sight, or was when the press began: that is brought into view instead
   if (pressed.classList.contains("allows")) {
@@ -1722,6 +1795,7 @@ async function answer(box, it, key, text, pressed) {
   const sent = { at: Infinity, box, said: "" };
   const all = (text, bad) => copies(it).forEach((x) => say(x, text, bad));
   answered.set(keyOf(it), sent);
+  sayDenies();
   for (const x of copies(it)) still(x, true, pressed);
   all("");
   rowOf(box).dataset.hold = "1";
@@ -1771,6 +1845,7 @@ async function answer(box, it, key, text, pressed) {
     return;
   }
   answered.delete(keyOf(it));
+  sayDenies();
   if (d && (d.took === "closed" || d.took === "unknown")) {
     row.dataset.hold = "1";
     gone(box, d.said || "It is closed.");
@@ -1850,7 +1925,7 @@ function fade(d) {
 function starter(by) {
   if (by === "owner") return "you";
   const colon = by.indexOf(":");
-  return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1) + "”";
+  return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1).split("/")[0] + "”";
 }
 
 /**
@@ -1916,7 +1991,7 @@ function itemBox(it, inChat, shut) {
     input.placeholder = it.text === "reason" ? "Deny, and say why" : it.text === "draft" ? "Your own version" : "Your answer";
     input.setAttribute("aria-label", input.placeholder);
     // (a reason goes with "Deny")
-    const send = el("button", "cut-s" + (it.text === "reason" ? "" : " allows"), "Send");
+    const send = el("button", "cut-s" + (it.text === "reason" ? "" : " allows"), it.text === "answer" ? "Answer" : "Send");
     send.type = "button";
     send.addEventListener("click", () => {
       if (input.value.trim()) answer(box, it, "", input.value, send);
@@ -2255,6 +2330,7 @@ function judge() {
     if (looked.get(box).length) seen.rose = seen.sank = false;
   });
   for (const box of boxes) gate(box);
+  if (meant.it && !meant.read) sayDenies();
   if (more) lookOver();
 }
 
@@ -2930,7 +3006,7 @@ function msgEl(m) {
       li.append(more);
     }
   }
-  // the desk alone: a message's own buttons (quick replies, Undo, Taken)
+  // a message's own buttons: a run's Undo; on the desk alone also quick replies and Taken
   if (!open && m.buttons && m.buttons.length) {
     const row = el("div", "choices");
     m.buttons.forEach((label, n) => {
@@ -2944,9 +3020,13 @@ function msgEl(m) {
     // pressed already: on its way or taken; or refused while its conversation wasn't open, which is said now
     const p = pushed.get(li.of);
     if (p) say(li, p.said, p.back);
+    else if (idlePress && idlePress.id === m.id) say(li, idlePress.text, true);
     if (p && !p.back) still(li, true, row.children[p.n]);
     else offs(li);
     if (p && p.back) pushed.delete(li.of);
+  } else if (!open && idlePress && idlePress.id === m.id) {
+    li.append(saidLine());
+    say(li, idlePress.text, true);
   }
   return li;
 }
@@ -2956,6 +3036,19 @@ function msgEl(m) {
 // refused while the message wasn't there to say it.
 const pushed = new Map();
 const buttonsOf = (m) => JSON.stringify([m.id, m.at, m.text, m.buttons]);
+
+// The last press that did nothing: its message, why (as harness said it) and
+// the newest message then. It stands under that message, also when the row is
+// drawn anew or has lost its buttons, until the next press or a new message.
+let idlePress = null;
+const lastMsg = () => (S.msgs.length ? S.msgs[S.msgs.length - 1].id : 0);
+function idlePressOver() {
+  if (!idlePress) return;
+  const row = [...$("log").children].find((x) => x.of && x.dataset.key === "m" + idlePress.id);
+  idlePress = null;
+  // (a row without buttons is drawn again without it, see renderChat)
+  if (row) say(row, "");
+}
 
 /**
  * A message's own button. The pressed one stays lit and the row goes off
@@ -2967,6 +3060,12 @@ async function press(m, n, pressed) {
   const of = buttonsOf(m);
   if (link !== "ok" || pushed.has(of) || unsettled(pressed)) return;
   const sent = { n, said: "", back: false };
+  const conv = S.conv;
+  let last = lastMsg();
+  if (idlePress) {
+    idlePressOver();
+    renderChat();
+  }
   // (the message as it stands now: its conversation may be another one's turn)
   const row = () => [...$("log").children].find((x) => x.of === of);
   const tell = (text, bad) => {
@@ -2980,6 +3079,8 @@ async function press(m, n, pressed) {
   let said = "";
   try {
     said = (await post("press", { id: m.id, n })).said || "";
+    if (S.conv === conv && S.hist === "ok") last = lastMsg();
+    if (said) idlePress = { id: m.id, conv, text: said, last };
   } catch (e) {
     said = e instanceof SignedOut ? refusal(e, "Not pressed. ") : e instanceof BrokeOff ? AWAY : e instanceof NoAnswer ? UNPRESSED : "Not pressed: " + ended(e.message);
   }
@@ -2988,7 +3089,16 @@ async function press(m, n, pressed) {
   // (taken: the row stays off until harness changes the message)
   if (!said) return;
   // refused, or not got there: said in the message's line, its buttons on again
-  if (!row()) return void (sent.back = true);
+  if (!row()) {
+    sent.back = true;
+    // (its message was changed meanwhile and has no button any more: under it as it is now)
+    if (idlePress && S.conv === conv && S.msgs.some((x) => x.id === m.id && buttonsOf(x) !== of)) {
+      pushed.delete(of);
+      renderChat();
+      announce({ from: "harness", text: said });
+    }
+    return;
+  }
   pushed.delete(of);
   still(row(), false);
 }
@@ -3196,6 +3306,7 @@ function failedRow() {
  */
 function renderChat(mine) {
   const log = $("log");
+  if (idlePress && idlePress.conv === S.conv && S.hist === "ok" && idlePress.last !== lastMsg()) idlePressOver();
   const atEnd = logNear();
   // the log isn't scrolled away from an item at its end that isn't read yet
   const tail = log.lastElementChild;
@@ -3210,7 +3321,9 @@ function renderChat(mine) {
     : msgs.length + waiting.length === 0 ? one("none", () => el("li", "empty", "No messages yet."))
     : (S.earlier ? [{ key: "earlier", sig: "", make: () => el("li", "empty", "Earlier messages aren't shown.") }] : []).concat(msgs.map((m) => {
       const it = msgItem(m);
-      return { key: "m" + m.id, sig: JSON.stringify([m, it ? itemSig(it) : "", S.who.name, today, when(m.at)]), make: () => msgEl(m) };
+      // (why its button did nothing: said in the line its buttons have, drawn with the row without them)
+      const why = idlePress && idlePress.id === m.id && !(m.buttons && m.buttons.length) ? idlePress.text : "";
+      return { key: "m" + m.id, sig: JSON.stringify([m, it ? itemSig(it) : "", S.who.name, today, when(m.at), why]), make: () => msgEl(m) };
     }))).concat(waiting);
   settled(...logDrawn(() => {
     // (only a message that is here still and has its outcome now: not one that scrolled out of the last fifty, nor another conversation's)
@@ -3842,7 +3955,10 @@ $("msg").addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.shiftKey || composing(e)) return;
   e.preventDefault();
   // (a key still held down from a button that has just gone, its focus now here, sends nothing)
-  if (!e.repeat) sendMessage();
+  if (e.repeat) return;
+  // (this key is the press, not the last click: that one may have been long before)
+  presses = [];
+  sendMessage();
 });
 addEventListener("resize", fieldHeight);
 
@@ -3854,6 +3970,23 @@ $("compose").addEventListener("submit", (e) => {
 });
 
 let pendingN = 0;
+// Words for an item that harness may have taken (its answer was lost), back in
+// the field: { conv, text, to }. The same words sent again are for that item
+// and no other: harness takes them or says that it is closed.
+let resend = null;
+/** The item `text` was for when its reply was lost, exactly as it was sent; null: other words, or another conversation. */
+const resentTo = (text) => (resend && resend.conv === S.conv && resend.text === text ? resend.to : null);
+/** The item the words `text`, sent now, are for, as the line over the field says it: its { key } and what names it, { denies | answers, created }; null: a message. */
+function namedBy(text) {
+  if (text[0] === "/") return null;
+  const again = resentTo(text);
+  if (again) return again;
+  const by = (m) => !!m.it && m.read && m.it.conversation === S.conv && !tooSoon(m.at);
+  if (by(denied)) return { key: denied.key, names: { denies: denied.it.id, created: denied.it.created } };
+  if (by(meant)) return { key: meant.key, names: { answers: meant.it.id, created: meant.it.created } };
+  return null;
+}
+
 /**
  * Sends what is in the message field. It is in the chat at once, marked as
  * on its way, until harness has it (its own row then takes the marked one's
@@ -3864,10 +3997,13 @@ async function sendMessage() {
   const input = $("msg");
   const text = input.value.trim();
   if (!text || noSend()) return;
+  const to = namedBy(text);
   fieldHead = "";
   setField("");
   note("composeNote", "");
   note("voiceNote", "");
+  if (to) meantSent = to.key;
+  resend = null;
   const mine = { n: ++pendingN, conv: S.conv, text, after: S.hist === "ok" ? (S.msgs.at(-1) || { id: 0 }).id : null, sent: false };
   S.pending.push(mine);
   renderChat(true);
@@ -3876,8 +4012,9 @@ async function sendMessage() {
     if (i >= 0) S.pending.splice(i, 1);
     return i >= 0;
   };
+  let unmade = false;
   try {
-    await post("send", { conv: mine.conv, text });
+    await post("send", { conv: mine.conv, text, ...(to && to.names) });
     mine.sent = true;
     // harness's own row comes with the feed; should the feed be slow, the history has it
     setTimeout(() => {
@@ -3888,9 +4025,21 @@ async function sendMessage() {
     renderChat();
     // (signed out: the bar says why)
     const out = err instanceof SignedOut;
+    // (only harness's own words say that nothing came of it)
+    if (to && !out && !err.own) resend = { conv: mine.conv, text, to };
     unsent(mine.conv, text, out ? "" : err.message);
     if (out) setLink("out");
+    unmade = err.status === 409;
+    // (the words are back under a line that says what they do now: an Enter
+    // on its way to the refused ones isn't for that)
+    if (unmade) meantAnew(true);
   }
+  // (still open by the facts read after it: it is answered as before. Refused:
+  // something opened or closed that the page didn't know of)
+  if (to || unmade) loadState().then(() => {
+    if (to && meantSent === to.key) meantSent = "";
+    sayDenies();
+  });
 }
 // The floating window ([desk] float): opened by the app when the page
 // says so, at each load of the page and at each press. Closed by its own

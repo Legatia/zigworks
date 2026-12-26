@@ -15,6 +15,8 @@ pub const List = struct {
     /// a snapshot live as long as the list.
     arena: std.heap.ArenaAllocator,
     items: std.ArrayList(scrub.Secret) = .empty,
+    /// The value last added under each name, also one that was there before.
+    last: std.StringHashMapUnmanaged([]const u8) = .empty,
     /// Told after a value is added (outside the lock): the log and memory
     /// keep their own copy of the list and take the new one.
     on_change: ?Hook = null,
@@ -40,12 +42,27 @@ pub const List = struct {
         {
             l.mutex.lockUncancelable(l.io);
             defer l.mutex.unlock(l.io);
-            for (l.items.items) |x| if (std.mem.eql(u8, x.value, value)) return;
             const a = l.arena.allocator();
+            for (l.items.items) |x| if (std.mem.eql(u8, x.value, value)) return l.setLast(a, name, x.value);
             const v = try a.dupe(u8, value);
-            try l.items.append(a, .{ .name = try a.dupe(u8, name), .value = v });
+            const n = try a.dupe(u8, name);
+            // (never the newest without being masked)
+            try l.items.ensureUnusedCapacity(a, 1);
+            try l.setLast(a, n, v);
+            l.items.appendAssumeCapacity(.{ .name = n, .value = v });
         }
         if (l.on_change) |h| h.changed(h.ctx);
+    }
+
+    fn setLast(l: *List, a: std.mem.Allocator, name: []const u8, value: []const u8) !void {
+        if (l.last.getPtr(name)) |p| p.* = value else try l.last.put(a, try a.dupe(u8, name), value);
+    }
+
+    /// The value last added under `name` (it stays the list's), or null.
+    pub fn newest(l: *List, name: []const u8) ?[]const u8 {
+        l.mutex.lockUncancelable(l.io);
+        defer l.mutex.unlock(l.io);
+        return l.last.get(name);
     }
 
     /// The values now, in a slice of `a` (the strings stay the list's).
@@ -88,4 +105,20 @@ test "the_mask_list_keeps_values_once_and_masks_what_it_holds_now" {
     const got = try l.scrubAlloc(t.allocator, "key og-key-for-tests-1, password made-Pass-7351!x");
     defer t.allocator.free(got);
     try t.expectEqualStrings("key [secret:omnigate], password [secret:login-new-password]", got);
+}
+
+test "the_newest_value_of_a_name_is_the_one_added_last_also_one_it_had_before" {
+    var l: List = .init(t.allocator, t.io);
+    defer l.deinit();
+    try t.expectEqual(null, l.newest("mail-mine"));
+    try l.add("mail-mine", "token-of-the-start");
+    try l.add("mail-mine", "token-renewed-1");
+    try l.add("mail-mine", "");
+    try t.expectEqualStrings("token-renewed-1", l.newest("mail-mine").?);
+    try l.add("mail-mine", "token-of-the-start");
+    try t.expectEqualStrings("token-of-the-start", l.newest("mail-mine").?);
+    // a value another name has too
+    try l.add("mail-butler", "token-renewed-1");
+    try t.expectEqualStrings("token-renewed-1", l.newest("mail-butler").?);
+    try t.expectEqual(2, l.count());
 }

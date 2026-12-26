@@ -462,6 +462,14 @@ fn appendUtf8Seq(out: *std.ArrayList(u8), gpa: std.mem.Allocator, s: []const u8)
     return k;
 }
 
+/// A command's first word and what follows it. They are split at a line
+/// break too: a phone's keyboard may put one after the word.
+pub fn splitWord(text: []const u8) struct { word: []const u8, rest: []const u8 } {
+    const s = std.mem.trim(u8, text, " \t\r\n");
+    const end = std.mem.indexOfAny(u8, s, " \t\r\n") orelse s.len;
+    return .{ .word = s[0..end], .rest = std.mem.trim(u8, s[end..], " \t\r\n") };
+}
+
 /// Cuts `s` to at most `max` bytes without splitting a UTF-8 sequence.
 /// Where the bytes are not UTF-8 (no sequence starts in the 3 bytes before
 /// the cut), it is a hard cut at `max`, so cutting parts off a text always

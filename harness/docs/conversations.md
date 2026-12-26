@@ -158,11 +158,13 @@ called by what started it:
 "Schedule: morning", "Goal: zig", "Trigger: leak", a conversation's by the
 first words of its message (in quotation marks, up to 60 letters, a
 stored secret's value masked as it was when the message came; "Private
-message" in a private one), a helper's by its number and its task's first
+message" in a private one), a case's by the case ("Case 2: Lost parcel"),
+a helper's by its number and its task's first
 words. One you started yourself
-with `/trigger run`, `/brief` or `/goal run` is by the owner there; its
-first line in the log keeps `"by":"schedule:morning"`, by which the gate
-goes, and adds `"started_by":"owner"`. In the terminal every post is
+with `/trigger run`, `/brief` or `/goal run` is by the owner there, in the
+lines about the files it changed and in its questions too; in the log its
+lines keep `"by":"schedule:morning"`, by which the gate goes, and its first
+one adds `"started_by":"owner"`. In the terminal every post is
 printed, with `[NAME]` in front when it is for another conversation.
 
 ## One conversation, every subject (experimental)
@@ -548,9 +550,11 @@ holds now. `main` answers in all of them, with all its tools.
   what waits on you there ("waiting on you: Order milk? (and 1 more)": an
   open question, the same ones the desk lists under Needs you), else your
   task ("your task in Case 3: Post the router, due 2027-01-12."), else
-  what comes next, else "nothing new"; a topic another definition answers
-  says "Answered by NAME". The desk shows the same line under the
-  conversation's name.
+  what comes next, else when the last message came you haven't seen on the
+  desk ("last message 10:07."), else "nothing new"; a topic another
+  definition answers says "Answered by NAME". The desk shows the same line
+  under the conversation's name, with "New since you looked" for the last
+  message.
 - **The summaries** carry a line per topic with news since the last one,
   each ending with the topic's title as a link ("Errands: DPD comes today
   at 14:10. (Errands)"): the evening message when it has something to
@@ -598,11 +602,16 @@ Runs on this machine (host), in the workspace.
 - **Answering.** Press a button, or reply to the item's message with
   text: an approval's reason denies it (the agent gets your words, as
   your instruction, and its run goes on with them), a question's words
-  answer it, a draft's replace it. `/answer ID TEXT` does the same. While
+  answer it, a draft's replace it. `/answer ID TEXT` does the same; the
+  log and the desk's "You, on the desk: …" have "(withheld)" for the text
+  where the conversation or the item is private, the item asks for a
+  password or a code, or no item has that ID. While
   one approval of a run waits in a conversation, a plain message of yours
   there (in Telegram, the terminal or the desk; not a command) is its
   answer the same way, so "no, use staging" changes the task without a
   reply; with several waiting there, harness asks which one you mean.
+  On the desk a plain message also answers the one question in words that
+  is open in its conversation (docs/desk.md, "The chat").
   Only your own words in that conversation answer it: a household
   member's, another chat's or a forwarded message never does, and words
   never allow anything. A reminder takes its button, or a reply saying it is done
@@ -663,8 +672,11 @@ where the owner gave it (`telegram`, `whatsapp`, `imessage`, `terminal`,
 question nobody was on, answered by harness: see Emergencies). Texts are masked as in the log (a
 stored secret shows as `[secret:NAME]`, in the message too); a private
 conversation's item keeps its texts while open, then only their sizes and
-keyed hashes (`{"bytes":N,"hmac":"…"}`). `state/inbox` is rewritten whole
-before anyone acts on a change; its first line keeps the next number.
+keyed hashes (`{"bytes":N,"hmac":"…"}`). An answer in words to a question that
+asks for a password or a code is `"(withheld)"` as `text`, in the log too, and
+only its size in the file; the agent that asked gets the words. `state/inbox`
+is rewritten whole before anyone acts on a change; its first line keeps the
+next number.
 Harness 0.3's `state/approvals` gives the first number and is then
 removed.
 

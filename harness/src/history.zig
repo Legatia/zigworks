@@ -720,14 +720,14 @@ fn olderNote(out: *std.ArrayList(u8), a: std.mem.Allocator, found: Found, zone: 
 
 /// Run `rid` step by step (the session view, at most `max_bytes`), if the
 /// scope holds it and it was not private.
-pub fn runView(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, rid: u64, max_bytes: usize) ![]const u8 {
+pub fn runView(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, rid: u64, max_bytes: usize, zone: zones.Zone) ![]const u8 {
     var seen = false;
-    return runViewSeen(a, io, path, scope, rid, max_bytes, &seen);
+    return runViewSeen(a, io, path, scope, rid, max_bytes, zone, &seen);
 }
 
 /// `runView`; `saw_tools` is set when the run had tool calls (their
 /// results are in the view).
-pub fn runViewSeen(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, rid: u64, max_bytes: usize, saw_tools: *bool) ![]const u8 {
+pub fn runViewSeen(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, rid: u64, max_bytes: usize, zone: zones.Zone, saw_tools: *bool) ![]const u8 {
     const none = if (scope.all)
         try std.fmt.allocPrint(a, "No run {d} in the log.", .{rid})
     else
@@ -752,7 +752,7 @@ pub fn runViewSeen(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope,
     }
     // a private run's line keeps sizes and hashes, not what was said
     if (std.mem.indexOf(u8, first, "\":{\"bytes\":") != null) return std.fmt.allocPrint(a, "Run {d} is private: what was said in it is not in the log.", .{rid});
-    const shown = (try session.render(a, text, rid, max_bytes)) orelse return none;
+    const shown = (try session.render(a, text, rid, max_bytes, zone)) orelse return none;
     // its tool results, or a line of it naming outside text it had read
     saw_tools.* = std.mem.indexOf(u8, text, try std.fmt.allocPrint(a, "\"kind\":\"tool\",\"rid\":{d},", .{rid})) != null;
     const mine = try std.fmt.allocPrint(a, "\"rid\":{d},", .{rid});
@@ -844,7 +844,7 @@ fn callRaw(a: std.mem.Allocator, io: Io, src: *const Source, view: View, input_j
     const v = jv.parse(a, input_json) orelse return .{ .text = "history needs words, or a run's number", .is_error = true };
     if (runOf(v)) |rid| {
         var seen = false;
-        const text = try runViewSeen(a, io, src.log_path, view.scope, rid, max_view, &seen);
+        const text = try runViewSeen(a, io, src.log_path, view.scope, rid, max_view, view.zone, &seen);
         return .{ .text = text, .outside = seen };
     }
     const terms = try parseTerms(a, jv.str(jv.get(v, "words")) orelse "");
@@ -1197,20 +1197,20 @@ test "history_run_returns_its_session" {
     const path = try l.save(&tmp);
     const all: Scope = .{ .all = true, .conversation = "main" };
     // its steps, cut to 16 KB with where the rest is
-    const view = try runView(a, t.io, path, all, long, max_view);
+    const view = try runView(a, t.io, path, all, long, max_view, .{});
     try t.expect(view.len <= max_view);
-    try t.expect(std.mem.startsWith(u8, view, try std.fmt.allocPrint(a, "Run {d}: chat, by owner, in main, 2026-11-02T09:00:00Z\nOwner: check every server\n", .{long})));
+    try t.expect(std.mem.startsWith(u8, view, try std.fmt.allocPrint(a, "Run {d}: chat, by owner, in main, 2026-11-02 09:00\nOwner: check every server\n", .{long})));
     try expectIn(view, "shell ping -c 1 server-0.example.org: ok, 33 bytes\n");
     try t.expect(std.mem.endsWith(u8, view, try std.fmt.allocPrint(a, "harness log session {d} shows all", .{long})));
-    const whole = try runView(a, t.io, path, all, small, max_view);
+    const whole = try runView(a, t.io, path, all, small, max_view, .{});
     try expectIn(whole, "Posted to family: Today's digest: two new flats. (final)\n");
     // a run this one may not see is not there for it
-    try t.expectEqualStrings(try std.fmt.allocPrint(a, "No run {d} in family.", .{long}), try runView(a, t.io, path, .{ .all = false, .conversation = "family" }, long, max_view));
-    try expectIn(try runView(a, t.io, path, .{ .all = false, .conversation = "family" }, small, max_view), "Posted to family");
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "No run {d} in family.", .{long}), try runView(a, t.io, path, .{ .all = false, .conversation = "family" }, long, max_view, .{}));
+    try expectIn(try runView(a, t.io, path, .{ .all = false, .conversation = "family" }, small, max_view, .{}), "Posted to family");
     // a private run kept no words
-    try t.expectEqualStrings(try std.fmt.allocPrint(a, "Run {d} is private: what was said in it is not in the log.", .{private}), try runView(a, t.io, path, all, private, max_view));
-    try t.expectEqualStrings("No run 99999 in the log.", try runView(a, t.io, path, all, 99999, max_view));
-    try t.expectEqualStrings("No run 3 in the log.", try runView(a, t.io, path, all, 3, max_view));
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "Run {d} is private: what was said in it is not in the log.", .{private}), try runView(a, t.io, path, all, private, max_view, .{}));
+    try t.expectEqualStrings("No run 99999 in the log.", try runView(a, t.io, path, all, 99999, max_view, .{}));
+    try t.expectEqualStrings("No run 3 in the log.", try runView(a, t.io, path, all, 3, max_view, .{}));
 }
 
 test "log_search_takes_words_and_phrases_from_the_command_line" {

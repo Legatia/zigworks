@@ -85,11 +85,11 @@ one of them up to date. That item then says it, and the one saved a
 moment ago is dropped, so one item is left. This costs no model call
 and depends on the model taking the hint. With `[memory] history = on`
 (off unless set) the model can say that the old text was right until now
-(`changed`): the item then keeps what it said, with the day, as a `was:`
-line in its file (the newest three, 300 bytes each), shown after the
-item ("until 2026-12-01: …") and in `/memory ID`; these lines are not
-searched. Off, and for a text that was wrong, the old text is gone as
-below. `/forget ID` drops the item with everything it said before, and a
+(`changed`): the item then keeps what it said, with the day by your
+clock, as a `was:` line in its file (the newest three, 300 bytes each),
+shown after the item ("until 2026-12-01: …") and in `/memory ID`; these
+lines are not searched. Off, and for a text that was wrong, the old text
+is gone as below. `/forget ID` drops the item with everything it said before, and a
 plain correction (`/correct`, or `replaces` without `changed`) drops the
 `was:` lines too.
 

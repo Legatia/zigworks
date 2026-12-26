@@ -82,7 +82,9 @@ pub const Grant = struct { tool: []const u8, key: []const u8, who: []const u8 };
 /// item closed), as the log keeps private fields.
 pub const Mark = struct { bytes: usize, hmac: ?[64]u8 = null };
 
-pub const Hidden = struct { title: Mark, body: Mark, draft: ?Mark = null, answer: ?Mark = null, post: ?Mark = null };
+/// The texts of an item that are gone: a private one's all, with its title;
+/// of a question that asks for a secret the answer alone.
+pub const Hidden = struct { title: ?Mark = null, body: ?Mark = null, draft: ?Mark = null, answer: ?Mark = null, post: ?Mark = null };
 
 /// A press of an item's buttons that came before the channel said which
 /// message they are in.
@@ -96,6 +98,81 @@ pub const Early = struct {
     }
 };
 
+/// What a question that asks for a secret says (`Item.asksSecret`): whole
+/// words, small or capital letters, with or without an "s" at the end.
+const secret_words = [_][]const u8{
+    "password",      "passwd",      "passphrase",     "passcode",    "code",
+    "pin",           "tan",         "puk",            "otp",         "2fa",
+    "cvv",           "cvc",         "token",          "secret",      "credential",
+    "authenticator", "api key",     "api-key",        "apikey",      "access key",
+    "private key",   "secret key",  "licence key",    "license key", "recovery key",
+    "wi-fi key",     "wifi key",    "network key",    "seed phrase", "recovery phrase",
+    "login detail",  "card number", "account number", "iban",        "social security",
+};
+
+/// The same in German, French, Spanish, Slovene and Polish, a comma after
+/// each but the last.
+const secret_words_abroad =
+    "wlan-schlüssel,wlan-key,authentifikator,sozialversicherung,sozialversicherungsnummer," ++
+    "mot de passe,clé wi-fi,clé wifi,clé du wi-fi,clé du wifi,authentificateur,sécurité sociale," ++
+    "contraseña,código,clave,autenticador,seguridad social," ++
+    "geslo,gesla,koda,kodo,ključ wi-fi,ključ za wi-fi,avtentikator,emšo,EMŠO," ++
+    "hasło,hasła,kod,kodu,klucz wi-fi,klucz do wi-fi,uwierzytelniająca,pesel";
+
+/// German puts words together: these count inside a longer one too
+/// ("Routerpasswort", "Bankzugangsdaten"); with an umlaut, in capitals of
+/// their own (only ASCII's are compared as small ones).
+const secret_parts =
+    "passwort,passwörter,passwÖrter,kennwort,kennwörter,kennwÖrter,einmalcode,aktivierungscode," ++
+    "freischaltcode,bestätigungscode,bestÄtigungscode,sicherheitscode,zugangscode,zugangsdaten,geheimzahl";
+
+/// Whether `text` asks for a secret, going by its words.
+fn saysSecret(text: []const u8) bool {
+    for (secret_words) |w| if (says(text, w)) return true;
+    var abroad = std.mem.splitScalar(u8, secret_words_abroad, ',');
+    while (abroad.next()) |w| if (says(text, w)) return true;
+    var parts = std.mem.splitScalar(u8, secret_parts, ',');
+    while (parts.next()) |w| if (std.ascii.findIgnoreCase(text, w) != null) return true;
+    return false;
+}
+
+/// Whether `text` has `word` standing by itself (see `secret_words`).
+fn says(text: []const u8, word: []const u8) bool {
+    var at: usize = 0;
+    while (std.ascii.findIgnoreCasePos(text, at, word)) |i| : (at = i + 1) {
+        if (i > 0) {
+            // (back to where the character before it begins)
+            var b = i - 1;
+            while (b > 0 and text[b] & 0xc0 == 0x80) b -= 1;
+            if (letterAt(text, b)) continue;
+            // (a QR code is a picture)
+            if (i >= 3 and std.mem.eql(u8, word, "code") and std.ascii.eqlIgnoreCase(text[i - 3 .. i - 1], "qr") and (text[i - 1] == '-' or text[i - 1] == ' ')) continue;
+        }
+        var end = i + word.len;
+        if (end < text.len and std.ascii.toLower(text[end]) == 's') end += 1;
+        if (end == text.len or !letterAt(text, end)) return true;
+    }
+    return false;
+}
+
+/// Whether the character that begins at `i` is a letter or a digit: no
+/// punctuation of Unicode's is (quotes, dashes, "…", a no-break space,
+/// guillemets, "¿"), nor a symbol or an emoji.
+fn letterAt(text: []const u8, i: usize) bool {
+    const next: u8 = if (i + 1 < text.len) text[i + 1] else 0;
+    return switch (text[i]) {
+        0...0x7f => |ch| std.ascii.isAlphanumeric(ch),
+        // U+0080 to U+00BF
+        0xc2 => false,
+        // U+2000 to U+2BFF
+        0xe2 => next >= 0xb0,
+        // U+3000 to U+303F
+        0xe3 => next != 0x80,
+        0xf0 => next != 0x9f,
+        else => true,
+    };
+}
+
 pub const Item = struct {
     /// Holds its texts; an item is freed whole.
     arena: std.heap.ArenaAllocator,
@@ -106,6 +183,8 @@ pub const Item = struct {
     /// When it closes unanswered; 0: never.
     expires: i64 = 0,
     by: []const u8 = "owner",
+    /// Its run was started by hand: a page says the owner started it.
+    by_hand: bool = false,
     agent: ?[]const u8 = null,
     rid: ?u64 = null,
     run: ?[]const u8 = null,
@@ -144,7 +223,8 @@ pub const Item = struct {
     skip: ?[]const u8 = null,
     /// Its run or conversation was private.
     private: bool = false,
-    /// Its texts as marks, once a private item closed.
+    /// Its texts as marks, once a private item closed; of a secret's
+    /// question the answer, once who asked has read it.
     hidden: ?Hidden = null,
 
     // in memory only
@@ -154,6 +234,9 @@ pub const Item = struct {
     early: ?Early = null,
     /// An answer is being acted on (a grant written, a post sent).
     settling: bool = false,
+    /// Its conversation's own turn waits on it, or a helper of that: the
+    /// messages there wait too.
+    turn: bool = false,
 
     pub fn offers(it: *const Item, key: []const u8) bool {
         for (it.choices) |ch| if (std.mem.eql(u8, ch.key, key)) return true;
@@ -169,6 +252,38 @@ pub const Item = struct {
             .answer => "text",
             .draft => "use",
         };
+    }
+
+    /// Whether it is answered in words alone (a question with no button).
+    pub fn inWordsOnly(it: *const Item) bool {
+        return it.text == .answer and it.choices.len == 0;
+    }
+
+    /// Whether it asks for a password, a token, a code or the like, going by
+    /// its words: only its own field takes that, never the desk's message
+    /// field (what is typed there stands in the conversation). One word too
+    /// many here only sends the owner to the field. Harness's own setup
+    /// question is known by its title: what is under it says that a token
+    /// isn't asked for here.
+    pub fn asksSecret(it: *const Item) bool {
+        if (it.text != .answer) return false;
+        const own = std.mem.eql(u8, it.kind, "setup");
+        return saysSecret(it.title) or (!own and saysSecret(it.body));
+    }
+
+    /// The size of an answer in words to a question that asks for a secret,
+    /// until who asked has read it (`Box.hide`): the words are in no file
+    /// and on no page. Null: none.
+    fn secretBytes(it: *const Item) ?usize {
+        const an = it.answer orelse return null;
+        const x = an.text orelse return null;
+        // (harness's reason for closing one is no secret)
+        return if (it.status == .answered and it.asksSecret()) x.len else null;
+    }
+
+    /// Whether its title is gone (a private item closed).
+    pub fn titleGone(it: *const Item) bool {
+        return if (it.hidden) |h| h.title != null else false;
     }
 
     /// A run waits on it (it is void at a restart).
@@ -191,6 +306,8 @@ pub const Item = struct {
 pub const New = struct {
     kind: []const u8,
     by: []const u8 = "owner",
+    /// Its run was started by hand: a page says the owner started it.
+    by_hand: bool = false,
     agent: ?[]const u8 = null,
     rid: ?u64 = null,
     run: ?[]const u8 = null,
@@ -227,6 +344,8 @@ pub const Box = struct {
     next: u64 = 1,
     /// The local day the reminder last went out.
     reminded: i64 = 0,
+    /// A text went (`hide`) that the file may still have; `save` clears it.
+    hid: bool = false,
     /// The instance's key for private texts' hashes (the log's).
     key: ?[32]u8 = null,
     /// `state/approvals`, deleted once `state/inbox` holds the numbers.
@@ -306,6 +425,7 @@ pub const Box = struct {
         }
         // whole or not at all, even while another program holds it open
         try util.writeReplace(b.io, b.path, out.items);
+        b.hid = false;
         const cwd = Io.Dir.cwd();
         if (b.retire.len > 0) {
             cwd.deleteFile(b.io, b.retire) catch {};
@@ -343,6 +463,7 @@ pub const Box = struct {
         it.kind = try a.dupe(u8, n.kind);
         it.expires = n.expires;
         it.by = try a.dupe(u8, n.by);
+        it.by_hand = n.by_hand;
         it.agent = try dupeOpt(a, n.agent);
         it.rid = n.rid;
         it.run = try dupeOpt(a, n.run);
@@ -409,10 +530,22 @@ pub const Box = struct {
     }
 
     /// A closed private item keeps only the size and keyed hash of its
-    /// texts.
+    /// texts; the answer to a question that asks for a secret goes in any,
+    /// its hash too (a short code is found by trying).
     pub fn hide(b: *Box, it: *Item) void {
-        if (!it.private or it.status == .open or it.hidden != null) return;
-        var h: Hidden = .{ .title = mark(b.key, it.title), .body = mark(b.key, it.body) };
+        if (it.status == .open) return;
+        if (it.secretBytes()) |n| {
+            var h = it.hidden orelse Hidden{};
+            h.answer = .{ .bytes = n };
+            it.hidden = h;
+            it.answer.?.text = null;
+            b.hid = true;
+        }
+        if (!it.private or it.titleGone()) return;
+        b.hid = true;
+        var h = it.hidden orelse Hidden{};
+        h.title = mark(b.key, it.title);
+        h.body = mark(b.key, it.body);
         if (it.draft) |d| h.draft = mark(b.key, d);
         if (it.answer) |*an| if (an.text) |x| {
             h.answer = mark(b.key, x);
@@ -480,6 +613,9 @@ pub fn readable(a: std.mem.Allocator, text: []const u8) ![]const u8 {
 /// `harness inbox --json` in the terminal.
 pub const To = enum { file, page, terminal };
 
+/// What stands for an answer that harness doesn't keep.
+pub const withheld = "(withheld)";
+
 /// Appends `it` as one JSON object: format v1, and in the file the fields
 /// kept there only. Elsewhere it is for the owner to read: its title,
 /// body, draft and labels as `readable` writes them. A page gets the
@@ -493,11 +629,12 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
     defer arena.deinit();
     const a = arena.allocator();
     const h = it.hidden;
+    const secret = if (it.secretBytes()) |n| Mark{ .bytes = n } else null;
     try out.print(gpa, "{{\"v\":1,\"id\":{d},\"kind\":", .{it.id});
     try util.jsonString(out, gpa, it.kind);
     try out.print(gpa, ",\"status\":\"{s}\",\"created\":\"{s}\",\"expires\":", .{ @tagName(it.status), util.isoTime(&tb, it.created) });
     if (it.expires > 0) try out.print(gpa, "\"{s}\"", .{util.isoTime(&tb, it.expires)}) else try out.appendSlice(gpa, "null");
-    try field(out, gpa, "by", it.by);
+    try field(out, gpa, "by", if (to == .page and it.by_hand) "owner" else it.by);
     try fieldOpt(out, gpa, "agent", it.agent);
     try out.appendSlice(gpa, ",\"rid\":");
     if (it.rid) |r| try out.print(gpa, "{d}", .{r}) else try out.appendSlice(gpa, "null");
@@ -525,12 +662,16 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
         try out.appendSlice(gpa, "{\"key\":");
         if (an.key) |k| try util.jsonString(out, gpa, k) else try out.appendSlice(gpa, "null");
         try out.appendSlice(gpa, ",\"text\":");
-        if (h != null and h.?.answer != null) try writeMark(out, gpa, h.?.answer.?) else if (an.text) |x| try util.jsonString(out, gpa, x) else try out.appendSlice(gpa, "null");
+        const gone = secret orelse if (h) |x| x.answer else null;
+        // (a private item's own page says "Private" for all its texts)
+        if (gone != null and to != .file and !it.private) try util.jsonString(out, gpa, withheld) else if (gone) |m| try writeMark(out, gpa, m) else if (an.text) |x| try util.jsonString(out, gpa, x) else try out.appendSlice(gpa, "null");
         try out.print(gpa, ",\"at\":\"{s}\",\"via\":\"{s}\"}}", .{ util.isoTime(&tb, an.at), @tagName(an.via) });
     } else try out.appendSlice(gpa, "null");
     if (it.urgent) try out.appendSlice(gpa, ",\"urgent\":true");
+    if (to == .page and it.status == .open and it.asksSecret()) try out.appendSlice(gpa, ",\"secret\":true");
     if (it.review) |id| if (to == .file or (to == .page and it.status == .open)) try field(out, gpa, "review", id);
     if (to == .file) {
+        if (it.by_hand) try out.appendSlice(gpa, ",\"by_hand\":true");
         if (it.adds) |x| try field(out, gpa, "adds", x);
         try out.print(gpa, ",\"token\":\"{s}\",\"shown\":[", .{&it.token});
         for (it.shown.items, 0..) |s, i| try out.print(gpa, "{s}{{\"chat\":{d},\"thread\":{d},\"message\":{d}{s}}}", .{ if (i > 0) "," else "", s.chat, s.thread, s.message, if (s.short) ",\"short\":true" else "" });
@@ -671,6 +812,7 @@ fn parseItem(gpa: std.mem.Allocator, v: jv.Value) !*Item {
     it.kind = try a.dupe(u8, kind);
     it.expires = util.parseIso(jv.str(jv.get(v, "expires")) orelse "") orelse 0;
     it.by = try a.dupe(u8, jv.str(jv.get(v, "by")) orelse "owner");
+    it.by_hand = jv.boolean(jv.get(v, "by_hand")) orelse false;
     it.agent = try dupeOpt(a, jv.str(jv.get(v, "agent")));
     if (jv.int(jv.get(v, "rid"))) |r| if (r > 0) {
         it.rid = @intCast(r);
@@ -679,7 +821,7 @@ fn parseItem(gpa: std.mem.Allocator, v: jv.Value) !*Item {
     it.conversation = try a.dupe(u8, jv.str(jv.get(v, "conversation")) orelse "main");
     it.waiter = try a.dupe(u8, jv.str(jv.get(v, "waiter")) orelse "harness");
     it.app = try dupeOpt(a, jv.str(jv.get(v, "app")));
-    var hidden: Hidden = .{ .title = .{ .bytes = 0 }, .body = .{ .bytes = 0 } };
+    var hidden: Hidden = .{};
     var any_mark = false;
     if (parseMark(jv.get(v, "title"))) |m| {
         hidden.title = m;
@@ -1002,12 +1144,21 @@ pub fn listLine(a: std.mem.Allocator, it: *const Item, now_s: i64) ![]const u8 {
     else
         std.fmt.bufPrint(&ab, "{d} d", .{@divFloor(age, 86400)}) catch "";
     // one line: the title's breaks and control bytes shown as spaces
-    const line = if (it.hidden != null) try a.dupe(u8, "(private)") else try a.dupe(u8, try inWords(a, it, it.title));
+    const line = if (it.titleGone()) try a.dupe(u8, "(private)") else try a.dupe(u8, try inWords(a, it, it.title));
     for (line) |*ch| if (ch.* < 0x20 or ch.* == 0x7f) {
         ch.* = ' ';
     };
     const title = try readable(a, line);
     return std.fmt.allocPrint(a, "[{d}] {s}, {s}, {s}: {s}", .{ it.id, it.kind, it.conversation, ago, title });
+}
+
+/// What an item asks, short, for a sentence about it: its title's first
+/// line, cut after 60 bytes.
+pub fn question(a: std.mem.Allocator, it: *const Item) ![]const u8 {
+    const title = std.mem.trim(u8, try inWords(a, it, it.title), " \t\r\n");
+    const line = std.mem.trimEnd(u8, title[0 .. std.mem.indexOfAny(u8, title, "\r\n") orelse title.len], " \t");
+    const short = std.mem.trimEnd(u8, util.cut(line, 60), " \t");
+    return std.fmt.allocPrint(a, "{s}{s}", .{ try readable(a, short), if (short.len < line.len) "…" else "" });
 }
 
 /// A press of an item's button: `i<id>-<token>:<key>`.
@@ -1095,6 +1246,100 @@ test "an_urgent_item_keeps_its_mark" {
     var out: std.ArrayList(u8) = .empty;
     try render(&out, a, b.find(1).?, .page);
     try t.expect(std.mem.indexOf(u8, out.items, ",\"urgent\":true") != null);
+}
+
+test "a_question_that_asks_for_a_secret_says_so_to_a_page_while_it_is_open" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b = try testBox(try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "inbox" }));
+    defer b.deinit();
+    const q = struct {
+        fn of(box: *Box, title: []const u8, body: []const u8) !*const Item {
+            return box.add(.{ .kind = "question", .title = title, .body = body, .text = .answer }, test_now, test_token);
+        }
+    };
+    for ([_][]const u8{ "What is the password of the router?", "Your API key?", "Which PIN does the alarm take?", "Paste the two tokens here", "Wie ist das Passwort?" }) |x| {
+        try t.expect((try q.of(&b, x, x)).asksSecret());
+    }
+    // a word ends where no letter follows, a quote, a dash or a no-break space among them
+    for ([_][]const u8{
+        "What is the “password”?",
+        "Your PIN—the one for the alarm",
+        "The password…",
+        "«PIN»?",
+        "The\u{a0}password\u{a0}?",
+        "What's the 6-digit code they texted you?",
+        "Which code did the bank send?",
+        "What does the authenticator say?",
+        "Which TAN?",
+        "The SIM's PUK?",
+        "What is the Wi-Fi key?",
+        "Your social security number?",
+        "Wie lautet der WLAN-Schlüssel?",
+        "Der Bestätigungscode?",
+        "Quelle est la clé Wi-Fi ?",
+        "¿Cuál es el código?",
+        "Kakšna je koda?",
+        "Podaj kod z SMS-a",
+        "Should I change the code?",
+        // German puts words together
+        "Wie lautet der Einmalcode?",
+        "Ihr Aktivierungscode?",
+        "Der Zugangscode der Garage?",
+        "Das Benutzerpasswort?",
+        "Masterpasswort bitte",
+        "Welche Passwörter hat der Router?",
+        "Das Routerkennwort?",
+        "Die Bankzugangsdaten?",
+        "Die Kartengeheimzahl?",
+        "Der Freischaltcode?",
+        "Wie lautet der Simfreischaltcode?",
+        // in capitals too, umlauts among them
+        "ALLE PASSWÖRTER?",
+        "DIE ROUTERKENNWÖRTER?",
+        "IHR BESTÄTIGUNGSCODE?",
+    }) |x| {
+        t.expect((try q.of(&b, x, x)).asksSecret()) catch |e| {
+            std.debug.print("no secret: {s}\n", .{x});
+            return e;
+        };
+    }
+    for ([_][]const u8{ "Which colour?", "Shopping or spinning?", "Which postcode?", "Der Barcode auf der Packung?", "Wohin zeigt der QR-Code?", "Which passwordless login?", "Who is the secretary?", "Which tango?", "Which épin is it?", "Kodak or Leica?" }) |x| {
+        t.expect(!(try q.of(&b, x, x)).asksSecret()) catch |e| {
+            std.debug.print("a secret: {s}\n", .{x});
+            return e;
+        };
+    }
+    // harness's own question for an address says that a token isn't asked for
+    const address = try b.add(.{ .kind = "setup", .title = "What is its address?", .body = "What is its address? Its token goes in the terminal, not here.", .text = .answer }, test_now, test_token);
+    try t.expect(!address.asksSecret());
+    const it = try q.of(&b, "One more thing", "One more thing\nWhat is the door code?");
+    try t.expect(it.asksSecret() and it.inWordsOnly());
+    var out: std.ArrayList(u8) = .empty;
+    try render(&out, a, it, .page);
+    try t.expect(std.mem.indexOf(u8, out.items, ",\"secret\":true") != null);
+    out.clearRetainingCapacity();
+    try render(&out, a, it, .file);
+    try t.expect(std.mem.indexOf(u8, out.items, "\"secret\"") == null);
+    // an approval's reason is no answer to a question
+    try t.expect(!(try b.add(approval("shell: cat password"), test_now, test_token)).asksSecret());
+}
+
+test "what_an_item_asks_is_its_first_line_cut_short" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b = try testBox(try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "inbox" }));
+    defer b.deinit();
+    const one = try b.add(.{ .kind = "question", .title = "Which colour?\nRed or blue", .body = "", .text = .answer }, test_now, test_token);
+    try t.expectEqualStrings("Which colour?", try question(a, one));
+    const two = try b.add(.{ .kind = "question", .title = "Which of the seven colours on the second page of the shop's list is it?", .body = "", .text = .answer }, test_now, test_token);
+    try t.expectEqualStrings("Which of the seven colours on the second page of the shop's…", try question(a, two));
 }
 
 test "a_save_of_an_app_names_its_review_to_a_page_while_it_is_open" {
@@ -1342,6 +1587,68 @@ test "a_private_item_keeps_its_text_until_it_closes" {
         try render(&out, a, c.find(1).?, .page);
         try t.expect(std.mem.indexOf(u8, out.items, "diary words") == null);
         try t.expect(std.mem.indexOf(u8, out.items, "\"title\":{\"bytes\":11") != null);
+    }
+}
+
+test "the_answer_to_a_question_for_a_secret_is_withheld_once_it_is_given" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "inbox" });
+    var b = try testBox(path);
+    defer b.deinit();
+    b.key = @splat(7);
+    const said: Answer = .{ .key = "text", .text = "hunter2x", .at = test_now, .via = .telegram };
+    const it = try b.add(.{ .kind = "question", .title = "What is the router's password?", .body = "What is the router's password?", .waiter = "run", .text = .answer }, test_now, test_token);
+    b.close(it, .answered, said);
+    // the run reads it; no file and no page has it, also until then
+    try t.expectEqualStrings("hunter2x", it.answer.?.text.?);
+    for (0..2) |i| {
+        if (i == 1) b.hide(it);
+        try b.save(test_now);
+        const text = try tmp.dir.readFileAlloc(t.io, "inbox", a, .unlimited);
+        try t.expect(std.mem.indexOf(u8, text, "hunter2x") == null);
+        // (nor its hash: a short code is found by trying)
+        try t.expect(std.mem.indexOf(u8, text, "\"title\":\"What is the router's password?\"") != null);
+        try t.expect(std.mem.indexOf(u8, text, "\"text\":{\"bytes\":8},") != null);
+        var c = try testBox(path);
+        defer c.deinit();
+        for ([_]*const Item{ it, c.find(1).? }) |x| for ([_]To{ .page, .terminal }) |to| {
+            var out: std.ArrayList(u8) = .empty;
+            try render(&out, a, x, to);
+            try t.expect(std.mem.indexOf(u8, out.items, "\"text\":\"(withheld)\",\"at\"") != null);
+            try t.expect(std.mem.indexOf(u8, out.items, "\"title\":\"What is the router's password?\"") != null);
+            try t.expectEqualStrings("answered in words", try answered(a, x));
+            try t.expect(std.mem.endsWith(u8, try listLine(a, x, test_now), ": What is the router's password?"));
+        };
+    }
+    try t.expect(it.answer.?.text == null);
+    // a choice keeps its name, harness's reason for closing one its words, any other question its answer
+    const pick = [_]Choice{ .{ .key = "1", .label = "Skip the password" }, .{ .key = "2", .label = "Stop" } };
+    const two = try b.add(.{ .kind = "question", .title = "Password?", .body = "Password?", .waiter = "run", .text = .answer, .choices = &pick }, test_now, test_token);
+    b.close(two, .answered, .{ .key = "1", .at = test_now, .via = .bar });
+    const three = try b.add(.{ .kind = "question", .title = "Password?", .body = "Password?", .waiter = "run", .text = .answer }, test_now, test_token);
+    b.close(three, .withdrawn, .{ .text = "its run stopped", .at = test_now, .via = .harness });
+    const four = try b.add(.{ .kind = "question", .title = "Which colour?", .body = "Which colour?", .waiter = "run", .text = .answer }, test_now, test_token);
+    b.close(four, .answered, .{ .key = "text", .text = "green", .at = test_now, .via = .bar });
+    for ([_]*Item{ two, three, four }) |x| b.hide(x);
+    try t.expectEqualStrings("answered: Skip the password", try answered(a, two));
+    try t.expectEqualStrings("its run stopped", three.answer.?.text.?);
+    try t.expectEqualStrings("green", four.answer.?.text.?);
+    // a private one: its other texts go as ever
+    const five = try b.add(.{ .kind = "question", .title = "Password?", .body = "Password?", .waiter = "run", .text = .answer, .private = true }, test_now, test_token);
+    b.close(five, .answered, said);
+    try b.save(test_now);
+    var c = try testBox(path);
+    defer c.deinit();
+    b.hide(five);
+    for ([_]*const Item{ five, c.find(five.id).? }) |x| {
+        var out: std.ArrayList(u8) = .empty;
+        try render(&out, a, x, .file);
+        try t.expect(std.mem.indexOf(u8, out.items, "Password") == null);
+        try t.expect(std.mem.indexOf(u8, out.items, "\"text\":{\"bytes\":8},") != null);
     }
 }
 

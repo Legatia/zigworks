@@ -199,7 +199,7 @@ pub fn validName(name: []const u8) bool {
     return true;
 }
 
-const name_rule = "a name takes 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit, and is none of add, rm, pause, resume, run, test, list and show";
+pub const name_rule = "a name takes 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit, and is none of add, rm, pause, resume, run, test, list and show";
 
 /// The fields an event of `kind` has; null: any (an MCP tool's items).
 pub fn fieldsOf(kind: Kind) ?[]const []const u8 {

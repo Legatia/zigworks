@@ -23,6 +23,7 @@ const memory = @import("memory.zig");
 const http = @import("http.zig");
 const jv = @import("jv.zig");
 const hide_mod = @import("hide.zig");
+const zones = @import("zones.zig");
 const Io = std.Io;
 
 /// Words longer than this (in bytes) are not words: hashes, keys, data.
@@ -1058,8 +1059,8 @@ pub fn recallTextWith(a: std.mem.Allocator, found: []const *memory.Item, matters
 }
 
 /// `/memory`: the listing, then what the last prompt got and why.
-pub fn render(a: std.mem.Allocator, s: *memory.Store, max_bytes: usize) ![]const u8 {
-    const listing = try s.render(a, max_bytes);
+pub fn render(a: std.mem.Allocator, s: *memory.Store, max_bytes: usize, zone: zones.Zone) ![]const u8 {
+    const listing = try s.render(a, max_bytes, zone);
     if (s.isNone() or s.items.items.len == 0) return listing;
     const text = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(a, &.{ s.dir, note_name }), a, .limited(1 << 20)) catch return listing;
     if (!std.mem.startsWith(u8, text, note_head)) return listing;
@@ -1091,9 +1092,9 @@ pub fn render(a: std.mem.Allocator, s: *memory.Store, max_bytes: usize) ![]const
     }
     var tb: [20]u8 = undefined;
     if (n == 0)
-        try out.print(a, "\nThe last prompt ({s} UTC) had no items.\n", .{util.isoTime(&tb, when)[0..16]})
+        try out.print(a, "\nThe last prompt ({s}) had no items.\n", .{zone.stamp(&tb, when)})
     else
-        try out.print(a, "\nThe last prompt ({s} UTC) had {d} item{s}:\n{s}", .{ util.isoTime(&tb, when)[0..16], n, if (n == 1) "" else "s", body.items });
+        try out.print(a, "\nThe last prompt ({s}) had {d} item{s}:\n{s}", .{ zone.stamp(&tb, when), n, if (n == 1) "" else "s", body.items });
     return out.items;
 }
 
@@ -1410,10 +1411,10 @@ test "recall_memory_command_says_what_the_last_prompt_got" {
     _ = try f.add("Standing order: ask before deleting anything", now - 2 * day);
     // a private turn writes nothing
     _ = try inPrompt(a, &f.store, .{ .max_bytes = 8000, .message = "kayak norway" });
-    try t.expectEqualStrings(try f.store.render(a, 8000), try render(a, &f.store, 8000));
+    try t.expectEqualStrings(try f.store.render(a, 8000, .{}), try render(a, &f.store, 8000, .{}));
     _ = try inPrompt(a, &f.store, .{ .max_bytes = kayak.body.len + tea.body.len + 6, .message = "kayak norway", .note = true });
-    const shown = try render(a, &f.store, 8000);
-    try t.expect(std.mem.indexOf(u8, shown, " UTC) had 2 items:\n") != null);
+    const shown = try render(a, &f.store, 8000, .{});
+    try t.expect(std.mem.indexOf(u8, shown, ") had 2 items:\n") != null);
     try t.expect(std.mem.indexOf(u8, shown, try std.fmt.allocPrint(a, "{s}  with the message, for its words: kayak, norway\n", .{kayak.id})) != null);
     try t.expect(std.mem.indexOf(u8, shown, try std.fmt.allocPrint(a, "{s}  touched lately: in the part that stays\n", .{tea.id})) != null);
 }
@@ -1426,9 +1427,9 @@ test "recall_memory_command_says_so_when_the_last_prompt_had_no_item" {
     // a prompt made while memory was empty, then an item saved
     _ = try inPrompt(a, &f.store, .{ .max_bytes = 8000, .message = "hello", .note = true });
     _ = try f.add("Prefers tea to coffee in the morning", now - day);
-    const shown = try render(a, &f.store, 8000);
+    const shown = try render(a, &f.store, 8000, .{});
     // a sentence, not a heading with nothing under it
-    try t.expect(std.mem.endsWith(u8, shown, " UTC) had no items.\n"));
+    try t.expect(std.mem.endsWith(u8, shown, ") had no items.\n"));
     try t.expect(std.mem.indexOf(u8, shown, "had 0 items") == null);
 }
 

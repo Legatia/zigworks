@@ -85,8 +85,9 @@ are masked in all output and never logged. A provider whose key is not
 stored refuses its calls with one line naming the secret to add, and
 commands say so at start ("No openrouter key is stored: model calls are
 refused. Add it with harness secret add openrouter."), as does the desk's
-chat. `/status` lists each provider in use, its format
-and whether its key is stored; `harness secret list` lists their keys.
+chat. A key added while harness runs is used after `/reload`, one stored in
+place of another after a restart. `/status` lists each provider in use, its
+format and whether its key is stored; `harness secret list` lists their keys.
 
 Errors read the same for every provider and name it (omnigate's as
 before): 401 or 403, the provider refused the key (and which secret holds

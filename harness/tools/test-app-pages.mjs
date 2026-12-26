@@ -1363,6 +1363,8 @@ await check('inbox/app.js: closed items say how they ended in words, in a fixed 
   eq(p.el('closedTitle').hidden, true, 'no heading over nothing:');
   p.state.items = [
     item(6, 'answered', { kind: 'question', choices: [], answer: { key: null, text: 'Family', at: '2026-12-21T06:20:00Z', via: 'telegram' } }),
+    item(4, 'answered', { kind: 'question', choices: [], answer: { key: 'text', text: 'the blue one', at: '2026-12-21T06:10:00Z', via: 'bar' } }),
+    item(5, 'answered', { kind: 'question', choices: [], answer: { key: 'text', text: '(withheld)', at: '2026-12-21T06:15:00Z', via: 'bar' } }),
     item(7, 'answered', { answer: { key: 'deny', text: 'wait for the invoice', at: '2026-12-21T06:24:28Z', via: 'terminal' } }),
     item(8, 'answered', { answer: { key: 'allow', text: { bytes: 64 }, at: '2026-12-21T06:25:28Z', via: 'bar' } }),
     item(9, 'expired', { expires: '2026-12-21T07:00:00Z', answer: { key: null, text: null, at: '2026-12-21T07:00:00Z', via: 'harness' } }),
@@ -1372,9 +1374,9 @@ await check('inbox/app.js: closed items say how they ended in words, in a fixed 
   p.state.offset = 0;
   await p.poll();
   eq(p.el('closedTitle').hidden, false, 'the heading shows:');
-  eq(p.el('closed').querySelectorAll('h3').map((h) => h.textContent).join(', '), 'Answered (3), Expired (1), Cancelled (1)', 'the groups, in their order:');
+  eq(p.el('closed').querySelectorAll('h3').map((h) => h.textContent).join(', '), 'Answered (5), Expired (1), Cancelled (1)', 'the groups, in their order:');
   const text = plain(p.el('closed').textContent);
-  for (const want of ['Answered: “Family” · 21 Dec 06:20 · in Telegram', 'Answered: Not yet (“wait for the invoice”) · 21 Dec 06:24 · in the terminal', 'Answered: Pay · Private, 64 bytes · 21 Dec 06:25 · under Needs you', 'Expired · 21 Dec 07:00', 'Cancelled: harness restarted · 21 Dec 08:00', 'started by the schedule “bills”']) if (!text.includes(want)) throw new Error('the closed items lack ' + JSON.stringify(want) + ' in ' + JSON.stringify(text));
+  for (const want of ['Answered: “Family” · 21 Dec 06:20 · in Telegram', 'Answered: “the blue one” · 21 Dec 06:10', 'Answered: (withheld) · 21 Dec 06:15 · under Needs you', 'Answered: Not yet (“wait for the invoice”) · 21 Dec 06:24 · in the terminal', 'Answered: Pay · Private, 64 bytes · 21 Dec 06:25 · under Needs you', 'Expired · 21 Dec 07:00', 'Cancelled: harness restarted · 21 Dec 08:00', 'started by the schedule “bills”']) if (!text.includes(want)) throw new Error('the closed items lack ' + JSON.stringify(want) + ' in ' + JSON.stringify(text));
   for (const raw of ['[9]', '2026-12-2', 'schedule:bills', 'via terminal', 'void', 'in main', 'in the bar', 'by harness', '"wait', 'Answer it under']) if (text.includes(raw)) throw new Error('the closed items show ' + JSON.stringify(raw) + ' in ' + JSON.stringify(text));
 });
 
@@ -3166,8 +3168,14 @@ await check('log/app.js: every line says what it is about, by the names the desk
   const title = 'Write a file (write_file): a.md, 12 bytes';
   const lines = [
     [{ kind: 'inbox', event: 'open', item: 3, type: 'approval', conversation: 'house-search', rid: 19, title: title + ':' }, 'Item 3 opened: ' + title + ' · type: approval · in House search | Inbox · Run 19'],
-    [{ kind: 'inbox', event: 'answered', item: 3, title, answer: 'Allow once', key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: Allow once · via: bar | Inbox'],
-    [{ kind: 'inbox', event: 'answered', item: 3, key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered · via: bar · answer: once | Inbox'],
+    [{ kind: 'inbox', event: 'answered', item: 3, title, answer: 'Allow once', key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: Allow once · from the desk | Inbox'],
+    [{ kind: 'inbox', event: 'answered', item: 3, key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered · from the desk · answer: once | Inbox'],
+    [{ kind: 'inbox', event: 'answered', item: 5, title, answer: 'Allow once', key: 'once', via: 'whatsapp', bytes: 9 }, 'Item 5 answered: ' + title + ' · answer: Allow once · from WhatsApp | Inbox'],
+    [{ kind: 'inbox', event: 'answered', item: 6, title, answer: 'Work', key: 'work', via: 'fallback', bytes: 9 }, 'Item 6 answered: ' + title + ' · answer: Work · by harness, as nobody answered | Inbox'],
+    // (an item that harness's end took with it)
+    [{ kind: 'inbox', event: 'void', item: 8, title, why: 'harness restarted' }, 'Item 8 withdrawn: ' + title + ' · why: harness restarted | Inbox'],
+    [{ kind: 'config', event: 'change undone', change: 4, what: 'trigger', name: 'check', via: 'desk' }, 'Change undone: trigger check · change: 4 · from the desk | Config'],
+    [{ kind: 'config', event: 'signed in', server: 'mail', via: 'chat' }, 'Signed in: mail · via: chat | Config'],
     [{ kind: 'inbox', event: 'open', item: 4, title: { bytes: 44 } }, 'Item 4 opened: Private, 44 bytes | Inbox'],
     [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', model: 'glm-5.2', result: 'ok', input_tokens: 51, output_tokens: 2, cache_read: 0, stop_reason: 'end_turn' }, 'Model call: glm-5.2 · venice · tokens: 51 in, 2 out · stop reason: end_turn | Model · Run 19 · task quotes'],
     [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', result: 'NoUrl', detail: 'no url is set' }, 'Model call: venice · failed: NoUrl · no url is set | Model · Run 19 · task quotes'],
@@ -3212,7 +3220,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'chat', event: 'held before, sent', conversation: 'family', delivered: false, why: 'ConnectionRefused', item: 9 }, 'Still not sent · in family · why: ConnectionRefused · item: 9 | Chat'],
     [{ kind: 'chat', event: 'held before, sent', item: 9, shown: false }, 'Still not sent · item: 9 | Chat'],
     [{ kind: 'chat', event: 'away summary', delivered: false, why: 'ConnectionRefused', item: 9 }, 'Away summary not delivered · why: ConnectionRefused · item: 9 | Chat'],
-    [{ kind: 'inbox', event: 'answered', item: 3, title: title, answer: 'denied with your reason', key: 'text', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: denied with your reason · via: bar | Inbox'],
+    [{ kind: 'inbox', event: 'answered', item: 3, title: title, answer: 'denied with your reason', key: 'text', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: denied with your reason · from the desk | Inbox'],
     [{ kind: 'config', event: 'ending' }, 'Harness stopping | Config'],
     [{ kind: 'config', event: 'goal added', name: 'garden', by: 'owner', agent: 'main', sha256: 'd6' }, 'Goal added: garden | Config · by you'],
     [{ kind: 'chat', event: 'command', command: '/trigger', args: 'run check' }, 'Command: /trigger run check | Chat'],
@@ -3256,7 +3264,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 8], ['kept bowl', 1], ['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 8], ['kept bowl', 1], ['item answered', 5], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
@@ -4206,6 +4214,17 @@ await check("files/app.js: a load of harness's page brings the open file back, a
     await q.settle();
     eq(q.trail() + ' ' + again.scrollY + ' ' + again.location.hash + ' ' + again.list.length, 'Workspace /r /a b.txt 420 #r%2Fa%20b.txt 1', (late ? 'after the first answer' : 'at once') + ', ' + (url || 'its first address') + ':');
   }
+});
+
+await check('a workflow is said by its name alone, without its step: the bar, the Inbox, the Log', async () => {
+  const by = 'workflow:boiler/ask';
+  const p = await bar([approval(11, { by, conversation: 'main' })], () => ({ took: 'taken', said: '' }));
+  await p.poll();
+  eq(plain(p.parts(p.rows()[0]).meta.textContent), 'Approval · started by the workflow “boiler”', 'the bar:');
+  const i = await inbox([item(11, 'open', { by })], { offset: 0, conversations: [] });
+  eq(plain(i.el('open').children[0].children[0].querySelector('.meta').textContent).includes('started by the workflow “boiler” · '), true, 'the Inbox:');
+  const l = await log({ runs: [{ rid: 19, time: '2026-12-20T19:34:19Z', label: 'Workflow: boiler/ask', by, conversation: 'main', parent: null, steps: 1, end: 'answered', running: false }] });
+  eq(plain(l.runs()[0].textContent).includes('the workflow “boiler”'), true, 'the Log:');
 });
 
 console.log(failed ? failed + ' failed' : 'all ' + n + ' ok');

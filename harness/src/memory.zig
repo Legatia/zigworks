@@ -28,6 +28,7 @@
 const std = @import("std");
 const util = @import("util.zig");
 const scrub = @import("scrub.zig");
+const zones = @import("zones.zig");
 const Io = std.Io;
 
 /// Two texts whose key words overlap this much (and say the same facts)
@@ -276,13 +277,13 @@ pub const Shown = struct {
 };
 
 /// An item as a prompt or `recall` shows it after its text: the day its
-/// text was written, a mark when the run that saved it had read text the
-/// owner did not type, and what it said before (the newest, with
-/// `[memory] history`).
-pub fn suffix(a: std.mem.Allocator, it: *const Item) ![]const u8 {
+/// text was written (the owner's), a mark when the run that saved it had
+/// read text the owner did not type, and what it said before (the newest,
+/// with `[memory] history`).
+pub fn suffix(a: std.mem.Allocator, it: *const Item, zone: zones.Zone) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var tb: [20]u8 = undefined;
-    try out.print(a, " [saved {s}{s}]", .{ util.isoTime(&tb, it.writtenAt())[0..10], if (it.fromOutside()) ", from text the owner did not type" else "" });
+    try out.print(a, " [saved {s}{s}]", .{ zone.stamp(&tb, it.writtenAt())[0..10], if (it.fromOutside()) ", from text the owner did not type" else "" });
     var was = std.mem.tokenizeScalar(u8, it.was, '\n');
     if (was.next()) |l| if (l.len > 11) try out.print(a, " (until {s}: {s})", .{ l[0..10], l[11..] });
     return out.items;
@@ -584,18 +585,18 @@ pub const Store = struct {
     /// made from the items); touched now. Null: no such item. What it
     /// said before is in `arena`.
     pub fn correct(s: *Store, arena: std.mem.Allocator, key: []const u8, body_in: []const u8, now_s: i64) !?Corrected {
-        return s.correctAs(arena, key, body_in, now_s, false);
+        return s.correctAs(arena, key, body_in, now_s, false, .{});
     }
 
     /// `correct`; with `changed` the fact was true and is no longer: what
-    /// the item said stays in it as a dated `was:` line (the newest
-    /// `max_was`, each cut to `max_was_text`), out of the prompt's pick
-    /// and the word index. Without it the old text was wrong, and is gone
+    /// the item said stays in it as a `was:` line dated with the owner's
+    /// day (the newest `max_was`, each cut to `max_was_text`), out of the
+    /// prompt's pick and the word index. Without it the old text was wrong, and is gone
     /// with every `was:` line (they may say the same wrong thing).
     /// Another item that already says the new text, byte for byte (the
     /// model saved it first, then saw it updates this one), is dropped:
     /// one item says it.
-    pub fn correctAs(s: *Store, arena: std.mem.Allocator, key: []const u8, body_in: []const u8, now_s: i64, changed: bool) !?Corrected {
+    pub fn correctAs(s: *Store, arena: std.mem.Allocator, key: []const u8, body_in: []const u8, now_s: i64, changed: bool, zone: zones.Zone) !?Corrected {
         const it = s.findBy(key) orelse return null;
         const body = try s.cleaned(arena, body_in);
         if (body.len == 0) return error.EmptyMemory;
@@ -613,7 +614,7 @@ pub const Store = struct {
             var w: std.ArrayList(u8) = .empty;
             var tb: [20]u8 = undefined;
             const line = try oneLine(arena, was, max_was_text);
-            try w.print(arena, "{s} {s}\n", .{ util.isoTime(&tb, now_s)[0..10], line });
+            try w.print(arena, "{s} {s}\n", .{ zone.stamp(&tb, now_s)[0..10], line });
             var lines = std.mem.tokenizeScalar(u8, old_was, '\n');
             var n: usize = 1;
             while (lines.next()) |l| : (n += 1) {
@@ -839,12 +840,12 @@ pub const Store = struct {
 
     /// `/memory ID`: the item whole, then where it came from as the
     /// program wrote it down; null: no such item.
-    pub fn show(s: *Store, arena: std.mem.Allocator, id_in: []const u8) !?[]u8 {
+    pub fn show(s: *Store, arena: std.mem.Allocator, id_in: []const u8, zone: zones.Zone) !?[]u8 {
         const it = s.find(std.mem.trim(u8, id_in, " \t\r\n")) orelse return null;
         var out: std.ArrayList(u8) = .empty;
         var tb: [20]u8 = undefined;
         try out.print(arena, "{s}{s}\n{s}\n\n", .{ it.id, if (it.lesson) " (lesson)" else "", it.body });
-        try out.print(arena, "Written {s}", .{util.isoTime(&tb, it.writtenAt())[0..10]});
+        try out.print(arena, "Written {s}", .{zone.stamp(&tb, it.writtenAt())[0..10]});
         switch (it.by) {
             .owner => try out.appendSlice(arena, " by you"),
             .agent => try out.appendSlice(arena, " by the agent"),
@@ -857,7 +858,7 @@ pub const Store = struct {
         try out.appendSlice(arena, ".\n");
         if (it.by == .unknown) try out.appendSlice(arena, "Where it came from is not known: it is from before harness wrote that down, or was written by hand.\n");
         if (it.outside.len > 0) try out.print(arena, "The run had read text you did not type: {s}.{s}\n", .{ it.outside, if (it.asked) " You were asked about this item and said yes." else " You were not asked about this item (a rule of yours allowed it)." }) else if (it.asked) try out.appendSlice(arena, "You were asked about this item and said yes.\n");
-        if (it.written_s > it.created_s) try out.print(arena, "First saved {s}.\n", .{util.isoTime(&tb, it.created_s)[0..10]});
+        if (it.written_s > it.created_s) try out.print(arena, "First saved {s}.\n", .{zone.stamp(&tb, it.created_s)[0..10]});
         var was = std.mem.tokenizeScalar(u8, it.was, '\n');
         while (was.next()) |l| if (l.len > 11) try out.print(arena, "Until {s} it said: {s}\n", .{ l[0..10], l[11..] });
         try out.print(arena, "/forget {s} drops it{s}; /correct {s} TEXT changes what it says.", .{ it.id, if (it.was.len > 0) " and what it said before" else "", it.id });
@@ -866,7 +867,7 @@ pub const Store = struct {
 
     /// The `/memory` listing: touched last first, and what the prompt
     /// leaves out.
-    pub fn render(s: *Store, arena: std.mem.Allocator, max_bytes: usize) ![]u8 {
+    pub fn render(s: *Store, arena: std.mem.Allocator, max_bytes: usize, zone: zones.Zone) ![]u8 {
         if (s.items.items.len == 0) return arena.dupe(u8, "No memories yet.");
         const shown = try s.inPrompt(arena, max_bytes);
         const all = try arena.dupe(*Item, s.items.items);
@@ -877,7 +878,7 @@ pub const Store = struct {
                 if (x == it) break true;
             } else false;
             var tb: [20]u8 = undefined;
-            try out.print(arena, "{s}  {s}{s}{s}  {s}\n", .{ it.id, util.isoTime(&tb, it.touched_s)[0..10], if (it.lesson) "  (lesson)" else "", if (in) "" else "  (not in every prompt)", util.cut(firstLine(it.body), 80) });
+            try out.print(arena, "{s}  {s}{s}{s}  {s}\n", .{ it.id, zone.stamp(&tb, it.touched_s)[0..10], if (it.lesson) "  (lesson)" else "", if (in) "" else "  (not in every prompt)", util.cut(firstLine(it.body), 80) });
         }
         if (shown.left_out > 0) try out.print(arena, "{d} item{s} over [memory] max_bytes ({d}) {s} not in every prompt: a message brings in those it is about, and recall finds them. /memory ID shows one whole and where it came from, /forget ID drops one, /correct ID TEXT changes what one says.\n", .{ shown.left_out, if (shown.left_out == 1) "" else "s", max_bytes, if (shown.left_out == 1) "is" else "are" });
         return out.items;
@@ -1099,7 +1100,7 @@ test "the_prompt_holds_every_item_that_fits_touched_last_first" {
     try t.expectEqual(old, shown.items[0]);
     try t.expectEqual(new, shown.items[1]);
     // and the listing says what is out
-    const listing = try f.store.render(a, room);
+    const listing = try f.store.render(a, room, .{});
     try t.expect(std.mem.indexOf(u8, listing, "(not in every prompt)  Standing order") != null);
     try t.expect(std.mem.indexOf(u8, listing, "1 item over [memory] max_bytes") != null);
 }
@@ -1309,7 +1310,7 @@ test "an_item_with_a_date_no_clock_shows_is_read_without_a_crash" {
     defer s2.deinit();
     const it = s2.find("old").?;
     try s2.save(it);
-    _ = try s2.render(f.arena.allocator(), 8000);
+    _ = try s2.render(f.arena.allocator(), 8000, .{});
     try t.expect(it.created_s >= 0);
     // and a time before year 0 prints, if it ever comes to that
     var tb: [20]u8 = undefined;
@@ -1327,7 +1328,7 @@ test "forget_removes_file" {
     var s2 = try Store.load(t.allocator, t.io, f.store.dir);
     defer s2.deinit();
     try t.expectEqual(0, s2.items.items.len);
-    const listing = try f.store.render(f.arena.allocator(), 8000);
+    const listing = try f.store.render(f.arena.allocator(), 8000, .{});
     try t.expectEqualStrings("No memories yet.", listing);
 }
 
@@ -1404,7 +1405,7 @@ test "a_lesson_is_marked_in_its_file_and_there_are_at_most_thirty" {
     try t.expect(again.find(id).?.lesson);
     try t.expectEqual(2, again.lessons());
     try t.expectEqual(0, again.moved);
-    try t.expect(std.mem.indexOf(u8, try again.render(a, 8000), "(lesson)") != null);
+    try t.expect(std.mem.indexOf(u8, try again.render(a, 8000, .{}), "(lesson)") != null);
     // thirty, no more
     var i: usize = 2;
     while (i < max_lessons) : (i += 1) _ = try f.store.addLesson(try std.fmt.allocPrint(a, "lesson number {d} about topic{d} alone", .{ i, i }), now);
@@ -1505,13 +1506,13 @@ test "an_item_says_where_it_came_from_in_its_file_and_keeps_it_across_a_load" {
     try t.expectEqualStrings("The bathroom run: 9", got.matter);
     try t.expect(got.fromOutside() and got.asked);
     // the owner sees it whole
-    const shown = (try again.show(a, it.id)).?;
+    const shown = (try again.show(a, it.id, .{})).?;
     try t.expect(std.mem.indexOf(u8, shown, "by the agent, in the conversation main, on the matter \"The bathroom run: 9\" (run 41") != null);
     try t.expect(std.mem.indexOf(u8, shown, "The run had read text you did not type: page blog.example; mail jan@example.com. You were asked about this item and said yes.") != null);
-    try t.expect((try again.show(a, "20200101-0001")) == null);
+    try t.expect((try again.show(a, "20200101-0001", .{})) == null);
     // an item of before: said so
     const old = try f.addAt("Prefers tea to coffee in the morning", now);
-    try t.expect(std.mem.indexOf(u8, (try f.store.show(a, old.id)).?, "Where it came from is not known") != null);
+    try t.expect(std.mem.indexOf(u8, (try f.store.show(a, old.id, .{})).?, "Where it came from is not known") != null);
 }
 
 test "a_fact_that_changed_keeps_what_it_said_with_the_day_and_a_wrong_one_does_not" {
@@ -1520,15 +1521,15 @@ test "a_fact_that_changed_keeps_what_it_said_with_the_day_and_a_wrong_one_does_n
     defer f.deinit();
     const a = f.arena.allocator();
     const it = try f.addAt("Lives at Dluga 5 in Gdansk", now - 30 * day);
-    _ = (try f.store.correctAs(a, it.id, "Lives at Polna 8 in Sopot", now, true)).?;
+    _ = (try f.store.correctAs(a, it.id, "Lives at Polna 8 in Sopot", now, true, .{})).?;
     try t.expectEqualStrings("2026-12-01 Lives at Dluga 5 in Gdansk\n", it.was);
     try t.expectEqual(now, it.writtenAt());
     try t.expect(std.mem.indexOf(u8, try f.file("20261101-0001.md"), "written: 2026-12-01T00:00:00Z\nwas: 2026-12-01 Lives at Dluga 5 in Gdansk\n---\nLives at Polna 8 in Sopot\n") != null);
-    try t.expectEqualStrings(" [saved 2026-12-01] (until 2026-12-01: Lives at Dluga 5 in Gdansk)", try suffix(a, it));
+    try t.expectEqualStrings(" [saved 2026-12-01] (until 2026-12-01: Lives at Dluga 5 in Gdansk)", try suffix(a, it, .{}));
     // the newest three are kept
-    _ = (try f.store.correctAs(a, it.id, "Lives at Lipowa 1 in Gdynia", now + day, true)).?;
-    _ = (try f.store.correctAs(a, it.id, "Lives at Krotka 2 in Hel", now + 2 * day, true)).?;
-    _ = (try f.store.correctAs(a, it.id, "Lives at Morska 3 in Puck", now + 3 * day, true)).?;
+    _ = (try f.store.correctAs(a, it.id, "Lives at Lipowa 1 in Gdynia", now + day, true, .{})).?;
+    _ = (try f.store.correctAs(a, it.id, "Lives at Krotka 2 in Hel", now + 2 * day, true, .{})).?;
+    _ = (try f.store.correctAs(a, it.id, "Lives at Morska 3 in Puck", now + 3 * day, true, .{})).?;
     try t.expectEqualStrings("2026-12-04 Lives at Krotka 2 in Hel\n2026-12-03 Lives at Lipowa 1 in Gdynia\n2026-12-02 Lives at Polna 8 in Sopot\n", it.was);
     // read back
     var again = try Store.load(t.allocator, t.io, f.store.dir);
@@ -1539,6 +1540,21 @@ test "a_fact_that_changed_keeps_what_it_said_with_the_day_and_a_wrong_one_does_n
     try t.expectEqualStrings("", it.was);
     try t.expect(std.mem.indexOf(u8, try f.file("20261101-0001.md"), "was:") == null);
     try t.expect(std.mem.indexOf(u8, try f.file("20261101-0001.md"), "Hel") == null);
+}
+
+test "the_day_an_item_changed_is_the_owners" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const it = try f.addAt("Lives at Dluga 5 in Gdansk", now - 30 * day);
+    // half past midnight there, half past ten the evening before in UTC
+    const east: zones.Zone = .{ .fixed = 120 };
+    _ = (try f.store.correctAs(a, it.id, "Lives at Polna 8 in Sopot", now - 90 * 60, true, east)).?;
+    const shown = (try f.store.show(a, it.id, east)).?;
+    try t.expect(std.mem.indexOf(u8, shown, "Written 2026-12-01") != null);
+    try t.expect(std.mem.indexOf(u8, shown, "Until 2026-12-01 it said: Lives at Dluga 5 in Gdansk") != null);
+    try t.expectEqualStrings(" [saved 2026-12-01] (until 2026-12-01: Lives at Dluga 5 in Gdansk)", try suffix(a, it, east));
 }
 
 test "the_items_near_a_new_one_are_found_and_replacing_one_with_its_text_leaves_one_item" {

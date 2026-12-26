@@ -361,6 +361,9 @@ pub const Place = struct {
     /// The review a save's question leads to (`inbox.Item.review`): the
     /// desk leaves the line about it out.
     review: []const u8 = "",
+    /// The run's Undo button of a post sent without its buttons: the desk
+    /// has it while nobody is paired.
+    undo: ?[2][]const u8 = null,
 };
 
 /// The messages a text went out in: the first one's id and how many.
@@ -650,7 +653,7 @@ const DeskTee = struct {
     fn send(ctx: *anyopaque, place: Place, text: []const u8) anyerror!Sent {
         const d = of(ctx);
         const sent = d.inner.send(d.inner.ctx, place, text) catch |e| return d.unpaired(e, place, text);
-        d.keep(place, text, 0, false, d.chanOf(sent.first), &.{});
+        d.keep(place, text, place.item, false, d.chanOf(sent.first), &.{});
         return sent;
     }
 
@@ -662,6 +665,8 @@ const DeskTee = struct {
     fn keep(d: *DeskTee, place: Place, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8) void {
         const typed = place.item != 0 or (place.written == null and d.inner.rich != null);
         const own = place.written orelse text;
+        // (a question with no buttons too is its item's: the page draws the
+        // card with its field, and its outcome takes the message's place)
         if (own.len > 0) d.core.deskNoteAs(place.name, own, item, urgent, chan, bs, typed, place.review);
     }
 
@@ -670,7 +675,7 @@ const DeskTee = struct {
     /// shows is delivered there. Anything else stays the error it was.
     fn unpaired(d: *DeskTee, e: anyerror, place: Place, text: []const u8) anyerror!Sent {
         if (e != error.NotPaired or !d.core.desk_written.load(.acquire) or !d.core.deskShows(place.name)) return e;
-        d.keep(place, text, 0, false, 0, &.{});
+        d.keep(place, text, place.item, false, 0, if (place.undo) |*u| @as(*const [1][2][]const u8, u) else &.{});
         return .{ .count = 1 };
     }
 
@@ -683,7 +688,7 @@ const DeskTee = struct {
     fn rich(ctx: *anyopaque, place: Place, text: []const u8, entities: []const topics_mod.Entity) anyerror!Sent {
         const d = of(ctx);
         const sent = d.inner.rich.?(d.inner.ctx, place, text, entities) catch |e| return d.unpaired(e, place, text);
-        d.keep(place, text, 0, false, d.chanOf(sent.first), &.{});
+        d.keep(place, text, place.item, false, d.chanOf(sent.first), &.{});
         return sent;
     }
 
@@ -703,11 +708,19 @@ const DeskTee = struct {
 
     /// A post with buttons that got through: on the desk, an item's
     /// marked with its item, an urgent alert's as urgent; the desk alone
-    /// keeps the buttons an item's box doesn't show, to be pressed there.
+    /// keeps the buttons an item's box doesn't show, to be pressed there,
+    /// and beside a channel a run's Undo.
     fn noted(d: *DeskTee, place: Place, text: []const u8, bs: []const [2][]const u8, id: i64) void {
         const m = marks(bs);
-        const own: []const [2][]const u8 = if (d.core.alone and m.item == 0) bs else &.{};
+        const own: []const [2][]const u8 = if (m.item != 0) &.{} else if (d.core.alone) bs else undoOf(bs);
         d.keep(place, text, m.item, m.urgent, d.chanOf(id), own);
+        if (!d.core.alone and own.len > 0 and id != 0) d.core.undoShown(place, id, own[0][1], text);
+    }
+
+    /// The run's Undo among `bs`, alone; none: empty.
+    fn undoOf(bs: []const [2][]const u8) []const [2][]const u8 {
+        for (bs, 0..) |b, i| if (undo_mod.runOf(b[1]) != null) return bs[i..][0..1];
+        return &.{};
     }
 
     fn document(ctx: *anyopaque, place: Place, name: []const u8, data: []const u8) anyerror!i64 {
@@ -1329,6 +1342,8 @@ pub const Core = struct {
     mcp_names: []const []const u8,
     /// mcp.ini's sections as read at the last start (in `mcp_arena`).
     mcp_cfgs: []const mcp.ServerConfig,
+    /// mcp.ini as read at the last start (in `mcp_arena`).
+    mcp_text: []const u8,
     /// The servers that failed to start: tried again in the background
     /// (`mcp_retry_ms`) until /reload (in `mcp_arena`).
     mcp_retry: []McpRetry,
@@ -1380,6 +1395,12 @@ pub const Core = struct {
     /// The posts with quick replies, and the last post's number.
     quick_mutex: Io.Mutex = .init,
     quick: std.ArrayList(Quick) = .empty,
+    /// The channel's messages with a run's Undo, as sent, to be changed
+    /// when it is pressed on the desk; the oldest goes past `max_undos`.
+    undos_mutex: Io.Mutex = .init,
+    undos: std.ArrayList(UndoShown) = .empty,
+    /// The runs undone, for a second undo of one; guarded by settings_mutex.
+    undone: undo_mod.Runs = .{},
     quick_seq: u32 = 0,
     /// /dryrun, /private: runs read them when they use them.
     switches: agent.Switches = .{},
@@ -1479,6 +1500,9 @@ pub const Core = struct {
     /// The most any MCP server has to start (tests); 0: each its own
     /// `start_seconds`.
     mcp_start_ms: u32 = 0,
+    /// The servers start with harness: the secrets read a moment ago
+    /// (`secrets`) are used, so a system that asks the owner doesn't twice.
+    secrets_fresh: bool = false,
     path_var: []const u8 = "/usr/local/bin:/usr/bin:/bin",
     home_var: []const u8 = "",
     /// On Windows, the system's own variables, for commands and MCP servers.
@@ -1591,6 +1615,9 @@ pub const Core = struct {
     /// The look at the mail sign-ins' tokens: running, and when next (s).
     mail_tokens_running: std.atomic.Value(bool),
     mail_tokens_next: std.atomic.Value(i64),
+    /// A renewed mail token is stored and mailmcp hasn't started with it
+    /// (mailTokensDue tries as soon as nothing runs).
+    mail_token_owed: std.atomic.Value(bool),
     /// Away mode: state/away (on or off, why, what happened meanwhile).
     away: away_mod.Store,
     /// Trips: state/trips/ (a file a trip), what was said of them.
@@ -1729,7 +1756,7 @@ pub const Core = struct {
         // rules learned from answers of before: their comments no longer
         // name /learned rm (once, the old file kept)
         const learned_line = migrateLearned(io, sa, c.paths);
-        try c.loadSettings(sa, c.secret_list);
+        try c.loadSettings(sa, c.secret_list, .{ .at_start = secrets });
         c.masks = .init(gpa, io);
         errdefer c.masks.deinit();
         for (c.secret_list) |x| try c.masks.add(x.name, x.value);
@@ -1905,6 +1932,7 @@ pub const Core = struct {
         c.proxy_wait_ms = 3000;
         c.mcp_names = &.{};
         c.mcp_cfgs = &.{};
+        c.mcp_text = "";
         c.mcp_retry = &.{};
         c.mcp_keeper = null;
         c.mcp_keeper_stop = .init(false);
@@ -1926,12 +1954,16 @@ pub const Core = struct {
         c.topic_mutex = .init;
         c.told_topics = .empty;
         c.quick_mutex = .init;
+        c.undos_mutex = .init;
+        c.undos = .empty;
+        c.undone = .{};
         c.quick = .empty;
         c.quick_seq = 0;
         // main sets the store after open; the providers' keys are the ones
         // read at start until then
         c.store = null;
-        c.providers = try model.Providers.resolve(sa, config.providerSettings(c.cfg), c.keyLookup());
+        const keys: Keys = .{ .at_start = c.secrets };
+        c.providers = try model.Providers.resolve(sa, config.providerSettings(c.cfg), keys.lookup());
         c.guardProviders(&c.providers);
         c.chat_client = try c.modelClient(c.cfg.model.model, c.cfg.model.max_tokens);
         c.contexts = .empty;
@@ -1968,6 +2000,7 @@ pub const Core = struct {
         c.progress_on = !builtin.is_test;
         c.progress_timing = .{};
         c.mcp_start_ms = 0;
+        c.secrets_fresh = false;
         c.path_var = "/usr/local/bin:/usr/bin:/bin";
         c.home_var = "";
         c.system_vars = &.{};
@@ -2027,6 +2060,7 @@ pub const Core = struct {
         c.mail_signin_running = .init(false);
         c.mail_tokens_running = .init(false);
         c.mail_tokens_next = .init(0);
+        c.mail_token_owed = .init(false);
         c.away = .init(gpa, io, try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "away" }));
         errdefer c.away.deinit();
         c.away.load() catch |e| c.log.write(.config, false, .{ .event = "away not read", .why = @errorName(e) }) catch {};
@@ -2263,6 +2297,8 @@ pub const Core = struct {
         c.wf_arena.deinit();
         for (c.quick.items) |q| q.deinit(c.gpa);
         c.quick.deinit(c.gpa);
+        for (c.undos.items) |*u| u.deinit(c.gpa);
+        c.undos.deinit(c.gpa);
         c.freeEdits();
         c.start_edits.deinit(c.gpa);
         c.inbox.deinit();
@@ -2350,7 +2386,7 @@ pub const Core = struct {
         return out;
     }
 
-    fn loadSettings(c: *Core, a: std.mem.Allocator, secrets: []const scrub.Secret) !void {
+    fn loadSettings(c: *Core, a: std.mem.Allocator, secrets: []const scrub.Secret, keys: Keys) !void {
         if (builtin.os.tag != .windows) {
             for (guardedFiles(c.paths)) |p| {
                 const st = Io.Dir.cwd().statFile(c.io, p, .{}) catch continue;
@@ -2364,7 +2400,7 @@ pub const Core = struct {
         c.cfg = config.parse(a, texts[0]) catch return error.BadSettings;
         // no provider set up and a key at hand (stored, or from the
         // environment at start): that provider
-        _ = config.autoProvider(&c.cfg, .{ .anthropic = c.keyAt(a, "anthropic"), .openai = c.keyAt(a, "openai") });
+        _ = config.autoProvider(&c.cfg, .{ .anthropic = keys.get("anthropic") != null, .openai = keys.get("openai") != null });
         c.refreshLocalTime(util.nowSeconds(c.io));
         c.rule_list = rules.parse(a, texts[1]) catch return error.BadSettings;
         var login_skipped: std.ArrayList([]const u8) = .empty;
@@ -2492,6 +2528,12 @@ pub const Core = struct {
         return null;
     }
 
+    /// Whether anything runs that new settings or a restart of the MCP
+    /// servers would meet. Called with queue_mutex held.
+    fn somethingRuns(c: *const Core) bool {
+        return c.busy.load(.acquire) or c.queue.items.len > 0 or c.bg_active.load(.acquire) > 0 or c.proxy_active.load(.acquire) > 0 or c.restarting.load(.acquire) or c.polling.load(.acquire) or c.diary.reading.load(.acquire) or c.errands.running.load(.acquire);
+    }
+
     /// Re-reads the settings files; refused while anything runs.
     pub fn reload(c: *Core) ![]const u8 {
         // the desk's writes the files read below have in them
@@ -2524,14 +2566,26 @@ pub const Core = struct {
             c.notice(upgrade_by, "triggers", moved, false);
         }
         // nothing may start while the settings are replaced: the scheduler
-        // waits on settings_mutex, the chat worker on queue_mutex
-        c.settings_mutex.lockUncancelable(c.io);
+        // waits on settings_mutex, the chat worker on queue_mutex. A key
+        // stored since start is read before: the system's store may ask the
+        // owner first, and that question must not hold up messages or /stop
+        var keys_arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer keys_arena.deinit();
+        const keys: Keys = while (true) {
+            const text = c.readOr(keys_arena.allocator(), c.paths.config);
+            const added = c.keysAdded(keys_arena.allocator(), text);
+            c.settings_mutex.lockUncancelable(c.io);
+            c.queue_mutex.lockUncancelable(c.io);
+            // (config.ini changed meanwhile may name others)
+            if (std.mem.eql(u8, text, c.readOr(keys_arena.allocator(), c.paths.config))) break .{ .at_start = c.secrets, .added = added };
+            c.queue_mutex.unlock(c.io);
+            c.settings_mutex.unlock(c.io);
+        };
         var settings_locked = true;
         defer if (settings_locked) c.settings_mutex.unlock(c.io);
-        c.queue_mutex.lockUncancelable(c.io);
         var queue_locked = true;
         defer if (queue_locked) c.queue_mutex.unlock(c.io);
-        if (c.busy.load(.acquire) or c.queue.items.len > 0 or c.bg_active.load(.acquire) > 0 or c.proxy_active.load(.acquire) > 0 or c.restarting.load(.acquire) or c.polling.load(.acquire) or c.diary.reading.load(.acquire) or c.errands.running.load(.acquire)) return "Busy; send /reload again when nothing is running.";
+        if (c.somethingRuns()) return "Busy; send /reload again when nothing is running.";
         var fresh: std.heap.ArenaAllocator = .init(c.gpa);
         const saved_cfg = c.cfg;
         const saved_rules = c.rule_list;
@@ -2547,7 +2601,7 @@ pub const Core = struct {
         const saved_goals = .{ c.goal_list, c.goals_hash };
         // the values masked now, a secret stored since start too
         const secrets = c.masks.snapshot(fresh.allocator()) catch c.secret_list;
-        c.loadSettings(fresh.allocator(), secrets) catch {
+        c.loadSettings(fresh.allocator(), secrets, keys) catch {
             fresh.deinit();
             c.cfg = saved_cfg;
             c.rule_list = saved_rules;
@@ -2565,7 +2619,7 @@ pub const Core = struct {
         };
         // the providers and the chat's client point into the old settings:
         // made again (a key stored since is read now)
-        var providers = model.Providers.resolve(fresh.allocator(), config.providerSettings(c.cfg), c.keyLookup()) catch null;
+        var providers = model.Providers.resolve(fresh.allocator(), config.providerSettings(c.cfg), keys.lookup()) catch null;
         if (providers) |*ps| c.guardProviders(ps);
         const client = if (providers) |*ps| ps.client(c.gpa, c.io, c.cfg.model.model, c.cfg.model.max_tokens) catch null else null;
         if (client == null) {
@@ -2624,7 +2678,7 @@ pub const Core = struct {
         c.loadPersona();
         // topics switched on or off in @BotFather meanwhile
         c.readTopicsOn();
-        const said = try c.restartMcp();
+        const said = try c.restartMcp(null);
         // the voice agent's address or token changed: it starts again
         if (std.mem.eql(u8, c.role, "run")) c.startVoiceAgent();
         if (std.mem.eql(u8, c.role, "run")) c.startPhone();
@@ -2649,16 +2703,18 @@ pub const Core = struct {
         return out.items;
     }
 
-    /// The second half of reload, outside its locks.
-    fn restartMcp(c: *Core) ![]const u8 {
+    /// The second half of reload, outside its locks; with `kept`, the
+    /// servers of that mcp.ini only (mailTokenOver).
+    fn restartMcp(c: *Core, kept: ?[]const u8) ![]const u8 {
         defer c.restartDone();
         c.stopMcp();
-        c.startMcp();
+        c.startMcp(kept);
         // other agents' proxy, before their requests are let in again
         c.startProxy();
         // the calendar's server may be new: read it again at the next tick
         c.diary.next_read.store(0, .release);
-        try c.log.write(.config, false, .{ .event = "reload" });
+        // (of a renewed mail token startMcp says itself whether it is in use)
+        if (kept == null) try c.log.write(.config, false, .{ .event = "reload" });
         // the desk's settings may have changed
         c.desk_feed.push("facts", "");
         return "Settings reloaded.";
@@ -3153,12 +3209,14 @@ pub const Core = struct {
         c.topics_on = topics_on;
     }
 
-    /// A command's word without the `@BOTNAME` Telegram may add.
-    fn commandWord(c: *const Core, word: []const u8) []const u8 {
-        const at = std.mem.indexOfScalar(u8, word, '@') orelse return word;
+    /// A command's word without the `@BOTNAME` Telegram may add, in small
+    /// letters: a keyboard that writes "/Help" means /help.
+    fn commandWord(c: *const Core, a: std.mem.Allocator, word: []const u8) []const u8 {
+        if (!std.mem.startsWith(u8, word, "/")) return word;
+        const at = std.mem.indexOfScalar(u8, word, '@') orelse word.len;
         const bot = c.bot_name_buf[0..c.bot_name_len];
-        if (bot.len == 0 or std.ascii.eqlIgnoreCase(word[at + 1 ..], bot)) return word[0..at];
-        return word;
+        const own = at == word.len or bot.len == 0 or std.ascii.eqlIgnoreCase(word[at + 1 ..], bot);
+        return std.ascii.allocLowerString(a, if (own) word[0..at] else word) catch word;
     }
 
     /// Said to the owner once a channel is attached (now, when one is).
@@ -3308,7 +3366,8 @@ pub const Core = struct {
             return;
         }
         // a forwarded message is someone else's words: never a command
-        if (!is_owner and private_chat and !m.forwarded and std.mem.startsWith(u8, text, "/pair ")) {
+        // (the command's own word in any capitals, as every other command's)
+        if (!is_owner and private_chat and !m.forwarded and std.ascii.startsWithIgnoreCase(text, "/pair ")) {
             if (checkPairCode(c.io, c.paths.pair, std.mem.trim(u8, text[6..], " "), c.now())) {
                 var arena: std.heap.ArenaAllocator = .init(c.gpa);
                 defer arena.deinit();
@@ -3405,7 +3464,7 @@ pub const Core = struct {
         defer arena.deinit();
         const a = arena.allocator();
         var words = std.mem.tokenizeAny(u8, std.mem.trim(u8, m.text, " \t\r\n"), " \t");
-        const cmd = c.commandWord(words.next() orelse "");
+        const cmd = c.commandWord(a, words.next() orelse "");
         const op = words.next() orelse "";
         const name = std.mem.trim(u8, words.rest(), " \t");
         if (!std.mem.eql(u8, cmd, "/conversation") or !std.mem.eql(u8, op, "add")) {
@@ -3582,7 +3641,7 @@ pub const Core = struct {
         var words = std.mem.tokenizeAny(u8, text, " \t\r\n");
         const first = words.next() orelse return false;
         // forwarded: someone else's words, never a command
-        const cmd = if (m.forwarded) "-" else c.commandWord(first);
+        const cmd = if (m.forwarded) "-" else c.commandWord(a, first);
         const arg = std.mem.trim(u8, words.rest(), " \t\r\n");
         const name: ?[]const u8 = blk: {
             c.members.mutex.lockUncancelable(c.io);
@@ -3945,6 +4004,7 @@ pub const Core = struct {
             const it = try c.inbox.add(.{
                 .kind = "approval",
                 .by = q.who.by,
+                .by_hand = q.who.by_hand,
                 .agent = q.who.agent,
                 .rid = if (q.rid != 0) q.rid else null,
                 .run = if (q.label.len > 0) q.label else null,
@@ -4968,6 +5028,7 @@ pub const Core = struct {
             const it = try c.inbox.add(.{
                 .kind = "approval",
                 .by = q.who.by,
+                .by_hand = q.who.by_hand,
                 .agent = q.who.agent,
                 .rid = if (q.rid != 0) q.rid else null,
                 .run = if (q.label.len > 0) q.label else null,
@@ -5150,7 +5211,40 @@ pub const Core = struct {
         // the rest is the model's: lists, parcels and upkeep through its
         // household tool
         var abuf: [agents_name_max]u8 = undefined;
+        if (via == .bar) return c.queueFromDesk(conv, text, null);
         return c.queueItemAt(conv, c.convAgent(&abuf, conv), text, null, null, false, true, chat, msg, false);
+    }
+
+    /// The owner's words from the desk, to the model. While its run there
+    /// waits for an answer they wait too, and the line says for which: the
+    /// question may stand further up, and nothing else will end the wait.
+    fn queueFromDesk(c: *Core, conv: []const u8, text: []const u8, note: ?[]const u8) !void {
+        var abuf: [agents_name_max]u8 = undefined;
+        if (!try c.queueWaits(conv, c.convAgent(&abuf, conv), text, note, null, false, true, 0, 0, false)) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        c.sayIn(conv, c.waitsForAnswer(arena.allocator(), conv) catch null orelse queued_line);
+    }
+
+    const queued_line = "Queued; /stop cancels the current turn.";
+
+    /// The queued line of a message in `conv` whose own turn waits for an
+    /// answer to a question or a draft; null when it waits for none. What
+    /// another run asks there (an app's, a schedule's) holds nothing up.
+    fn waitsForAnswer(c: *Core, a: std.mem.Allocator, conv: []const u8) !?[]const u8 {
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        var first: ?[]const u8 = null;
+        var n: usize = 0;
+        for (c.inbox.items.items) |it| {
+            if (it.status != .open or it.settling or !it.turn or !std.mem.eql(u8, it.conversation, conv)) continue;
+            if (!std.mem.eql(u8, it.kind, "question") and !std.mem.eql(u8, it.kind, "draft")) continue;
+            n += 1;
+            if (first == null) first = try inbox_mod.question(a, it);
+        }
+        if (n == 0) return null;
+        if (n > 1) return try std.fmt.allocPrint(a, "Queued until you answer the {d} open questions; /stop cancels the current turn.", .{n});
+        return try std.fmt.allocPrint(a, "Queued until you answer “{s}”; /stop cancels the current turn.", .{first.?});
     }
 
     /// Where a button pressed in `chat` was.
@@ -5178,7 +5272,9 @@ pub const Core = struct {
     /// approval of a run there waits: its text answer, as a reply to its
     /// message would be (the call is not made; the run goes on with the
     /// words). With several waiting there, which one is asked. False when
-    /// none waits there (or it closed meanwhile): a message like any.
+    /// none waits there (or it closed meanwhile): a message like any. From
+    /// the desk's field words deny only the call they name (deskSend): one
+    /// that opened since isn't theirs.
     fn wordsAnswer(c: *Core, conv: []const u8, text: []const u8, via: inbox_mod.Via, chat: i64, msg: i64) bool {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
@@ -5197,7 +5293,7 @@ pub const Core = struct {
                 ids.print(a, "{s}{d}", .{ if (n > 1) ", " else "", it.id }) catch return false;
             }
         }
-        if (n == 0) return false;
+        if (n == 0 or (n == 1 and via == .bar)) return false;
         if (n > 1) {
             c.sayIn(conv, std.fmt.allocPrint(a, "Several questions wait here ({s}): reply to the one your words are for, or send /answer ID and your words.", .{ids.items}) catch "Several questions wait here: reply to the one your words are for.");
             return true;
@@ -5422,6 +5518,11 @@ pub const Core = struct {
     /// (Queued.own); `said_private`: private even if the conversation is
     /// not now (an edit of a message said in private).
     fn queueItemAt(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, voice: ?voice_mod.Note, forwarded: bool, own: bool, chat: i64, msg: i64, said_private: bool) !void {
+        if (try c.queueWaits(conv, agent_name, text, note, voice, forwarded, own, chat, msg, said_private)) c.sayIn(conv, queued_line);
+    }
+
+    /// `queueItemAt` without its line; whether the message has to wait.
+    fn queueWaits(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, voice: ?voice_mod.Note, forwarded: bool, own: bool, chat: i64, msg: i64, said_private: bool) !bool {
         const conv_owned = try c.gpa.dupe(u8, conv);
         errdefer c.gpa.free(conv_owned);
         const agent_owned = try c.gpa.dupe(u8, agent_name);
@@ -5433,8 +5534,7 @@ pub const Core = struct {
         const voice_owned = if (voice) |v| try v.clone(c.gpa) else null;
         errdefer if (voice_owned) |v| v.deinit(c.gpa);
         const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note_owned, .voice = voice_owned, .forwarded = forwarded, .own = own, .private = said_private or c.convPrivate(conv), .msg_chat = chat, .msg = msg };
-        const queued_behind = try c.enqueue(item);
-        if (queued_behind) c.sayIn(conv, "Queued; /stop cancels the current turn.");
+        return c.enqueue(item);
     }
 
     // ---- voice notes ----
@@ -5841,8 +5941,9 @@ pub const Core = struct {
         r.place.written = whole;
         const id = ch.buttons(ch.ctx, r.place, parts[parts.len - 1], bs) orelse blk: {
             // nobody paired yet and the owner on the desk: the words go
-            // there without their buttons (DeskTee.unpaired)
+            // there, of their buttons a run's Undo alone (DeskTee.unpaired)
             if (c.alone or r.place.chat != 0 or !c.desk_written.load(.acquire)) return error.ButtonsNotSent;
+            r.place.undo = extra;
             const s = ch.send(ch.ctx, r.place, parts[parts.len - 1]) catch return error.ButtonsNotSent;
             break :blk s.first;
         };
@@ -5920,9 +6021,10 @@ pub const Core = struct {
         const conv = c.convAt(&buf, chat, thread);
         const got = c.undoRun(a, conv, rid, true) catch |e| return c.sayIn(conv, std.fmt.allocPrint(a, "Not undone: {s}.", .{@errorName(e)}) catch "Not undone.");
         if (!got.done) return c.sayIn(conv, got.text);
+        c.undoneThere(a, got, .{ .chat = chat, .msg = message_id });
         const place: Place = .{ .name = conv, .chat = chat, .thread = thread };
         if (c.chan) |ch| {
-            if (text.len > 0) if (ch.edit) |edit| {
+            if (text.len > 0 and got.did != .before) if (ch.edit) |edit| {
                 const new = undo_mod.edited(a, text, got.text, message_max) catch text;
                 return edit(ch.ctx, place, message_id, new);
             };
@@ -5931,8 +6033,99 @@ pub const Core = struct {
         c.sayIn(conv, got.text);
     }
 
-    /// What an undo said; `done` false: refused for now (a run is going).
-    const UndoSaid = struct { text: []const u8, done: bool = true };
+    /// A channel's message with a run's Undo: where it is, the button's
+    /// data and the text it went out with.
+    const UndoShown = struct {
+        chat: i64,
+        thread: i64,
+        msg: i64,
+        data: []u8,
+        text: []u8,
+
+        fn deinit(u: *UndoShown, gpa: std.mem.Allocator) void {
+            gpa.free(u.data);
+            gpa.free(u.text);
+        }
+    };
+
+    const max_undos = 64;
+
+    /// Notes message `id` at `place`, sent with the Undo `data`; its text
+    /// too in a conversation the desk shows, where the button is pressed
+    /// for it.
+    fn undoShown(c: *Core, place: Place, id: i64, data: []const u8, text: []const u8) void {
+        const d = c.gpa.dupe(u8, data) catch return;
+        const x = c.gpa.dupe(u8, if (c.deskShows(place.name)) text else "") catch return c.gpa.free(d);
+        var u: UndoShown = .{ .chat = place.chat, .thread = place.thread, .msg = id, .data = d, .text = x };
+        c.undos_mutex.lockUncancelable(c.io);
+        defer c.undos_mutex.unlock(c.io);
+        if (c.undos.items.len >= max_undos) {
+            var old = c.undos.orderedRemove(0);
+            old.deinit(c.gpa);
+        }
+        c.undos.append(c.gpa, u) catch u.deinit(c.gpa);
+    }
+
+    /// The owner pressed a run's Undo (`data`) under the desk's message
+    /// `found`: undone, its outcome stands there and under the channel's
+    /// message; refused for now, or nothing more undone, it is said to the
+    /// press and the button stays; undone before, it is said to the press
+    /// and the button goes.
+    fn deskUndo(c: *Core, a: std.mem.Allocator, found: deskwin.History.Found, data: []const u8) !appserver.Answer {
+        const key = if (c.log.key) |*k| k else return deskSaid(a, "That button is out of date.");
+        const rid = undo_mod.check(key, data) orelse return deskSaid(a, "That button is out of date.");
+        const got = c.undoRun(a, found.conv, rid, true) catch |e| return deskSaid(a, try std.fmt.allocPrint(a, "Not undone: {s}.", .{@errorName(e)}));
+        if (!got.done) return deskSaid(a, got.text);
+        c.undoneThere(a, got, null);
+        return if (got.did == .before) deskSaid(a, got.text) else .{ .body = "{\"ok\":true}" };
+    }
+
+    /// An undo in the messages that had its button: the button goes and
+    /// the outcome stands there. Only the button goes where the outcome is
+    /// said elsewhere: undone before (its first press says so in them), or
+    /// undone by the command. `pressed`: the one its press sees to.
+    fn undoneThere(c: *Core, a: std.mem.Allocator, got: UndoSaid, pressed: ?struct { chat: i64, msg: i64 }) void {
+        const said: ?[]const u8 = if (got.did == .before or !got.pressed) null else got.text;
+        for (got.desk) |f| c.deskEdited(.{ .id = f.msg.id }, if (said) |x| undo_mod.edited(a, f.msg.text, x, deskwin.History.max_text) catch null else null);
+        for (got.there) |*u| {
+            defer u.deinit(c.gpa);
+            const ch = c.chan orelse continue;
+            if (pressed) |p| if (p.chat == u.chat and p.msg == u.msg) continue;
+            var buf: [conversations.max_name]u8 = undefined;
+            const place: Place = .{ .name = c.convAt(&buf, u.chat, u.thread), .chat = u.chat, .thread = u.thread };
+            if (said) |x| if (u.text.len > 0) if (ch.edit) |edit| {
+                edit(ch.ctx, place, u.msg, undo_mod.edited(a, u.text, x, message_max) catch u.text);
+                continue;
+            };
+            ch.clear(ch.ctx, place, u.msg);
+        }
+    }
+
+    /// What an undo said; `done` false: refused for now (a run is going),
+    /// or nothing more of the run could be put back.
+    /// `desk`, `there`: the messages that have its button, the desk's and
+    /// (taken from `undos`: whoever has them edits them) the channel's.
+    const UndoSaid = struct {
+        text: []const u8,
+        done: bool = true,
+        pressed: bool = false,
+        did: undo_mod.Did = .nothing,
+        desk: []const deskwin.History.Found = &.{},
+        there: []UndoShown = &.{},
+    };
+
+    /// Takes the messages noted with the Undo `data` from `undos`.
+    fn takeUndos(c: *Core, a: std.mem.Allocator, data: []const u8) []UndoShown {
+        c.undos_mutex.lockUncancelable(c.io);
+        defer c.undos_mutex.unlock(c.io);
+        var out: std.ArrayList(UndoShown) = .empty;
+        out.ensureTotalCapacity(a, c.undos.items.len) catch return &.{};
+        var i: usize = 0;
+        while (i < c.undos.items.len) {
+            if (std.mem.eql(u8, c.undos.items[i].data, data)) out.appendAssumeCapacity(c.undos.orderedRemove(i)) else i += 1;
+        }
+        return out.items;
+    }
 
     /// Takes back run `rid_in`'s changes, or (null) those of the newest
     /// run of `conv` with changes; refused while a run is going, as
@@ -5950,14 +6143,35 @@ pub const Core = struct {
         const res = try c.snaps.undo(a, rid, c.workspace, c.folderRoles());
         if (res.folders.len > 0) _ = c.snaps.prune(a, c.folderRoles()) catch {};
         // a group reads the outcome too: counts and folders, not file names
-        return .{ .text = try undo_mod.outcomeFor(a, rid, res, pressed, c.isShared(conv)) };
+        var said: UndoSaid = .{ .text = try undo_mod.outcomeFor(a, rid, res, pressed, c.isShared(conv)), .pressed = pressed, .did = undo_mod.did(res) };
+        if (try c.undone.said(a, rid, res)) |text| {
+            said.text = text;
+            said.did = .before;
+        } else if (said.did == .now or said.did == .before) c.undone.note(rid, undo_mod.whollyDone(res));
+        // nothing now, more later: the messages and their button stay as they are
+        if (said.did == .rest) {
+            said.done = false;
+            return said;
+        }
+        // (looked up here, where one undo goes at a time: of two presses at
+        // once the first says its outcome in all of them. /undo that undid
+        // nothing leaves the button)
+        if (pressed or said.did != .nothing) if (c.log.key) |*key| {
+            var buf: [48]u8 = undefined;
+            const data = undo_mod.data(&buf, key, rid);
+            said.desk = c.desk_history.withButton(a, data) catch &.{};
+            said.there = c.takeUndos(a, data);
+        };
+        return said;
     }
 
     /// `/undo [RUN]`: takes back run RUN's changes, or those of the newest
     /// run with changes in this conversation.
     fn undoCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
         const rid: ?u64 = if (rest.len == 0) null else std.fmt.parseInt(u64, rest, 10) catch return "Use /undo, or /undo RUN with a run's number (its message's Undo, or /undo RUN in the terminal, names it).";
-        return (try c.undoRun(a, conv, rid, false)).text;
+        const got = try c.undoRun(a, conv, rid, false);
+        c.undoneThere(a, got, null);
+        return got.text;
     }
 
     // ---- the inbox ----
@@ -5969,6 +6183,8 @@ pub const Core = struct {
         core: *Core,
         flag: *std.atomic.Value(bool),
         conv: []const u8 = "main",
+        /// It is `conv`'s own turn that asks: the next message there waits for it.
+        turn: bool = false,
 
         /// Whether the run that asks `q` was stopped: its own flag, or the
         /// run's that asks through this.
@@ -6031,6 +6247,11 @@ pub const Core = struct {
             waited = true;
             c.io.sleep(.fromMilliseconds(50), .awake) catch {};
         };
+        if (ca.turn) {
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            if (c.inbox.find(id)) |it| it.turn = true;
+        }
         // a part or its buttons that did not get through: the owner would
         // answer what they did not see, so nothing is allowed
         if (!c.showItem(id, null)) {
@@ -6095,6 +6316,7 @@ pub const Core = struct {
         const it = try c.inbox.add(.{
             .kind = kind,
             .by = q.who.by,
+            .by_hand = q.who.by_hand,
             .agent = q.who.agent,
             .rid = if (q.rid != 0) q.rid else null,
             .run = if (q.label.len > 0) q.label else null,
@@ -6137,7 +6359,7 @@ pub const Core = struct {
 
     /// An item's title for its log lines; null once a private item's is gone.
     fn logTitle(it: *const inbox_mod.Item) ?[]const u8 {
-        return if (it.hidden == null) it.title else null;
+        return if (it.titleGone()) null else it.title;
     }
 
     fn logClosed(c: *Core, it: *const inbox_mod.Item) void {
@@ -6155,7 +6377,8 @@ pub const Core = struct {
     }
 
     /// The run's reply once its item closed (a private item's texts go once
-    /// it is read); null while it is open.
+    /// it is read, as does what was given for a secret); null while it is
+    /// open.
     fn replyOf(c: *Core, a: std.mem.Allocator, id: u64) ?agent.Reply {
         const eql = std.mem.eql;
         c.inbox.mutex.lockUncancelable(c.io);
@@ -6177,11 +6400,10 @@ pub const Core = struct {
             },
             // the owner's words, or a question's chosen label
             .text = a.dupe(u8, ans.text orelse if (eql(u8, it.kind, "question")) it.choiceLabel(key) orelse "" else "") catch "",
+            .secret = it.asksSecret(),
         };
-        if (it.private) {
-            c.inbox.hide(it);
-            c.saveInbox();
-        }
+        c.inbox.hide(it);
+        if (c.inbox.hid) c.saveInbox();
         return reply;
     }
 
@@ -6342,7 +6564,8 @@ pub const Core = struct {
         const a = arena.allocator();
         c.inbox.mutex.lockUncancelable(c.io);
         defer c.inbox.mutex.unlock(c.io);
-        var any = false;
+        // (what the file still had of closed ones goes too)
+        var any = c.inbox.hid;
         for (c.inbox.items.items) |it| {
             if (it.status != .open or !it.isRun()) continue;
             const closed = c.closeLocked(a, it, .void, .{ .text = restarted_why, .at = c.now(), .via = .harness });
@@ -6492,9 +6715,10 @@ pub const Core = struct {
     }
 
     /// main's pointer to a question filed in `topic`: "Waiting on you in
-    /// Errands: TITLE." (the topic's title a link; the item's title text).
+    /// Errands: TITLE." (the topic's title a link; the item's title text,
+    /// without a workflow's "[NAME#N] ", which the item itself has).
     fn pointerLine(c: *Core, a: std.mem.Allocator, topic: []const u8, title_in: []const u8) !Linked {
-        const title = std.mem.trim(u8, c.fillLinks(a, title_in), " \t\r\n");
+        const title = std.mem.trim(u8, c.fillLinks(a, untagged(title_in)), " \t\r\n");
         var l: Linked = .{};
         try l.text(a, "Waiting on you in ");
         try l.topic(c, a, topic);
@@ -7612,12 +7836,14 @@ pub const Core = struct {
             defer c.inbox.mutex.unlock(c.io);
             if (c.inbox.findSkip(skip)) |it| {
                 it.count += 1;
+                if (!s.who.by_hand) it.by_hand = false;
                 c.saveInbox();
                 return it.id;
             }
             const it = try c.inbox.add(.{
                 .kind = "skipped",
                 .by = s.who.by,
+                .by_hand = s.who.by_hand,
                 .agent = s.who.agent,
                 .rid = if (s.rid != 0) s.rid else null,
                 .run = s.label,
@@ -7732,11 +7958,31 @@ pub const Core = struct {
     /// `/answer ID TEXT`: the text answer to item ID.
     fn answerCommand(c: *Core, a: std.mem.Allocator, rest: []const u8, via: inbox_mod.Via) ![]const u8 {
         const usage = "Use /answer ID TEXT: the item's number, then your words.";
-        var words = std.mem.tokenizeAny(u8, rest, " \t");
-        const id = std.fmt.parseInt(u64, words.next() orelse return usage, 10) catch return usage;
-        const text = std.mem.trim(u8, words.rest(), " \t");
-        if (text.len == 0) return usage;
-        return c.tookText(a, id, c.answerItem(id, "", text, via));
+        const w = util.splitWord(rest);
+        const id = std.fmt.parseInt(u64, w.word, 10) catch return usage;
+        if (w.rest.len == 0) return usage;
+        return c.tookText(a, id, c.answerItem(id, "", w.rest, via));
+    }
+
+    /// `/answer`'s words `rest`, sent in `conv`, as the log and the desk's
+    /// echo in Telegram show them: without the answer where that
+    /// conversation is private, or the item, or the item asks for a secret;
+    /// so too where no item has the number, or no number comes first (a
+    /// slip of it, whatever it was meant for).
+    fn answerShown(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) []const u8 {
+        const w = util.splitWord(rest);
+        if (w.word.len == 0) return rest;
+        const id = std.fmt.parseInt(u64, w.word, 10) catch return "(withheld)";
+        if (w.rest.len == 0) return rest;
+        const private = c.convPrivate(conv);
+        const keep = private or keep: {
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            const it = c.inbox.find(id) orelse break :keep true;
+            break :keep it.private or it.asksSecret();
+        };
+        if (!keep) return rest;
+        return std.fmt.allocPrint(a, "{s} (withheld)", .{w.word}) catch "(withheld)";
     }
 
     /// `/inbox`: a line per open item, oldest first, each with a Show
@@ -8534,7 +8780,9 @@ pub const Core = struct {
         c.findBrowser();
         c.findOcr();
         c.stopMcp();
-        c.startMcp();
+        c.secrets_fresh = true;
+        c.startMcp(null);
+        c.secrets_fresh = false;
         // Home Assistant's conversation agent: with `harness run` only
         if (std.mem.eql(u8, c.role, "run")) c.startVoiceAgent();
         if (std.mem.eql(u8, c.role, "run")) c.startPhone();
@@ -8733,10 +8981,13 @@ pub const Core = struct {
     /// `start_seconds`; one that fails is noted and skipped, and tried
     /// again in the background (`mcpKeeper`). A section that doesn't read
     /// is noted with its line; the others start. /stop and a signal cut
-    /// the starts short.
-    fn startMcp(c: *Core) void {
+    /// the starts short. `kept`: mcp.ini as it was read before, not the
+    /// file.
+    fn startMcp(c: *Core, kept: ?[]const u8) void {
         c.mcp_starting.store(true, .release);
         defer c.mcp_starting.store(false, .release);
+        // the secrets are read below: a token renewed until now is among them
+        c.mail_token_owed.store(false, .release);
         {
             c.mcp_mutex.lockUncancelable(c.io);
             defer c.mcp_mutex.unlock(c.io);
@@ -8756,7 +9007,8 @@ pub const Core = struct {
         c.mcp_note = "";
         c.mcp_warn = "";
         const a = c.mcp_arena.allocator();
-        const text = Io.Dir.cwd().readFileAlloc(c.io, c.paths.mcp, a, .limited(1 << 20)) catch return;
+        const text = if (kept) |x| a.dupe(u8, x) catch return else Io.Dir.cwd().readFileAlloc(c.io, c.paths.mcp, a, .limited(1 << 20)) catch return;
+        c.mcp_text = text;
         const read = mcpSections(a, text) catch return;
         const cfgs = read.cfgs;
         c.mcp_cfgs = cfgs;
@@ -8775,10 +9027,9 @@ pub const Core = struct {
         defer c.unregister(&flag);
         const starts = a.alloc(McpStart, cfgs.len) catch return;
         const threads = a.alloc(?std.Thread, cfgs.len) catch return;
-        const began = Io.Clock.awake.now(c.io).nanoseconds;
+        // every secret first: a store may ask the owner, and the time that
+        // question stands is no server's
         for (cfgs, starts, threads) |sc, *st, *th| {
-            const limit_ms: u32 = if (c.mcp_start_ms > 0) @min(c.mcp_start_ms, sc.start_seconds * 1000) else sc.start_seconds * 1000;
-            const deadline = began + @as(i96, limit_ms) * std.time.ns_per_ms;
             st.* = .{ .core = c, .cfg = sc, .stop = &flag };
             th.* = null;
             const values = a.alloc([]const u8, sc.secrets.len) catch {
@@ -8803,7 +9054,9 @@ pub const Core = struct {
                 } } },
                 .signin => {
                     var nb: [40]u8 = undefined;
-                    const signed = if (c.store) |store| (store.get(c.io, a, mcp.signinSecret(&nb, sc.name)) catch null) != null else false;
+                    const held = mcp.signinSecret(&nb, sc.name);
+                    const read_now = c.secrets_fresh and c.secrets.get(held) != null;
+                    const signed = if (c.store) |store| read_now or (store.get(c.io, a, held) catch null) != null else false;
                     if (!signed) {
                         st.skipped = std.fmt.allocPrint(a, "not signed in (harness mcp login {s})", .{sc.name}) catch "not signed in";
                         continue;
@@ -8813,6 +9066,12 @@ pub const Core = struct {
                 else => {},
             }
             st.values = values;
+        }
+        const began = Io.Clock.awake.now(c.io).nanoseconds;
+        for (cfgs, starts, threads) |sc, *st, *th| {
+            if (st.skipped != null) continue;
+            const limit_ms: u32 = if (c.mcp_start_ms > 0) @min(c.mcp_start_ms, sc.start_seconds * 1000) else sc.start_seconds * 1000;
+            const deadline = began + @as(i96, limit_ms) * std.time.ns_per_ms;
             st.dir = c.mcpDir(a, sc.name) catch |e| {
                 st.skipped = std.fmt.allocPrint(a, "did not start (its folder: {s})", .{@errorName(e)}) catch "did not start";
                 continue;
@@ -8891,6 +9150,7 @@ pub const Core = struct {
             note.print(a, "{s} ({d} tools)\n{s}{s}", .{ name, offer.tools.len, offer.notes, env_warn }) catch {};
             warn.appendSlice(a, offer.notes) catch {};
             c.log.write(.config, false, .{ .event = "mcp started", .server = name, .tools = offer.tools.len, .notes = offer.notes }) catch {};
+            if (kept != null and std.mem.eql(u8, name, "mail") and c.mailTokenGiven(a, st)) c.log.write(.config, false, .{ .event = "mail token in use" }) catch {};
         }
         // caps and budgets of before: read past, said
         const retired = mcp.retiredNote(a, cfgs) catch "";
@@ -8900,6 +9160,8 @@ pub const Core = struct {
         c.mcp_note = note.items;
         c.mcp_warn = warn.items;
         c.mcp_retry = retry.items;
+        // harness's own restart, cut by a /stop: mailmcp may be down, and its token still owed
+        if (kept != null and flag.load(.acquire)) c.mail_token_owed.store(true, .release);
         c.mcp_keeper_stop.store(false, .release);
         c.mcp_keeper = std.Thread.spawn(.{}, mcpKeeper, .{c}) catch null;
     }
@@ -9542,33 +9804,60 @@ pub const Core = struct {
         return c.providers.client(c.gpa, c.io, value, max_tokens);
     }
 
-    /// Where the providers' keys come from: omnigate's read at start (as
-    /// in 0.3), the others read at start or, stored since, now.
-    fn keyLookup(c: *Core) model.KeyLookup {
-        return .{ .ctx = c, .get = providerKey };
+    /// Where the providers' keys come from: the ones read at start
+    /// (omnigate's only so, as in 0.3), else `added`. Never the store: this
+    /// is asked while /reload holds its locks.
+    const Keys = struct {
+        at_start: Secrets,
+        /// Stored since start (`keysAdded`).
+        added: []const Secrets.Named = &.{},
+
+        fn get(k: Keys, name: []const u8) ?[]const u8 {
+            return k.at_start.get(name) orelse (Secrets{ .named = k.added }).get(name);
+        }
+
+        fn lookup(k: *const Keys) model.KeyLookup {
+            return .{ .ctx = @constCast(k), .get = of };
+        }
+
+        fn of(ctx: ?*anyopaque, a: std.mem.Allocator, provider: []const u8, secret: []const u8) ?[]const u8 {
+            const k: *const Keys = @ptrCast(@alignCast(ctx.?));
+            if (std.mem.eql(u8, provider, "omnigate")) return k.at_start.omnigate;
+            return a.dupe(u8, k.get(secret) orelse return null) catch null;
+        }
+    };
+
+    /// The keys the providers in `text` (config.ini) name that harness
+    /// didn't have at its start, from the store now. Called without a lock.
+    fn keysAdded(c: *Core, a: std.mem.Allocator, text: []const u8) []const Secrets.Named {
+        // (one that doesn't read is refused below)
+        const cfg = config.parse(a, text) catch return &.{};
+        const set = model.Providers.resolve(a, config.providerSettings(cfg), model.no_keys) catch return &.{};
+        var out: std.ArrayList(Secrets.Named) = .empty;
+        // (the first two: whether one of them is used with no provider set up)
+        const auto = [_][]const u8{ "anthropic", "openai" };
+        for (0..auto.len + set.list.len) |i| {
+            const p = if (i < auto.len) null else &set.list[i - auto.len];
+            if (p) |x| if (x.auth == .none or std.mem.eql(u8, x.name, "omnigate")) continue;
+            const name = if (p) |x| x.key_name else auto[i];
+            if (c.secrets.get(name) != null or (Secrets{ .named = out.items }).get(name) != null) continue;
+            const v = c.secretValue(a, name) orelse continue;
+            out.append(a, .{ .name = name, .value = v }) catch return out.items;
+        }
+        return out.items;
     }
 
-    /// Whether a key named `name` was read at start or is stored now.
-    fn keyAt(c: *Core, a: std.mem.Allocator, name: []const u8) bool {
-        if (c.secrets.get(name) != null) return true;
-        const st = c.store orelse return false;
-        return (st.get(c.io, a, name) catch null) != null;
-    }
-
-    fn providerKey(ctx: ?*anyopaque, a: std.mem.Allocator, provider: []const u8, secret: []const u8) ?[]const u8 {
-        const c: *Core = @ptrCast(@alignCast(ctx.?));
-        if (std.mem.eql(u8, provider, "omnigate")) return c.secrets.omnigate;
-        return c.secretValue(a, secret);
-    }
-
-    /// A stored secret for an MCP server or a provider: one read at start,
-    /// else from the store now (a secret added since, picked up by
-    /// /reload), which is then masked like the others. Null when none is
-    /// stored.
+    /// A stored secret for an MCP server or a provider: from the store
+    /// now (one added or changed since harness started, a mail sign-in's
+    /// renewed token), which is then masked like the others; the one read
+    /// at start only while harness starts, and when the store has none.
+    /// When the store can't be read, the newest one harness has had. Null
+    /// when none is stored.
     fn secretValue(c: *Core, a: std.mem.Allocator, name: []const u8) ?[]const u8 {
-        if (c.secrets.get(name)) |v| return v;
-        const st = c.store orelse return null;
-        const v = (st.get(c.io, a, name) catch null) orelse return null;
+        const st = c.store orelse return c.secrets.get(name);
+        if (c.secrets_fresh) if (c.secrets.get(name)) |v| return v;
+        const read = st.get(c.io, a, name) catch return c.masks.newest(name) orelse c.secrets.get(name);
+        const v = read orelse return c.secrets.get(name);
         // never handed to a server unless it is masked from now on
         c.masks.add(name, v) catch return null;
         return v;
@@ -9607,6 +9896,7 @@ pub const Core = struct {
         c.mcp_tools = &.{};
         c.mcp_names = &.{};
         c.mcp_cfgs = &.{};
+        c.mcp_text = "";
         c.mcp_retry = &.{};
         c.mcp_note = "";
         c.mcp_warn = "";
@@ -9674,7 +9964,7 @@ pub const Core = struct {
         // the owner's place: counted toward its definition's, never waited for
         c.helper_pool.takeAlways(c.io, def.name);
         defer c.helper_pool.give(c.io, def.name);
-        var ask: ChatAsk = .{ .core = c, .flag = flag, .conv = conv };
+        var ask: ChatAsk = .{ .core = c, .flag = flag, .conv = conv, .turn = true };
         // its model: [model] model on the chat's client, or the one it
         // names on a client of that model's provider
         var def_client: ?model.Client = null;
@@ -10404,7 +10694,7 @@ pub const Core = struct {
     fn runIn(c: *Core, client: *model.Client, label: []const u8, who: who_mod.Who, conv: []const u8, flag: *std.atomic.Value(bool)) agent.Run {
         var run = c.runAs(client, label, who, flag);
         run.conversation = conv;
-        run.by_hand = who.unattended() and (job_by_hand or c.byHand());
+        run.who.by_hand = who.unattended() and (job_by_hand or c.byHand());
         c.convs.mutex.lockUncancelable(c.io);
         defer c.convs.mutex.unlock(c.io);
         var others = who_mod.isHousehold(who.by);
@@ -10456,6 +10746,16 @@ pub const Core = struct {
         c.persona_mutex.lockUncancelable(c.io);
         defer c.persona_mutex.unlock(c.io);
         return persona_mod.reminder(c.persona.p);
+    }
+
+    /// What the agent is called in harness's own sentences: its name, or
+    /// "the agent" when it has none. (The personas there were are kept, so
+    /// the name stays readable.)
+    fn agentName(c: *Core) []const u8 {
+        c.persona_mutex.lockUncancelable(c.io);
+        defer c.persona_mutex.unlock(c.io);
+        const name = c.persona.name();
+        return if (name.len > 0) name else "the agent";
     }
 
     fn freePersona(c: *Core) void {
@@ -11327,6 +11627,7 @@ pub const Core = struct {
             const it = c.inbox.add(.{
                 .kind = "delivery",
                 .by = d.who.by,
+                .by_hand = d.who.by_hand,
                 .agent = d.who.agent,
                 .rid = if (d.rid != 0) d.rid else null,
                 .run = if (d.label.len > 0) d.label else null,
@@ -12326,8 +12627,8 @@ pub const Core = struct {
         if (eql(u8, word, "add")) {
             if (arg.len == 0) return usage;
             const checked = try c.checkSection(a, arg);
-            if (checked.why) |why| return why;
-            if (try c.addTrigger(a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return why;
+            if (checked.why) |why| return asSentence(a, why);
+            if (try c.addTrigger(a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return asSentence(a, why);
             return std.fmt.allocPrint(a, "Added {s}: {s}", .{ checked.name, checked.reading });
         }
         if (!(eql(u8, word, "rm") or eql(u8, word, "pause") or eql(u8, word, "resume") or eql(u8, word, "run") or eql(u8, word, "test"))) {
@@ -13507,7 +13808,7 @@ pub const Core = struct {
         c.register(&flag, tr.agent);
         defer c.unregister(&flag);
         var run = c.runIn(&client, try std.fmt.allocPrint(a, "trigger {s}", .{tr.name}), .{ .by = by, .agent = "" }, tr.to, &flag);
-        run.by_hand = by_hand;
+        run.who.by_hand = by_hand;
         const m = mt orelse {
             try run.logRun(.trigger, false, .{ .name = tr.name, .event = "not announced", .why = if (tr.speakers == .here) here_mod.off_why else "no MCP server offers announce" });
             return;
@@ -14131,10 +14432,8 @@ pub const Core = struct {
     fn hideItem(c: *Core, id: u64) void {
         c.inbox.mutex.lockUncancelable(c.io);
         defer c.inbox.mutex.unlock(c.io);
-        const it = c.inbox.find(id) orelse return;
-        if (!it.private or it.status == .open or it.hidden != null) return;
-        c.inbox.hide(it);
-        c.saveInbox();
+        c.inbox.hide(c.inbox.find(id) orelse return);
+        if (c.inbox.hid) c.saveInbox();
     }
 
     /// An open item a step's label waits on (made before a crash let the
@@ -14529,6 +14828,7 @@ pub const Core = struct {
         return .{
             .now = c.now(),
             .zone = c.zone(),
+            .agent = c.agentName(),
             .workspace = c.workspace,
             .guests = guests.items,
             .fetch = .{ .ctx = c, .get = caseFetch },
@@ -16765,7 +17065,9 @@ pub const Core = struct {
         var out: std.ArrayList(u8) = .empty;
         for (heads.items) |h| {
             try out.print(a, "{s} (started by {s}){s}{s}", .{ h.name, h.start, if (h.about.len > 0) ": " else "", util.cut(h.about, 200) });
-            if (h.saved.len > 0) try out.print(a, "; {s}", .{h.saved});
+            // (the file's "saved by WHO TIME …": its time as /agents says it)
+            const by = "saved by ";
+            if (std.mem.startsWith(u8, h.saved, by)) try out.print(a, "; " ++ by ++ "{s}", .{try savedText(a, h.saved[by.len..], c.zone())}) else if (h.saved.len > 0) try out.print(a, "; {s}", .{h.saved});
             try out.append(a, '\n');
             for (going.items) |g| if (std.mem.eql(u8, g.name, h.name)) try out.print(a, "  #{d} {s}\n", .{ g.n, g.line });
             const line = (try c.wfDir(a, h.name)).loadLine(a) catch &.{};
@@ -16815,8 +17117,10 @@ pub const Core = struct {
         var lines = std.mem.splitScalar(u8, j, '\n');
         while (lines.next()) |line| {
             const v = jv.parse(a, line) orelse continue;
+            // (the journal's stamps are UTC)
             const at = jv.str(jv.get(v, "at")) orelse "";
-            try out.print(a, "{s} {s}", .{ if (at.len >= 16) at[11..16] else at, jv.str(jv.get(v, "event")) orelse "" });
+            var sb: [20]u8 = undefined;
+            try out.print(a, "{s} {s}", .{ if (util.parseIso(at)) |secs| localStamp(&sb, secs, c.zone())[11..16] else at, jv.str(jv.get(v, "event")) orelse "" });
             const step = jv.str(jv.get(v, "step")) orelse "";
             if (step.len > 0) try out.print(a, " {s} ({d})", .{ step, jv.int(jv.get(v, "try")) orelse 0 });
             if (jv.boolean(jv.get(v, "ok"))) |ok| try out.appendSlice(a, if (ok) ": ok" else ": failed");
@@ -16826,27 +17130,45 @@ pub const Core = struct {
         return out.items;
     }
 
+    /// `/workflow`'s words, read once for both: what the command does, and
+    /// what the log keeps of them (workflowLoggedArgs).
+    const WfWords = union(enum) {
+        usage,
+        start: struct { name: []const u8, text: []const u8 },
+        stop: []const u8,
+        again: []const u8,
+        rm: []const u8,
+        show: []const u8,
+
+        fn of(rest_in: []const u8) WfWords {
+            const w = util.splitWord(rest_in);
+            const word = w.word;
+            const arg = w.rest;
+            const eql = std.mem.eql;
+            if (word.len == 0) return .usage;
+            // (as /goal and /trigger say it; "run" alone may be a workflow's name)
+            if (eql(u8, word, "start") or (eql(u8, word, "run") and arg.len > 0)) {
+                if (arg.len == 0) return .usage;
+                const x = util.splitWord(arg);
+                return .{ .start = .{ .name = x.word, .text = x.rest } };
+            }
+            if (eql(u8, word, "stop")) return if (arg.len == 0) .usage else .{ .stop = arg };
+            if (eql(u8, word, "resume")) return if (arg.len == 0) .usage else .{ .again = arg };
+            if (eql(u8, word, "rm")) return if (arg.len == 0) .usage else .{ .rm = arg };
+            return if (arg.len > 0) .usage else .{ .show = word };
+        }
+    };
+
     /// `/workflow start|stop|resume|rm …`, or `/workflow NAME[#N]`.
     fn workflowCommand(c: *Core, a: std.mem.Allocator, rest: []const u8, via: inbox_mod.Via) ![]const u8 {
-        const usage = "Use /workflow NAME or NAME#N, /workflow start NAME [text], /workflow stop NAME#N or NAME, /workflow resume NAME#N, /workflow rm NAME.";
-        if (rest.len == 0) return usage;
-        const sp = std.mem.indexOfAny(u8, rest, " \t") orelse rest.len;
-        const word = rest[0..sp];
-        const arg = std.mem.trim(u8, rest[sp..], " \t");
-        const eql = std.mem.eql;
-        if (eql(u8, word, "start")) {
-            if (arg.len == 0) return usage;
-            const nsp = std.mem.indexOfAny(u8, arg, " \t\r\n") orelse arg.len;
-            const name = arg[0..nsp];
-            const text = std.mem.trim(u8, arg[nsp..], " \t\r\n");
-            return c.startText(a, name, try c.startInstance(a, name, .{ .at = c.now(), .by = "owner", .input = text }));
-        }
-        if (eql(u8, word, "stop")) return if (arg.len == 0) usage else c.stopInstances(a, arg, "owner");
-        if (eql(u8, word, "resume")) return if (arg.len == 0) usage else c.resumeInstance(a, arg, via);
-        if (eql(u8, word, "rm")) return if (arg.len == 0) usage else c.removeWorkflow(a, arg, "owner");
-        if (arg.len > 0) return usage;
-        if (std.mem.indexOfScalar(u8, word, '#') != null) return c.instanceShow(a, word);
-        return c.workflowShow(a, word);
+        return switch (WfWords.of(rest)) {
+            .usage => "Use /workflow NAME or NAME#N, /workflow start NAME [text], /workflow stop NAME#N or NAME, /workflow resume NAME#N, /workflow rm NAME.",
+            .start => |x| c.startText(a, x.name, try c.startInstance(a, x.name, .{ .at = c.now(), .by = "owner", .input = x.text })),
+            .stop => |x| c.stopInstances(a, x, "owner"),
+            .again => |x| c.resumeInstance(a, x, via),
+            .rm => |x| c.removeWorkflow(a, x, "owner"),
+            .show => |x| if (std.mem.indexOfScalar(u8, x, '#') != null) c.instanceShow(a, x) else c.workflowShow(a, x),
+        };
     }
 
     // ---- workflows: the tool's desk ----
@@ -17183,7 +17505,7 @@ pub const Core = struct {
         defer c.unregister(&flag);
         c.helper_pool.takeAlways(c.io, def.name);
         defer c.helper_pool.give(c.io, def.name);
-        var ask: ChatAsk = .{ .core = c, .flag = &flag, .conv = conv };
+        var ask: ChatAsk = .{ .core = c, .flag = &flag, .conv = conv, .turn = true };
         var def_client: ?model.Client = null;
         if (def.model.len > 0) def_client = c.modelClient(def.model, c.cfg.model.max_tokens) catch return;
         defer if (def_client) |*dc| dc.deinit();
@@ -17477,11 +17799,17 @@ pub const Core = struct {
     }
 
     /// Tick: once a minute, on a thread of its own, a look at the mail
-    /// sign-ins (mailTokens).
+    /// sign-ins (mailTokens); before that when mailmcp is owed a token and
+    /// nothing runs.
     fn mailTokensDue(c: *Core) void {
         if (c.store == null or c.restarting.load(.acquire)) return;
         const now_s = util.nowSeconds(c.io);
-        if (now_s < c.mail_tokens_next.load(.acquire)) return;
+        if (now_s < c.mail_tokens_next.load(.acquire)) {
+            if (!c.mail_token_owed.load(.acquire)) return;
+            c.queue_mutex.lockUncancelable(c.io);
+            defer c.queue_mutex.unlock(c.io);
+            if (c.somethingRuns()) return;
+        }
         if (c.mail_tokens_running.swap(true, .acq_rel)) return;
         c.mail_tokens_next.store(now_s + 60, .release);
         const th = std.Thread.spawn(.{}, mailTokensThread, .{c}) catch {
@@ -17498,18 +17826,24 @@ pub const Core = struct {
 
     /// Each mail sign-in that expires within five minutes is renewed with
     /// its refresh token; the new access token becomes the mailbox's
-    /// secret, and the MCP servers start again with it (mailmcp reads its
-    /// token at start). A renewal the provider refuses is said once.
+    /// secret, and is owed to mailmcp until it has it (mailTokenOver). A
+    /// renewal the provider refuses is said once.
     fn mailTokens(c: *Core) void {
         const st = c.store orelse return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        var changed = false;
+        defer c.mailTokenOver();
         for ([_][]const u8{ "mine", "butler" }) |box| {
             const secret = mail_mod.signinSecret(box);
             const tk = (oauth_mod.load(c.io, a, st, secret) catch null) orelse continue;
-            if (tk.expires_at == 0 or util.nowSeconds(c.io) < tk.expires_at - 300) continue;
+            if (tk.expires_at == 0) continue;
+            if (util.nowSeconds(c.io) < tk.expires_at - 300) {
+                // renewed, but not kept as the mailbox's secret then
+                const has = (st.get(c.io, a, mail_mod.tokenSecret(box)) catch null) orelse continue;
+                if (!std.mem.eql(u8, has, tk.access_token)) c.keepMailToken(st, box, tk.access_token);
+                continue;
+            }
             const ended = c.mailEndedPath(a, box) catch continue;
             const told = if (Io.Dir.cwd().statFile(c.io, ended, .{})) |_| true else |_| false;
             if (told) continue;
@@ -17523,20 +17857,58 @@ pub const Core = struct {
                     c.log.write(.config, false, .{ .event = "mail signin ended", .box = box }) catch {};
                     c.say(std.fmt.allocPrint(a, "The sign-in for {s} ended: the provider refused to renew it. Sign in again: /setup mail signin {s} google|microsoft CLIENT_ID.", .{ if (std.mem.eql(u8, box, "mine")) "your mailbox" else "the butler's mailbox", box }) catch continue);
                 },
-                .renewed => {
-                    const fresh = k.held(a) catch continue;
-                    c.masks.add(mail_mod.tokenSecret(box), fresh) catch {};
-                    st.putLong(c.io, c.gpa, mail_mod.tokenSecret(box), fresh) catch |e| {
-                        c.log.write(.config, false, .{ .event = "mail token not kept", .box = box, .why = @errorName(e) }) catch {};
-                        continue;
-                    };
-                    c.log.write(.config, false, .{ .event = "mail token renewed", .box = box }) catch {};
-                    changed = true;
-                },
+                .renewed => c.keepMailToken(st, box, k.held(a) catch continue),
             }
         }
-        // mailmcp reads its token when it starts
-        if (changed and c.mcpHas(a, "mail")) if (c.applySetup()) |why| c.log.write(.config, false, .{ .event = "mail token waits for a reload", .why = why }) catch {};
+    }
+
+    /// `box`'s renewed access token as its secret: owed to mailmcp now.
+    /// One that isn't kept is tried again at the next look.
+    fn keepMailToken(c: *Core, st: store_mod.Store, box: []const u8, fresh: []const u8) void {
+        c.masks.add(mail_mod.tokenSecret(box), fresh) catch {};
+        st.putLong(c.io, c.gpa, mail_mod.tokenSecret(box), fresh) catch |e| {
+            c.log.write(.config, false, .{ .event = "mail token not kept", .box = box, .why = @errorName(e) }) catch {};
+            return;
+        };
+        c.log.write(.config, false, .{ .event = "mail token renewed", .box = box }) catch {};
+        c.mail_token_owed.store(true, .release);
+    }
+
+    /// mailmcp reads its token when it starts: owed a renewed one, the MCP
+    /// servers start again, once nothing runs. Not a /reload: a settings
+    /// file changed by hand, mcp.ini too, waits for its own.
+    fn mailTokenOver(c: *Core) void {
+        if (!c.mail_token_owed.load(.acquire)) return;
+        const kept = blk: {
+            c.settings_mutex.lockUncancelable(c.io);
+            defer c.settings_mutex.unlock(c.io);
+            c.queue_mutex.lockUncancelable(c.io);
+            defer c.queue_mutex.unlock(c.io);
+            if (c.somethingRuns() or c.quitting.load(.acquire)) return;
+            // no mailmcp yet: it starts with the token it finds then
+            if (c.mcpCfg("mail") == null) return c.mail_token_owed.store(false, .release);
+            const text = c.gpa.dupe(u8, c.mcp_text) catch return;
+            c.restarting.store(true, .release);
+            break :blk text;
+        };
+        defer c.gpa.free(kept);
+        _ = c.restartMcp(kept) catch {};
+    }
+
+    /// Whether `st` was started with the mailboxes' secrets the store has now.
+    fn mailTokenGiven(c: *Core, a: std.mem.Allocator, st: *const McpStart) bool {
+        const store = c.store orelse return false;
+        var given = false;
+        for (st.cfg.secrets, st.values) |es, v| {
+            const token = for ([_][]const u8{ "mine", "butler" }) |box| {
+                if (std.mem.eql(u8, es.secret, mail_mod.tokenSecret(box))) break true;
+            } else false;
+            if (!token) continue;
+            const stored = (store.get(c.io, a, es.secret) catch null) orelse return false;
+            if (!std.mem.eql(u8, stored, v)) return false;
+            given = true;
+        }
+        return given;
     }
 
     const mail_token_pasted = "That looks like a password, not an address: I kept nothing of it. Delete that message, and store passwords in a terminal where harness runs: harness secret add mail-butler (or mail-mine).";
@@ -17630,7 +18002,7 @@ pub const Core = struct {
         try c.writeSetting(c.paths.rules, rules_text);
         try c.writeSetting(c.paths.config, config_text);
         c.log.write(.config, false, .{ .event = "setup mail", .butler = own != null, .mine = mine != null }) catch {};
-        if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "mail.ini, mcp.ini, rules and config.ini are written. {s}", .{why}) };
+        if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, "mail.ini, mcp.ini, rules and config.ini are written", why) };
         // your mailbox: the evening message says tomorrow's bills from now
         if (eql(u8, run, "mail mine")) Evening.refresh(c, a, evening_was);
         if (eql(u8, run, "mail setup")) return .{ .said = try std.fmt.allocPrint(a, "The butler's address is on. Write, forward or CC mail to {s}; I answer in the same thread.", .{own.?.address}) };
@@ -18477,7 +18849,7 @@ pub const Core = struct {
         _ = rules.parse(a, text) catch return "Those lines didn't read as rules (a bug: please send harness report).";
         try c.writeSetting(c.paths.rules, text);
         c.log.write(.config, false, .{ .event = "away lights", .lights = names.items.len }) catch {};
-        if (c.applySetup()) |why| return std.fmt.allocPrint(a, "rules is written. {s}", .{why});
+        if (c.applySetup()) |why| return c.notApplied(a, "rules is written", why);
         if (names.items.len == 0) return "While you're away, nothing goes on in the evening.";
         return std.fmt.allocPrint(a, "While you're away, {s} {s} on and off in the evening.", .{ try c.lightsText(a, names.items), if (names.items.len == 1) "goes" else "go" });
     }
@@ -18870,7 +19242,7 @@ pub const Core = struct {
         try c.writeSetting(c.paths.rules, rules_text);
         Io.Dir.cwd().deleteFile(c.io, try c.setupPath(a, "calendar.ini")) catch {};
         c.log.write(.config, false, .{ .event = "setup calendar", .calendars = std.mem.count(u8, text, "\n[calendar ") }) catch {};
-        if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "calendar.ini, mcp.ini and rules are written. {s}", .{why}) };
+        if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, "calendar.ini, mcp.ini and rules are written", why) };
         // the evening message reads tomorrow's first event from now
         Evening.refresh(c, a, evening_was);
         const running = for (c.mcp_tools) |m| {
@@ -19132,7 +19504,7 @@ pub const Core = struct {
         try c.writeSetting(c.paths.config, got.text.?);
         c.log.write(.config, false, .{ .event = "escalate", .value = value, .via = "setup" }) catch {};
         const said = if (steps.len == 0) "Escalation is off: an urgent alert stays with you." else try std.fmt.allocPrint(a, "Escalation is on: {s}.", .{try escalateWords(a, steps)});
-        if (c.applySetup()) |w| return .{ .said = try std.fmt.allocPrint(a, "{s} {s}", .{ said, w }) };
+        if (c.applySetup()) |w| return .{ .said = try c.notApplied(a, if (steps.len == 0) "Escalation off is written" else try std.fmt.allocPrint(a, "Escalation is written: {s}", .{try escalateWords(a, steps)}), w) };
         return .{ .said = said };
     }
 
@@ -19163,7 +19535,8 @@ pub const Core = struct {
         if (url.len == 0) url = std.mem.trim(u8, c.readOr(a, url_path), " \t\r\n");
         if (url.len == 0) url = (try butler.parseHome(a, c.readOr(a, try c.dataPath(a, "home.ini")))).url;
         if (url.len == 0) {
-            // asked: the address comes as a reply
+            // asked, once: the address comes as a reply
+            c.withdrawSetupItems(a, "setup address");
             _ = try c.addItem(.{ .kind = "setup", .run = "setup address", .conversation = conv, .title = "What is your Home Assistant's address?", .body = "What is your Home Assistant's address? Reply with it, like http://homeassistant.local:8123 (or mqtt://HOST:1883 for Zigbee2MQTT).\nIts token goes in a terminal where harness runs: harness secret add ha. Never send the token here.", .text = .answer, .expires = c.now() + 86400 });
             return "";
         }
@@ -19322,17 +19695,31 @@ pub const Core = struct {
         return std.fmt.allocPrint(a, "{s}{s}{s}\n", .{ base, if (base.len > 0) "\n\n" else "", std.mem.trimEnd(u8, lines, "\n") });
     }
 
-    /// Applies what setup wrote: /reload, tried again while something runs
-    /// (up to 20 s). Null: applied; else what to say.
+    /// What applySetup answers while something runs (notApplied puts what
+    /// was written before it).
+    const after_reload = "it applies after /reload, when nothing is running.";
+
+    /// Applies what setup wrote: /reload, tried again while something ends
+    /// (up to 20 s; not while a turn goes on: that can take minutes). Null:
+    /// applied; else why not, for notApplied.
     fn applySetup(c: *Core) ?[]const u8 {
         var tries: u32 = 0;
         while (true) : (tries += 1) {
             const r = c.reload() catch |e| return @errorName(e);
             // persona.md's note after it is no failure
             if (std.mem.startsWith(u8, r, "Settings reloaded.")) return null;
-            if (!std.mem.startsWith(u8, r, "Busy") or tries >= 80) return if (std.mem.startsWith(u8, r, "Busy")) "Written; it applies after /reload, when nothing is running." else r;
+            if (!std.mem.startsWith(u8, r, "Busy")) return r;
+            if (tries >= 80 or (tries >= 2 and c.turnGoing())) return after_reload;
             c.io.sleep(.fromMilliseconds(250), .awake) catch {};
         }
+    }
+
+    /// What was written (`what`, "Evening is written") and why it isn't
+    /// applied (applySetup's answer). With this the owner is told: the
+    /// scheduler doesn't say it again.
+    fn notApplied(c: *Core, a: std.mem.Allocator, what: []const u8, why: []const u8) ![]const u8 {
+        if (std.mem.eql(u8, why, after_reload)) c.told_settings_changed = true;
+        return std.fmt.allocPrint(a, "{s}{s} {s}", .{ what, if (std.mem.eql(u8, why, after_reload)) ";" else ".", why });
     }
 
     /// What came of a setup answer: said after the item closes, and the
@@ -19374,7 +19761,7 @@ pub const Core = struct {
             try c.writeSetting(c.paths.rules, rules_text);
             Io.Dir.cwd().deleteFile(c.io, try c.setupPath(a, "home.ini")) catch {};
             c.log.write(.config, false, .{ .event = "setup home", .devices = (try butler.parseHome(a, text)).devices.len }) catch {};
-            if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "home.ini, mcp.ini and rules are written. {s}", .{why}) };
+            if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, "home.ini, mcp.ini and rules are written", why) };
             const h = try butler.parseHome(a, text);
             const running = for (c.mcp_tools) |m| {
                 if (eql(u8, m.server.name, "home")) break true;
@@ -19396,7 +19783,7 @@ pub const Core = struct {
             try c.writeSetting(c.paths.rules, rules_text);
             Io.Dir.cwd().deleteFile(c.io, try c.setupPath(a, "car.ini")) catch {};
             c.log.write(.config, false, .{ .event = "setup car" }) catch {};
-            if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "car.ini, mcp.ini and rules are written. {s}", .{why}) };
+            if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, "car.ini, mcp.ini and rules are written", why) };
             // the evening message reads the car from now
             Evening.refresh(c, a, evening_was);
             if (!c.homeOn(a)) return .{ .said = "The car is connected. /setup home connects the home; its routines come then." };
@@ -19464,7 +19851,11 @@ pub const Core = struct {
         }
         try c.writeSetting(c.paths.rules, rules_text);
         c.log.write(.config, false, .{ .event = "routine on", .name = r.name() }) catch {};
-        if (c.applySetup()) |why| return try std.fmt.allocPrint(a, "{s} is written. {s}", .{ r.title(), why });
+        if (c.applySetup()) |why| {
+            var b: [5]u8 = undefined;
+            const at: []const u8 = if (r == .evening) meds_mod.clock(&b, butler.eveningAt(p)) else "";
+            return try c.notApplied(a, try std.fmt.allocPrint(a, "{s}{s}{s} is written", .{ r.title(), if (at.len > 0) " " else "", at }), why);
+        }
         return null;
     }
 
@@ -19752,23 +20143,25 @@ pub const Core = struct {
         return c.commandFrom(a, "main", text, .terminal);
     }
 
-    /// `/workflow`'s words as the log keeps them: a start's text is left
-    /// out when the workflow has a `private yes` step (its text may hold
-    /// `{input}`).
+    /// `/workflow`'s words as the log keeps them, by what they do (WfWords):
+    /// a start's text is left out unless the workflow is known and has no
+    /// `private yes` step (its text may hold `{input}`), and so is what
+    /// follows a word where no more than a name belongs.
     fn workflowLoggedArgs(c: *Core, a: std.mem.Allocator, rest: []const u8) []const u8 {
-        var words = std.mem.tokenizeAny(u8, rest, " \t\r\n");
-        if (!std.mem.eql(u8, words.next() orelse "", "start")) return rest;
-        const name = words.next() orelse return rest;
-        if (std.mem.trim(u8, words.rest(), " \t\r\n").len == 0) return rest;
-        const private = blk: {
-            c.settings_mutex.lockUncancelable(c.io);
-            defer c.settings_mutex.unlock(c.io);
-            for (c.wf_defs) |w| if (std.mem.eql(u8, w.name, name)) {
-                for (w.steps) |s| if (s.private) break :blk true;
-            };
-            break :blk false;
+        const name = switch (WfWords.of(rest)) {
+            .start => |x| blk: {
+                if (x.text.len == 0) return rest;
+                c.settings_mutex.lockUncancelable(c.io);
+                defer c.settings_mutex.unlock(c.io);
+                for (c.wf_defs) |w| if (std.mem.eql(u8, w.name, x.name)) {
+                    for (w.steps) |s| if (s.private) break :blk x.name;
+                    return rest;
+                };
+                break :blk x.name;
+            },
+            .stop, .again, .rm, .show => |x| if (std.mem.indexOfAny(u8, x, " \t\r\n") == null) return rest else return "(withheld)",
+            .usage => return if (std.mem.indexOfAny(u8, rest, " \t\r\n") == null) rest else "(withheld)",
         };
-        if (!private) return rest;
         return std.fmt.allocPrint(a, "start {s} (withheld)", .{name}) catch "start (withheld)";
     }
 
@@ -19779,12 +20172,13 @@ pub const Core = struct {
 
     /// `commandIn`; `via`: where the owner sent it, for an item it answers.
     fn commandFrom(c: *Core, a: std.mem.Allocator, conv: []const u8, text: []const u8, via: inbox_mod.Via) ![]const u8 {
-        var words = std.mem.tokenizeAny(u8, text, " \t");
-        const cmd = c.commandWord(words.next() orelse return "");
-        const rest = std.mem.trim(u8, words.rest(), " \t");
+        const w = util.splitWord(text);
+        if (w.word.len == 0) return "";
+        const cmd = c.commandWord(a, w.word);
+        const rest = w.rest;
         // a token pasted into /setup is not kept, in the log either
-        // nor a medication's name (Meds)
-        const logged = if (std.mem.eql(u8, cmd, "/setup") and butler.anyTokenLike(rest)) "(withheld: it looks like a token)" else if (std.mem.eql(u8, cmd, "/med")) meds_mod.loggedArgs(rest) else if (std.mem.eql(u8, cmd, "/workflow")) c.workflowLoggedArgs(a, rest) else rest;
+        // nor a medication's name (Meds), nor an answer (answerShown)
+        const logged = if (std.mem.eql(u8, cmd, "/setup") and butler.anyTokenLike(rest)) "(withheld: it looks like a token)" else if (std.mem.eql(u8, cmd, "/med") or std.mem.eql(u8, cmd, "/meds")) meds_mod.loggedArgs(rest) else if (std.mem.eql(u8, cmd, "/workflow") or std.mem.eql(u8, cmd, "/workflows")) c.workflowLoggedArgs(a, rest) else if (std.mem.eql(u8, cmd, "/answer")) c.answerShown(a, conv, rest) else rest;
         try c.log.write(.chat, c.convPrivate(conv), .{ .event = "command", .command = cmd, .args = logged });
         const eql = std.mem.eql;
         if (eql(u8, cmd, "/help") or eql(u8, cmd, "/start")) return help_text;
@@ -19897,9 +20291,9 @@ pub const Core = struct {
                 if (none) return std.fmt.allocPrint(a, "{s} is kept with no matter now: it counts whatever is talked about.", .{it.id});
                 return std.fmt.allocPrint(a, "{s} is kept with the matter \"{s}\" now.{s}", .{ it.id, it.matter, if (c.cfg.memory.by_matter == .off) " Items do not follow matters yet: harness config set memory.by_matter prefer." else "" });
             }
-            if (rest.len > 0) return (try c.mem.show(a, rest)) orelse "Use /memory: it lists what is remembered. /memory ID shows one item whole and where it came from. /memory ID matter TITLE files it with a matter.";
+            if (rest.len > 0) return (try c.mem.show(a, rest, c.zone())) orelse "Use /memory: it lists what is remembered. /memory ID shows one item whole and where it came from. /memory ID matter TITLE files it with a matter.";
             // and what the last prompt had, and why
-            return recall_mod.render(a, &c.mem, c.cfg.memory.max_bytes);
+            return recall_mod.render(a, &c.mem, c.cfg.memory.max_bytes, c.zone());
         }
         if (eql(u8, cmd, "/private")) {
             const v = config.parseBool(rest) orelse return "Use /private on or /private off.";
@@ -19997,21 +20391,23 @@ pub const Core = struct {
                 .failed => "Could not start the brief.",
             };
         }
+        // (the list's word with something after it means the one's: /task run X)
+        if (eql(u8, cmd, "/tasks") and rest.len > 0) return c.taskCommand(a, rest);
         if (eql(u8, cmd, "/tasks")) {
             var out: std.ArrayList(u8) = .empty;
             c.settings_mutex.lockUncancelable(c.io);
             defer c.settings_mutex.unlock(c.io);
             for (c.tasks) |tk| {
-                if (tk.every_minutes) |e| try out.print(a, "{s}: every {d}m", .{ tk.name, e }) else try out.print(a, "{s}: at {d:0>2}:{d:0>2}", .{ tk.name, tk.at_minutes.? / 60, tk.at_minutes.? % 60 });
+                if (tk.every_minutes) |e| try out.print(a, "{s}: every {s}", .{ tk.name, try triggers.fmtDuration(a, e * 60) }) else try out.print(a, "{s}: at {d:0>2}:{d:0>2}", .{ tk.name, tk.at_minutes.? / 60, tk.at_minutes.? % 60 });
                 const what = if (tk.say.len > 0) tk.say else if (tk.start.len > 0) try std.fmt.allocPrint(a, "starts workflow {s}", .{tk.start}) else tk.do;
                 try out.print(a, "{s}\n  {s}\n", .{ if (c.isPaused(tk.name)) " (paused)" else "", util.cut(what, 200) });
             }
             return if (out.items.len > 0) out.items else "No scheduled tasks. Add one with /task add NAME | every 15m | instruction";
         }
         if (eql(u8, cmd, "/task")) return c.taskCommand(a, rest);
-        if (eql(u8, cmd, "/triggers")) return c.triggersText(a);
+        if (eql(u8, cmd, "/triggers")) return if (rest.len == 0) c.triggersText(a) else c.triggerCommand(a, rest);
         if (eql(u8, cmd, "/trigger")) return c.triggerCommand(a, rest);
-        if (eql(u8, cmd, "/workflows")) return c.workflowsText(a);
+        if (eql(u8, cmd, "/workflows")) return if (rest.len == 0) c.workflowsText(a) else c.workflowCommand(a, rest, via);
         if (eql(u8, cmd, "/jobs")) return c.jobsText(a, null);
         if (eql(u8, cmd, "/job")) return c.jobCommand(a, rest);
         if (eql(u8, cmd, "/race")) return c.raceCommand(a, rest, via);
@@ -20039,7 +20435,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/changes")) return if (rest.len == 0) Changes.listCommand(c, a, conv) else c.changesCommand(a, rest);
         if (eql(u8, cmd, "/change")) return Changes.command(c, a, conv, rest);
         if (eql(u8, cmd, "/standing")) return Standing.command(c, a, conv);
-        if (eql(u8, cmd, "/goals")) return Goals.listCommand(c, a, conv);
+        if (eql(u8, cmd, "/goals")) return if (rest.len == 0) Goals.listCommand(c, a, conv) else Goals.command(c, a, conv, rest);
         if (eql(u8, cmd, "/goal")) return Goals.command(c, a, conv, rest);
         if (eql(u8, cmd, "/restore")) return c.restoreCommand(a, rest);
         if (eql(u8, cmd, "/undo")) return c.undoCommand(a, conv, rest);
@@ -20101,7 +20497,7 @@ pub const Core = struct {
         if (back == 0 or back > 20) return "Use /session N with N from 1 to 20.";
         const text = session.tail(c.io, a, c.paths.log, 4 << 20) catch |e| return std.fmt.allocPrint(a, "The log can't be read: {s}", .{@errorName(e)});
         const rid = (try session.lastRunIn(a, text, conv, back)) orelse return "No run here in the log's last 4 MB.";
-        return (try session.render(a, text, rid, 3500)) orelse "No run here in the log's last 4 MB.";
+        return (try session.render(a, text, rid, 3500, c.zone())) orelse "No run here in the log's last 4 MB.";
     }
 
     /// `/receipt [N]`: the signed record of a tool call (receipt.zig), as
@@ -20155,7 +20551,7 @@ pub const Core = struct {
             try out.print(a, "{s}: {s}, private {s}, ", .{ e.name, e.where(), onOff(e.isPrivate()) });
             if (e.used_s == 0) try out.appendSlice(a, "not used since harness started\n") else {
                 var tb: [20]u8 = undefined;
-                try out.print(a, "last used {s}\n", .{util.isoTime(&tb, e.used_s)});
+                try out.print(a, "last used {s}\n", .{localStamp(&tb, e.used_s, c.zone())});
             }
         }
         return out.items;
@@ -20240,7 +20636,7 @@ pub const Core = struct {
             for (c.tasks) |tk| if (std.mem.eql(u8, tk.agent, d.name)) try used.append(a, try std.fmt.allocPrint(a, "schedule {s}", .{tk.name}));
             if (used.items.len > 0) try out.print(a, "answers in {s}", .{try std.mem.join(a, ", ", used.items)}) else try out.appendSlice(a, "not picked anywhere");
             if (d.saved.len > 0)
-                try out.print(a, "; saved by {s}", .{d.saved})
+                try out.print(a, "; saved by {s}", .{try savedText(a, d.saved, c.zone())})
             else
                 try out.appendSlice(a, if (d.builtin) "; built in" else "; written by hand");
             const v = c.defs.versions(d.name);
@@ -20721,7 +21117,7 @@ pub const Core = struct {
         try out.print(a, "Snapshots of {s}:\n", .{src.name});
         for (infos) |i| {
             var tb: [20]u8 = undefined;
-            try out.print(a, "{d}  {s}  {s}", .{ i.id, util.isoTime(&tb, i.time), @tagName(i.when) });
+            try out.print(a, "{d}  {s}  {s}", .{ i.id, localStamp(&tb, i.time, c.zone()), @tagName(i.when) });
             if (i.run.len > 0) try out.print(a, "  {s} ({s}, {s})", .{ i.run, i.agent, i.by });
             try out.print(a, "  {d} file{s}, {d} changed", .{ i.files, if (i.files == 1) "" else "s", i.changed });
             if (i.label.len > 0) try out.print(a, "  \"{s}\"", .{i.label});
@@ -20808,6 +21204,8 @@ pub const Core = struct {
             else => std.fmt.allocPrint(a, "Not restored: {s}.", .{@errorName(e)}),
         };
         _ = c.snaps.prune(a, c.folderRoles()) catch {};
+        // (it may have brought an undone run's changes back)
+        c.undone = .{};
         var out: std.ArrayList(u8) = .empty;
         try out.print(a, "Restored {s} to {d}: ", .{ src.name, fi.id });
         if (r.written.len + r.deleted.len == 0) try out.appendSlice(a, "nothing differed");
@@ -20884,6 +21282,7 @@ pub const Core = struct {
         _ = try c.addItem(.{
             .kind = "copy",
             .by = d.who.by,
+            .by_hand = d.who.by_hand,
             .agent = if (d.who.agent.len > 0) d.who.agent else null,
             .rid = if (d.rid != 0) d.rid else null,
             .run = d.label,
@@ -22467,7 +22866,7 @@ pub const Core = struct {
         defer arena.deinit();
         // masked before its words are cut: half a value would pass
         const masked = c.masks.scrubAlloc(arena.allocator(), text) catch return 0;
-        const label = deskwin.runLabel(arena.allocator(), by, masked, private) catch return 0;
+        const label = deskwin.runLabel(arena.allocator(), by, masked, private, note) catch return 0;
         const said = !note and deskwin.runSaid(arena.allocator(), by, masked, private) catch return 0;
         const id = blk: {
             c.desk_mutex.lockUncancelable(c.io);
@@ -22531,6 +22930,13 @@ pub const Core = struct {
             _ = c.desk_going.swapRemove(i);
             return;
         };
+    }
+
+    /// Whether a turn goes on now.
+    fn turnGoing(c: *Core) bool {
+        c.desk_mutex.lockUncancelable(c.io);
+        defer c.desk_mutex.unlock(c.io);
+        return c.desk_going.items.len > 0;
     }
 
     fn logGoing(c: *Core, rid: u64) bool {
@@ -23476,7 +23882,7 @@ pub const Core = struct {
         // transcribed (never a command)
         // in a live session a plain command ("scroll down") is done at
         // once, said as typed: the one kind of command a recording gives
-        if (!c.phraseStart(conv, heard) and !c.liveInstant(conv, heard)) try c.queueSpoken(conv, heard);
+        if (!c.phraseStart(conv, heard) and !c.liveInstant(conv, heard)) try c.queueFromDesk(conv, heard, voice_context);
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "{\"text\":");
         try util.jsonString(&out, a, heard);
@@ -23576,6 +23982,12 @@ pub const Core = struct {
     /// sent (its Stop, its Deep research switch, a live session's Stop
     /// session): it is run and answered the same, but the desk's history
     /// does not show it as the owner's words, which they never typed.
+    /// `"answers":ID,"created":ISO`: the line by the field said that this
+    /// answers the open question ID. `"denies":ID,"created":ISO`: it said
+    /// that this denies the call ID a run waits with. What is sent does
+    /// that, or nothing: when the item doesn't take it any more, and when
+    /// words that name no item would deny a call (it opened after the page
+    /// looked), it is refused (409) and stands nowhere (`fieldRefuses`).
     fn deskSend(c: *Core, a: std.mem.Allocator, body: []const u8) !appserver.Answer {
         const v = jv.parse(a, body) orelse return deskErr(a, .bad_request, "{\"conv\":NAME,\"text\":TEXT}");
         const conv = jv.str(jv.get(v, "conv")) orelse "main";
@@ -23583,38 +23995,125 @@ pub const Core = struct {
         if (text.len == 0) return deskErr(a, .bad_request, "an empty message");
         if (text.len > 64 * 1024) return deskErr(a, .bad_request, "a message is at most 64 KB");
         if (!c.deskConv(conv)) return deskErr(a, .not_found, "no such conversation");
-        // a token pasted here isn't sent on to Telegram
-        if (c.cfg.desk.echo and !butler.anyTokenLike(text)) c.deskEcho(a, conv, text);
+        const words: FieldWords = if (text[0] == '/') .message else FieldWords.of(v);
+        if (text[0] != '/') if (c.fieldRefuses(conv, words)) |why| return deskErr(a, .conflict, why);
+        // a token pasted here isn't sent on to Telegram, nor is an answer (it isn't on the item's card either)
+        // (/answer's words neither, where the log hasn't them: answerShown)
+        if (c.cfg.desk.echo and words != .answers and !butler.anyTokenLike(text)) {
+            const w = util.splitWord(text);
+            const answer = std.mem.eql(u8, c.commandWord(a, w.word), "/answer");
+            c.deskEcho(a, conv, if (answer) std.fmt.allocPrint(a, "/answer {s}", .{c.answerShown(a, conv, w.rest)}) catch "/answer" else text);
+        }
         // (only a command can be a control's: anything else is the owner's words whatever the page says)
         const control = (jv.boolean(jv.get(v, "control")) orelse false) and text[0] == '/';
         if (!control) c.deskOwner(conv, text, "desk");
         c.desk_written.store(true, .release);
         // a live session is started at this computer: the desk's window is
-        if (std.mem.eql(u8, text, "/live") or std.mem.startsWith(u8, text, "/live ")) {
-            try c.log.write(.chat, c.convPrivate(conv), .{ .event = "command", .command = "/live", .args = std.mem.trim(u8, text["/live".len..], " \t") });
-            const reply = try c.liveCommand(a, conv, std.mem.trim(u8, text["/live".len..], " \t"), .window);
+        const first = util.splitWord(text);
+        if (std.ascii.eqlIgnoreCase(first.word, "/live")) {
+            try c.log.write(.chat, c.convPrivate(conv), .{ .event = "command", .command = "/live", .args = first.rest });
+            const reply = try c.liveCommand(a, conv, first.rest, .window);
             if (reply.len > 0) c.sayIn(conv, reply);
             return .{ .body = "{\"ok\":true}" };
         }
-        try c.textIn(conv, text, .bar);
+        switch (words) {
+            .message => try c.textIn(conv, text, .bar),
+            .answers, .denies => |it| {
+                c.touch(conv);
+                switch (c.answerItem(it.id, "", text, .bar)) {
+                    .taken => {},
+                    // (it closed in the moment since it was looked at)
+                    .closed, .unknown => c.sayIn(conv, "Not sent: " ++ question_closed ++ "."),
+                    else => |took| c.sayIn(conv, c.tookText(a, it.id, took)),
+                }
+            },
+        }
         return .{ .body = "{\"ok\":true}" };
     }
 
+    /// What the line by the desk's message field said the words sent from
+    /// it are.
+    const FieldWords = union(enum) {
+        message,
+        /// The answer to a question in words.
+        answers: Named,
+        /// The no to a call a run waits with.
+        denies: Named,
+
+        /// The item by its number and when it was made.
+        const Named = struct { id: u64, created: []const u8 };
+
+        fn of(v: std.json.Value) FieldWords {
+            const created = jv.str(jv.get(v, "created")) orelse "";
+            if (jv.int(jv.get(v, "answers"))) |n| return .{ .answers = .{ .id = @intCast(@max(n, 0)), .created = created } };
+            if (jv.int(jv.get(v, "denies"))) |n| return .{ .denies = .{ .id = @intCast(@max(n, 0)), .created = created } };
+            return .message;
+        }
+    };
+
+    const question_closed = "that question is closed";
+    const question_beside = "another question waits too. Answer it on its card.";
+
+    /// Why `words` sent in `conv` are refused (after "Not sent: "); null:
+    /// they aren't. An answer: its question must be the one open question in
+    /// words there. Not with an approval of a run there, not with a second
+    /// question in words (they could be for either), and never one that asks
+    /// for a secret: that is typed in its own field, which shows it nowhere.
+    /// A no: its call must be the one a run waits with there. A message:
+    /// none may wait there (`wordsAnswer`), unless several do.
+    fn fieldRefuses(c: *Core, conv: []const u8, words: FieldWords) ?[]const u8 {
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        var calls: usize = 0;
+        var questions: usize = 0;
+        for (c.inbox.items.items) |it| {
+            if (it.status != .open or it.settling or !std.mem.eql(u8, it.conversation, conv)) continue;
+            if (it.isRun() and std.mem.eql(u8, it.kind, "approval")) calls += 1;
+            if (it.inWordsOnly()) questions += 1;
+        }
+        const named = switch (words) {
+            .message => return if (calls == 1) "a question waits here. Read it first." else null,
+            .answers, .denies => |n| n,
+        };
+        const it = c.inbox.find(named.id) orelse return question_closed;
+        if (it.status != .open or it.settling or util.parseIso(named.created) != it.created) return question_closed;
+        if (!std.mem.eql(u8, it.conversation, conv)) return "that question isn't open in this conversation";
+        if (words == .denies) {
+            if (!it.isRun() or it.text != .reason) return "that question is answered on its card";
+            return if (calls > 1) question_beside else null;
+        }
+        if (!it.inWordsOnly() or it.asksSecret()) return "that question is answered on its card";
+        return if (calls > 0 or questions > 1) question_beside else null;
+    }
+
+    /// `{"said":TEXT}`: a press that did nothing, and why.
+    fn deskSaid(a: std.mem.Allocator, text: []const u8) !appserver.Answer {
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, "{\"said\":");
+        try util.jsonString(&out, a, text);
+        try out.append(a, '}');
+        return .{ .body = out.items };
+    }
+
     /// `POST press {"id":MESSAGE,"n":BUTTON}`: the owner presses button
-    /// `n` under the desk's message `id`, as a press in Telegram would; only
-    /// when the desk is the only way in (with Telegram, buttons are there).
+    /// `n` under the desk's message `id`, as a press in Telegram would: a
+    /// run's Undo always, any other only when the desk is the only way in
+    /// (with Telegram, those are there).
     fn deskPress(c: *Core, a: std.mem.Allocator, body: []const u8) !appserver.Answer {
         const shape = "{\"id\":MESSAGE,\"n\":BUTTON}";
         const v = jv.parse(a, body) orelse return deskErr(a, .bad_request, shape);
         const id = jv.int(jv.get(v, "id")) orelse return deskErr(a, .bad_request, shape);
         const n = jv.int(jv.get(v, "n")) orelse return deskErr(a, .bad_request, shape);
         if (id < 0 or n < 0) return deskErr(a, .bad_request, shape);
-        if (!c.alone) return deskErr(a, .conflict, "Buttons are pressed in Telegram.");
         const found = (try c.desk_history.find(a, @intCast(id))) orelse return deskErr(a, .not_found, "no such message");
         const m = found.msg;
-        if (m.chan == 0 or n >= m.buttons.len) return .{ .body = "{\"said\":\"That button is out of date.\"}" };
+        if (n >= m.buttons.len) return deskSaid(a, "That button is out of date.");
+        const data = m.buttons[@intCast(n)][1];
+        if (undo_mod.runOf(data) != null) return c.deskUndo(a, found, data);
+        if (!c.alone) return deskErr(a, .conflict, "Buttons are pressed in Telegram.");
+        if (m.chan == 0) return deskSaid(a, "That button is out of date.");
         const r = try c.placeOf(a, found.conv);
-        c.ownerPress(r.place.chat, r.place.thread, m.chan, m.buttons[@intCast(n)][1], m.text);
+        c.ownerPress(r.place.chat, r.place.thread, m.chan, data, m.text);
         return .{ .body = "{\"ok\":true}" };
     }
 
@@ -23739,10 +24238,12 @@ pub const Core = struct {
             for (cards) |x| if (std.mem.eql(u8, x.name, cv.name)) {
                 lately = x.lately;
                 const f = Topics.facts(c, a, x.name, x.subject, x.title, x.lately) catch break;
-                line = card_mod.overviewLine(a, f) catch "";
+                line = (card_mod.overviewLine(a, f) catch "") orelse card_mod.nothing_new;
                 if (next.len == 0 and f.next.len > 0) next = card_mod.item(a, f.next[0]) catch "";
             };
             const news = c.deskNewsAt(a, cv.name, lately) > c.deskSeenOf(cv.name);
+            // (with nothing next the mark for news stands alone)
+            if (news and std.mem.eql(u8, line, card_mod.nothing_new)) line = "";
             try out.appendSlice(a, "{\"name\":");
             try util.jsonString(&out, a, cv.name);
             try out.appendSlice(a, ",\"title\":");
@@ -24081,13 +24582,30 @@ pub const Core = struct {
         return "";
     }
 
+    /// Whether two topics' names are one: capitals and blanks aside.
+    fn sameTopic(x: []const u8, y: []const u8) bool {
+        var i: usize = 0;
+        var j: usize = 0;
+        while (true) {
+            while (i < x.len and std.ascii.isWhitespace(x[i])) i += 1;
+            while (j < y.len and std.ascii.isWhitespace(y[j])) j += 1;
+            if (i == x.len or j == y.len) return i == x.len and j == y.len;
+            if (std.ascii.toLower(x[i]) != std.ascii.toLower(y[j])) return false;
+            i += 1;
+            j += 1;
+        }
+    }
+
     /// `/topic add|rm`: a topic line of triggers.ini's first brief (a
     /// `[morning]` brief made for the first), applied at once.
     fn topicCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
         // the briefs as they are now, by their sections' lines
         const Brief = struct { name: []const u8, last: usize, topics: []const config.Topic };
         if (std.mem.startsWith(u8, rest, "add ")) {
-            const topic = config.parseTopic(a, rest[4..]) catch return "Use /topic add NAME | feed URL | search: words";
+            const topic = config.parseTopic(a, rest[4..]) catch {
+                const odd = config.topicOdd(rest[4..]) orelse return "Use /topic add NAME | feed URL | search: words";
+                return std.fmt.allocPrint(a, "“{s}” is neither a feed's address nor a search. Use /topic add NAME | feed https://… | search: words", .{util.cut(odd, 80)});
+            };
             const line = try config.formatTopic(a, topic);
             c.trig_write_mutex.lockUncancelable(c.io);
             defer c.trig_write_mutex.unlock(c.io);
@@ -24095,6 +24613,8 @@ pub const Core = struct {
             const first: ?Brief = blk: {
                 c.settings_mutex.lockUncancelable(c.io);
                 defer c.settings_mutex.unlock(c.io);
+                for (c.trig_list) |tr| if (tr.kind == .brief) for (tr.topics) |tp| if (sameTopic(tp.name, topic.name))
+                    return std.fmt.allocPrint(a, "There is a topic “{s}” already.", .{tp.name});
                 for (c.trig_list) |tr| if (tr.kind == .brief) break :blk .{ .name = try a.dupe(u8, tr.name), .last = tr.last, .topics = &.{} };
                 break :blk null;
             };
@@ -24176,15 +24696,25 @@ pub const Core = struct {
             else
                 return "Say when: every 15m, or at 07:00.";
             const section = try std.fmt.allocPrint(a, "[{s}]\n{s}\ndo = {s}", .{ name, when_line, std.mem.replaceOwned(u8, a, do, "\n", " ") catch do });
+            // a line that doesn't read is said in the words typed: they were
+            // not typed as a section
+            var d: triggers.Diag = .{};
+            _ = triggers.parse(a, section, .triggers, &d) catch |e| switch (e) {
+                error.OutOfMemory => return e,
+                error.BadTrigger => return if (std.mem.eql(u8, d.why, triggers.name_rule))
+                    std.fmt.allocPrint(a, "“{s}” can't be a task's name: {s}.", .{ util.cut(name, 80), d.why })
+                else
+                    std.fmt.allocPrint(a, "“{s}”: {s}.", .{ util.cut(if (d.line == 2) when else if (d.line == 3) do else name, 80), d.why }),
+            };
             const checked = try c.checkSection(a, section);
-            if (checked.why) |why| return why;
-            if (try c.addTrigger(a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return why;
+            if (checked.why) |why| return asSentence(a, why);
+            if (try c.addTrigger(a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return asSentence(a, why);
             try c.log.write(.config, false, .{ .event = "task added", .name = name });
             return std.fmt.allocPrint(a, "Added {s} to triggers.ini: {s}", .{ checked.name, checked.reading });
         }
         if (std.mem.startsWith(u8, rest, "rm ")) {
             const name = std.mem.trim(u8, rest[3..], " ");
-            const tr = (try c.triggerCopy(a, name)) orelse return "No task with that name.";
+            const tr = (try c.triggerCopy(a, name)) orelse return noTask(a, name);
             if (tr.kind != .schedule) return std.fmt.allocPrint(a, "{s} is a {s} trigger: /trigger rm {s}", .{ name, @tagName(tr.kind), name });
             if (try c.removeTrigger(a, name, "owner")) |why| return why;
             try c.log.write(.config, false, .{ .event = "task removed", .name = name });
@@ -24192,15 +24722,34 @@ pub const Core = struct {
         }
         if (std.mem.startsWith(u8, rest, "resume ")) {
             const name = std.mem.trim(u8, rest[7..], " ");
+            const known = try c.triggerCopy(a, name);
             c.state_mutex.lockUncancelable(c.io);
             defer c.state_mutex.unlock(c.io);
-            if (!c.paused.contains(name)) return "That task is not paused.";
+            if (!c.paused.contains(name)) {
+                const tr = known orelse return noTask(a, name);
+                if (tr.kind != .schedule) return std.fmt.allocPrint(a, "{s} is a {s} trigger: /trigger resume {s}", .{ name, @tagName(tr.kind), name });
+                return std.fmt.allocPrint(a, "The task “{s}” is not paused.", .{name});
+            }
             removeKey(c.gpa, &c.paused, name);
             c.saveRan();
             try c.log.write(.task, false, .{ .name = name, .event = "resumed" });
             return "Resumed.";
         }
-        return "Use /task add, /task rm NAME or /task resume NAME.";
+        return "Use /task add, /task rm NAME or /task resume NAME; /trigger run NAME runs one now.";
+    }
+
+    fn noTask(a: std.mem.Allocator, name: []const u8) ![]const u8 {
+        return std.fmt.allocPrint(a, "There is no task “{s}”.", .{util.cut(name, 80)});
+    }
+
+    /// Why something typed was refused, as an answer of its own: the
+    /// agent's tools say the same after "not added: ".
+    fn asSentence(a: std.mem.Allocator, why: []const u8) ![]const u8 {
+        // a setting's own name stays as it is typed ("until = …"), and so
+        // does a file's or a tool's ("goals.ini", "web/pay")
+        const sp = std.mem.indexOfScalar(u8, why, ' ') orelse why.len;
+        const s = if (std.mem.startsWith(u8, why[sp..], " = ") or std.mem.indexOfAny(u8, why[0..sp], "./") != null) why else try butler.capital(a, why);
+        return if (std.mem.endsWith(u8, s, ".")) s else std.fmt.allocPrint(a, "{s}.", .{s});
     }
 };
 
@@ -24361,6 +24910,7 @@ const WfAsker = struct {
         const id = c.addItem(.{
             .kind = "approval",
             .by = q.who.by,
+            .by_hand = q.who.by_hand,
             .agent = if (q.who.agent.len > 0) q.who.agent else null,
             .rid = if (q.rid != 0) q.rid else null,
             .run = w.label,
@@ -24417,9 +24967,17 @@ const InstRun = struct {
         return std.fmt.allocPrint(r.a, "workflow:{s}/{s}", .{ r.w.name, step }) catch "workflow";
     }
 
-    /// "[NAME#N] ", in front of its posts and items.
+    /// "[NAME#N] ", in front of its posts and items ("" with `tag no`).
     fn tag(r: *const InstRun) []const u8 {
+        if (!r.w.tag) return "";
         return std.fmt.allocPrint(r.a, "[{s}] ", .{r.id}) catch "";
+    }
+
+    /// "[NAME#N] Step STEP", where harness speaks of a step; with `tag no`
+    /// by the workflow's name, "Workflow NAME, step STEP".
+    fn stepNamed(r: *const InstRun, step: []const u8) []const u8 {
+        if (!r.w.tag) return std.fmt.allocPrint(r.a, "Workflow {s}, step {s}", .{ r.w.name, step }) catch "A step";
+        return std.fmt.allocPrint(r.a, "[{s}] Step {s}", .{ r.id, step }) catch "A step";
     }
 
     /// Writes the state (the values in it) whole, then keeps it in the list.
@@ -24528,7 +25086,8 @@ const InstRun = struct {
     fn failNoItem(r: *InstRun, why: []const u8) !void {
         try r.end(.failed, why);
         const where = if (r.c.isShared(r.w.to)) "main" else r.w.to;
-        r.c.sayIn(where, try std.fmt.allocPrint(r.a, "{s}Failed at step {s}: {s}.", .{ r.tag(), r.st.step, why }));
+        const it = if (r.w.tag) try std.fmt.allocPrint(r.a, "[{s}] Failed", .{r.id}) else try std.fmt.allocPrint(r.a, "Workflow {s} failed", .{r.w.name});
+        r.c.sayIn(where, try std.fmt.allocPrint(r.a, "{s} at step {s}: {s}.", .{ it, r.st.step, why }));
     }
 
     /// A step failed after its tries, with no `on fail`: the instance
@@ -24536,7 +25095,7 @@ const InstRun = struct {
     /// step again or stop, for 7 days.
     fn failWithItem(r: *InstRun, s: workflows.Step, why: []const u8, tries_made: u32) !void {
         const tries = if (tries_made > 1) try std.fmt.allocPrint(r.a, " after {d} tries", .{tries_made}) else "";
-        const body = try std.fmt.allocPrint(r.a, "{s}Step {s} failed{s}: {s}\nRun again runs the step again; Stop ends the instance.", .{ r.tag(), s.name, tries, util.cut(why, 2000) });
+        const body = try std.fmt.allocPrint(r.a, "{s} failed{s}: {s}\nRun again runs the step again; Stop ends the instance.", .{ r.stepNamed(s.name), tries, util.cut(why, 2000) });
         // the item first, then the state that waits on it: a crash between
         // leaves the step under way, and the next start takes the item up
         const lbl = r.label(s.name);
@@ -25152,9 +25711,9 @@ const InstRun = struct {
             }
         }
         const body = if (begun)
-            try std.fmt.allocPrint(r.a, "{s}Step {s} was under way {s} and may have been done: {s}\nRun again runs it again; Skip goes on as if it failed; Stop ends the instance.", .{ r.tag(), s.name, when, r.callText(s) })
+            try std.fmt.allocPrint(r.a, "{s} was under way {s} and may have been done: {s}\nRun again runs it again; Skip goes on as if it failed; Stop ends the instance.", .{ r.stepNamed(s.name), when, r.callText(s) })
         else
-            try std.fmt.allocPrint(r.a, "{s}Step {s} had not begun {s}.\nRun again goes on with it; Skip goes on as if it failed; Stop ends the instance.", .{ r.tag(), s.name, when });
+            try std.fmt.allocPrint(r.a, "{s} had not begun {s}.\nRun again goes on with it; Skip goes on as if it failed; Stop ends the instance.", .{ r.stepNamed(s.name), when });
         // the item first, then the state that waits on it: a crash between
         // leaves the step under way, and the next start takes the item up
         const item = r.newItem(.{
@@ -25202,8 +25761,10 @@ const InstRun = struct {
         };
     }
 
-    /// "[NAME#N STEP] ", in front of a step's gate questions.
+    /// "[NAME#N STEP] ", in front of a step's gate questions; with
+    /// `tag no` "Workflow NAME: ".
     fn askTag(r: *const InstRun, step: []const u8) []const u8 {
+        if (!r.w.tag) return std.fmt.allocPrint(r.a, "Workflow {s}: ", .{r.w.name}) catch "";
         return std.fmt.allocPrint(r.a, "[{s} {s}] ", .{ r.id, step }) catch "";
     }
 
@@ -25251,7 +25812,7 @@ const InstRun = struct {
         defer client.deinit();
         var ask = try r.asker(s);
         var run = r.stepRun(&client, s, &ask);
-        var out: Core.RunOut = .{ .core = r.c, .tag = if (r.w.tag) r.tag() else "", .agent = "", .run = &run, .subject = r.w.subject, .lately = true };
+        var out: Core.RunOut = .{ .core = r.c, .tag = r.tag(), .agent = "", .run = &run, .subject = r.w.subject, .lately = true };
         run.outbox = out.outbox();
         try run.logRun(.workflow, false, .{ .instance = r.id, .event = "step", .step = s.name, .@"try" = r.st.try_n });
         r.rid = run.rid;
@@ -25408,7 +25969,7 @@ const InstRun = struct {
                 .private = private,
             });
         } else blk: {
-            const body = try std.fmt.allocPrint(r.a, "{s}Step {s}: use this, drop it, or reply with your own version.{s}{s}", .{ r.tag(), s.name, nl, line });
+            const body = try std.fmt.allocPrint(r.a, "{s}: use this, drop it, or reply with your own version.{s}{s}", .{ r.stepNamed(s.name), nl, line });
             break :blk r.newItem(.{
                 .kind = "draft",
                 .by = r.by(s.name),
@@ -25544,6 +26105,16 @@ fn localStamp(buf: *[20]u8, secs: i64, z: zones.Zone) []const u8 {
     return buf[0..16];
 }
 
+/// "agent:main 2026-12-22T13:03:00Z (item 57)", as a helper's file has it,
+/// with the owner's time.
+fn savedText(a: std.mem.Allocator, saved: []const u8, z: zones.Zone) ![]const u8 {
+    const sp = std.mem.indexOfScalar(u8, saved, ' ') orelse return saved;
+    const end = std.mem.indexOfScalarPos(u8, saved, sp + 1, ' ') orelse saved.len;
+    const at = util.parseIso(saved[sp + 1 .. end]) orelse return saved;
+    var buf: [20]u8 = undefined;
+    return std.fmt.allocPrint(a, "{s} {s}{s}", .{ saved[0..sp], localStamp(&buf, at, z), saved[end..] });
+}
+
 /// A text's first line (an item's title).
 /// The SHA-256 (hex) of the question an approval item shows: its body
 /// without the step's tag in front (as `WfAsker.ask` hashes it).
@@ -25557,6 +26128,17 @@ fn askHash(a: std.mem.Allocator, body: []const u8, tag: []const u8) ![]const u8 
 
 fn firstLine(s: []const u8) []const u8 {
     return s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
+}
+
+/// `s` without a workflow instance's "[NAME#N] " or "[NAME#N STEP] ".
+fn untagged(s: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, s, "[")) return s;
+    const end = std.mem.indexOf(u8, s, "] ") orelse return s;
+    const id = s[1 .. std.mem.indexOfScalar(u8, s[0..end], ' ') orelse end];
+    const hash = std.mem.indexOfScalar(u8, id, '#') orelse return s;
+    if (hash == 0) return s;
+    _ = std.fmt.parseInt(u32, id[hash + 1 ..], 10) catch return s;
+    return s[end + 2 ..];
 }
 
 /// `text` with `line` after its line `n` (1-based).
@@ -28386,7 +28968,12 @@ test "pairing_code_sets_owner_once_and_expires" {
     const a = f.e.arena.allocator();
     try f.core.handleMessage(5, "/pair WRONGCOD");
     try t.expectEqual(null, f.core.owner);
-    try f.core.handleMessage(5, try std.fmt.allocPrint(a, "/pair {s}", .{code}));
+    // (a phone's keyboard makes the first letter a capital)
+    try f.core.handleMessage(5, "/Pair WRONGCOD");
+    try t.expectEqual(null, f.core.owner);
+    try f.core.handleMessage(5, try std.fmt.allocPrint(a, "/pairs {s}", .{code}));
+    try t.expectEqual(null, f.core.owner);
+    try f.core.handleMessage(5, try std.fmt.allocPrint(a, "/Pair {s}", .{code}));
     try t.expectEqual(5, f.core.owner.?);
     // the code is used up
     f.core.owner = null;
@@ -28410,7 +28997,7 @@ test "a_pair_from_another_account_is_answered_and_a_fresh_code_pairs_it" {
     // the owner runs `harness pair` and sends the code from the new account
     var buf: [8]u8 = undefined;
     const code = try newPairCode(t.io, f.core.paths, f.core.now(), &buf);
-    try f.core.handleMessage(77, try std.fmt.allocPrint(a, "/pair {s}", .{code}));
+    try f.core.handleMessage(77, try std.fmt.allocPrint(a, "/PAIR {s}", .{code}));
     try t.expectEqual(77, f.core.owner.?);
     try t.expectEqual(77, readOwner(t.io, f.core.paths.owner).?);
     try f.rec.waitFor("TO 42: This bot is now paired with another account");
@@ -28512,7 +29099,7 @@ test "an_answer_in_words_keeps_where_it_was_given" {
         const id = try f.core.addItem(.{ .kind = "approval", .by = "owner", .conversation = "main", .waiter = "run", .title = "Run a command (shell): make", .body = "Run a command (shell): make", .choices = &choices, .text = .reason, .expires = f.core.now() + 600 });
         const cmd = try std.fmt.allocPrint(a, "/answer {d} not now", .{id});
         switch (w[0]) {
-            .desk => _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"not now\"}"),
+            .desk => _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"not now\",\"denies\":{d},\"created\":\"{s}\"}}", .{ id, try deskCreated(&f, id) })),
             .desk_command => _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{cmd})),
             .telegram => try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "not now", .message_id = 900 }),
             .telegram_reply => {
@@ -30280,11 +30867,12 @@ fn waitIdle(c: *Core) void {
     while ((c.bg_active.load(.acquire) > 0 or c.away.job.load(.acquire) or c.trips.job.load(.acquire)) and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
 }
 
-/// Waits until the chat worker has ended its run too, a moment after the
-/// run's last words: a message sent before that waits, and harness says so.
-fn waitChatIdle(c: *Core) void {
+/// waitIdle, and until the chat worker is idle too: it is busy until a moment
+/// after a run's last words, and what is sent then is queued.
+fn waitWorker(c: *Core) void {
     var waited: u32 = 0;
     while (c.busy.load(.acquire) and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    waitIdle(c);
 }
 
 /// /reload once nothing is running: the chat worker clears `busy` a moment
@@ -32164,6 +32752,33 @@ test "reload_holds_no_lock_while_servers_start_and_stop_cuts_it_short" {
     try t.expect(std.mem.indexOf(u8, f.core.mcp_note, "slow: did not start (Stopped)") != null);
 }
 
+test "a_stop_during_harness_s_own_restart_of_the_servers_leaves_the_mail_token_owed" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try windowsPath(&f);
+    const a = f.e.arena.allocator();
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[mail]\ncommand = {s}\n", .{try slowServer(a, f.e.dir, "mail", 8, fake)}) });
+    // the owner's own /reload, stopped: nothing is owed
+    const own = try std.Thread.spawn(.{}, reloadQuietly, .{f.core});
+    t.io.sleep(.fromMilliseconds(300), .awake) catch {};
+    _ = f.core.stopAll();
+    own.join();
+    try expectHas(f.core.mcp_note, "mail: did not start (Stopped)");
+    try t.expect(!f.core.mail_token_owed.load(.acquire));
+    // a token renewed: harness starts the servers again by itself
+    f.core.mail_token_owed.store(true, .release);
+    const th = try std.Thread.spawn(.{}, Core.mailTokenOver, .{f.core});
+    t.io.sleep(.fromMilliseconds(300), .awake) catch {};
+    try t.expect(f.core.restarting.load(.acquire) and !f.core.mail_token_owed.load(.acquire));
+    _ = f.core.stopAll();
+    th.join();
+    try expectHas(f.core.mcp_note, "mail: did not start (Stopped)");
+    // the next look starts them once more
+    try t.expect(f.core.mail_token_owed.load(.acquire));
+}
+
 test "a_value_added_while_a_turn_runs_is_masked_in_every_tool_from_then_on" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -32284,6 +32899,165 @@ test "reload_takes_a_secret_stored_since_start_and_masks_it" {
     const req2 = try f.e.request(2);
     try t.expect(std.mem.indexOf(u8, req2, "secret=[secret:fresh-key]") != null);
     try t.expect(std.mem.indexOf(u8, req2, "fresh-mcp-value-4711") == null);
+}
+
+/// Looks at each read of the store: its name, and whether settings_mutex or
+/// queue_mutex is held then (a question of the system's store would hold up
+/// messages, /stop and the desk).
+const ReadLook = struct {
+    core: *Core,
+    a: std.mem.Allocator,
+    names: std.ArrayList([]const u8) = .empty,
+    held: usize = 0,
+    /// Written into config.ini at the read of `at`, as the owner might while the question stands.
+    at: []const u8 = "",
+    config: []const u8 = "",
+    /// How long the question about `at` stands.
+    wait_ms: u32 = 0,
+
+    fn before(ctx: *anyopaque, name: []const u8) void {
+        const l: *ReadLook = @ptrCast(@alignCast(ctx));
+        if (l.wait_ms > 0 and std.mem.eql(u8, name, l.at)) t.io.sleep(.fromMilliseconds(l.wait_ms), .awake) catch {};
+        l.names.append(l.a, l.a.dupe(u8, name) catch "?") catch {};
+        for ([_]*Io.Mutex{ &l.core.settings_mutex, &l.core.queue_mutex }) |m| {
+            // (another thread has one for a moment)
+            const free = for (0..200) |_| {
+                if (m.tryLock()) break true;
+                t.io.sleep(.fromMilliseconds(1), .awake) catch {};
+            } else false;
+            if (free) m.unlock(t.io) else l.held += 1;
+        }
+        if (l.config.len > 0 and std.mem.eql(u8, name, l.at)) {
+            Io.Dir.cwd().writeFile(t.io, .{ .sub_path = l.core.paths.config, .data = l.config }) catch {};
+            l.config = "";
+        }
+    }
+
+    fn times(l: *const ReadLook, name: []const u8) usize {
+        var n: usize = 0;
+        for (l.names.items) |x| n += @intFromBool(std.mem.eql(u8, x, name));
+        return n;
+    }
+};
+
+test "a_reload_reads_no_key_while_it_holds_its_locks" {
+    var f: Fix = undefined;
+    try f.init("[provider one]\napi = openai\nurl = http://127.0.0.1:1\n[provider two]\napi = openai\nurl = http://127.0.0.1:1\n[provider three]\napi = openai\nurl = http://127.0.0.1:1\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    for ([_][]const u8{ "one", "two", "three" }) |n| try st.put(t.io, n, try std.fmt.allocPrint(a, "key-of-now-{s}", .{n}));
+    f.core.close();
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .named = &.{
+        .{ .name = "one", .value = "key-at-start-one" },
+        .{ .name = "two", .value = "key-at-start-two" },
+        .{ .name = "three", .value = "key-at-start-three" },
+    } });
+    f.core.attach(f.rec.channel());
+    f.core.store = st;
+    var look: ReadLook = .{ .core = f.core, .a = a };
+    store_mod.test_read = .{ .ctx = &look, .before = ReadLook.before };
+    defer store_mod.test_read = null;
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    // the ones read at start are not asked for again
+    for ([_][]const u8{ "one", "two", "three" }) |n| try t.expectEqual(0, look.times(n));
+    try t.expectEqual(0, look.held);
+    try t.expectEqualStrings("key-at-start-two", f.core.providers.find("two").?.key);
+    // a provider added since, with its key: read, but before the locks
+    const old = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.config, a, .unlimited);
+    const four = try std.mem.concat(a, u8, &.{ old, "[provider four]\napi = openai\nurl = http://127.0.0.1:1\n" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = four });
+    try st.put(t.io, "four", "key-added-since-four");
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try t.expect(look.times("four") > 0);
+    try t.expectEqual(0, look.held);
+    try t.expectEqualStrings("key-added-since-four", f.core.providers.find("four").?.key);
+    // (masked from now on)
+    try t.expectEqualStrings("x [secret:four]", try f.core.masks.scrubAlloc(a, "x key-added-since-four"));
+    // config.ini changed while a read waited for the owner: its new
+    // provider has its key too
+    try st.put(t.io, "five", "key-added-since-five");
+    look.at = "four";
+    look.config = try std.mem.concat(a, u8, &.{ four, "[provider five]\napi = openai\nurl = http://127.0.0.1:1\n" });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try t.expectEqual(0, look.held);
+    try t.expectEqualStrings("key-added-since-five", f.core.providers.find("five").?.key);
+}
+
+test "a_start_takes_the_secrets_just_read_and_a_question_takes_none_of_the_servers_time" {
+    const oauth = @import("oauth.zig");
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    const program = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[mail]\ncommand = \"{s}\" --mcp\nsecret = FAKE_SECRET:mail-mine\n[two]\ncommand = \"{s}\" --mcp\n[late]\ncommand = \"{s}\" --mcp\nsecret = FAKE_SECRET:added-late\n[there]\nurl = http://127.0.0.1:1/mcp\nlogin = oauth\n", .{ program, program, program }) });
+    try st.put(t.io, "mail-mine", "app-password-of-the-start");
+    try st.put(t.io, "added-late", "app-password-added-late");
+    try oauth.save(t.io, t.allocator, st, "mcp-there", .{ .access_token = "token-there-1", .client_id = "x", .token_endpoint = "http://127.0.0.1:1/token", .resource = "http://127.0.0.1:1/mcp", .expires_at = util.nowSeconds(t.io) + 3600 });
+    f.core.close();
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .named = &.{
+        .{ .name = "mail-mine", .value = "app-password-of-the-start" },
+        .{ .name = "mcp-there", .value = "token-there-1" },
+    } });
+    f.core.attach(f.rec.channel());
+    f.core.store = st;
+    var look: ReadLook = .{ .core = f.core, .a = a };
+    store_mod.test_read = .{ .ctx = &look, .before = ReadLook.before };
+    defer store_mod.test_read = null;
+    f.core.startExtras();
+    try expectHas(try mailServerSecret(&f), "app-password-of-the-start");
+    try t.expectEqual(0, look.times("mail-mine"));
+    // (once, by the sign-in itself)
+    try t.expectEqual(1, look.times("mcp-there"));
+    // one harness had none of is looked for
+    try t.expectEqual(1, look.times("added-late"));
+    try expectHas(f.core.mcp_note, "late (3 tools)");
+    // a later start reads the store first; its question stands longer than
+    // a server has to start, and none of them is short of time for it
+    try st.put(t.io, "mail-mine", "app-password-of-now");
+    look.at = "mail-mine";
+    look.wait_ms = 3200;
+    f.core.mcp_start_ms = 3000;
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try t.expectEqual(1, look.times("mail-mine"));
+    try expectHas(f.core.mcp_note, "mail (3 tools)");
+    try expectHas(f.core.mcp_note, "two (3 tools)");
+    try expectHas(try mailServerSecret(&f), "app-password-of-now");
+}
+
+test "a_secret_the_store_cannot_read_now_is_the_newest_harness_has_not_the_one_of_its_start" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    const program = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[mail]\ncommand = \"{s}\" --mcp\nsecret = FAKE_SECRET:mail-mine\n", .{program}) });
+    f.core.close();
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .named = &.{.{ .name = "mail-mine", .value = "token-of-the-start" }} });
+    f.core.attach(f.rec.channel());
+    f.core.store = st;
+    // (a header whose parts aren't there: an error, not "none stored")
+    const broken = "#parts 2";
+    // never renewed: the one of the start
+    try st.put(t.io, "mail-mine", broken);
+    try t.expectError(error.StoreFailed, st.get(t.io, a, "mail-mine"));
+    try t.expectEqualStrings("token-of-the-start", f.core.secretValue(a, "mail-mine").?);
+    // renewed, and the store can't be read at the servers' next start
+    f.core.keepMailToken(st, "mine", "token-renewed-1");
+    try st.put(t.io, "mail-mine", broken);
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try expectHas(try mailServerSecret(&f), "token-renewed-1");
+    // the owner put an earlier one back since, and harness read it
+    try st.put(t.io, "mail-mine", "token-of-the-start");
+    try t.expectEqualStrings("token-of-the-start", f.core.secretValue(a, "mail-mine").?);
+    try st.put(t.io, "mail-mine", broken);
+    try t.expectEqualStrings("token-of-the-start", f.core.secretValue(a, "mail-mine").?);
+    // one harness never had: none
+    try st.put(t.io, "other", broken);
+    try t.expectEqual(null, f.core.secretValue(a, "other"));
 }
 
 test "folders_ini_is_guarded_watched_and_applied_on_reload" {
@@ -32780,6 +33554,37 @@ test "undo_is_refused_while_a_run_goes_and_when_too_old" {
     f.core.handleCallbackText(42, 42, 0, o.msg, o.data, "Wrote o.\n\nChanged 1 file in notes/.");
     try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: Wrote o.\n\nChanged 1 file in notes/.\n\nToo old to undo: its snapshots were pruned.", .{o.msg})));
     try t.expect(isIn(&f, notes, "o.md"));
+}
+
+test "an_undo_whose_own_snapshots_pushed_the_runs_out_is_undone_already_not_too_old" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = 2\n");
+    try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\"notes/a.md\",\"content\":\"a\"}"));
+    try f.e.script(2, model.textReply("Wrote a."));
+    f.core.chatTurn("write a");
+    const u = try undoButtonOf(&f, "Wrote a.");
+    const shown = "Wrote a.\n\nChanged 1 file in notes/.";
+    const already = try std.fmt.allocPrint(a, "Run {d} was undone before; its snapshots were pruned since.", .{u.rid});
+    // two presses, the second from before the first one's edit
+    f.core.handleCallbackText(42, 42, 0, u.msg, u.data, shown);
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: {s}\n\nUndid run {d}: removed notes/a.md.", .{ u.msg, shown, u.rid }));
+    try t.expect(!isIn(&f, notes, "a.md"));
+    const edits = f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg}));
+    f.core.handleCallbackText(42, 42, 0, u.msg, u.data, shown);
+    try f.rec.waitFor(already);
+    try t.expectEqual(edits, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg})));
+    try t.expectEqual(0, f.rec.count("Too old to undo"));
+    const cmd = try std.fmt.allocPrint(a, "/undo {d}", .{u.rid});
+    try t.expectEqualStrings(already, try f.core.command(a, cmd));
+    // taken back by /restore: that run's changes are there again
+    const back = try lineWith(&f, " takes the undo back.");
+    const restore = back[std.mem.indexOf(u8, back, "/restore notes ").?..std.mem.indexOf(u8, back, " takes the undo back.").?];
+    try expectHas(try f.core.command(a, restore), "Restored notes to ");
+    try t.expect(isIn(&f, notes, "a.md"));
+    try expectNot(try f.core.command(a, cmd), "undone before");
 }
 
 test "a_secret_typed_into_a_snapshots_label_is_masked" {
@@ -33580,7 +34385,7 @@ test "old_briefs_and_tasks_ini_move_into_triggers_ini_once" {
     try expectHas(try f.core.command(a, "/task add Bad Name | every 15m | y"), "a name takes 1 to 64 of a-z");
     try expectHas(try f.core.command(a, "/task add disk | every 15m | Check the disk."), "Added disk to triggers.ini: ");
     try t.expectEqual(3, f.core.tasks.len);
-    try expectHas(try f.core.command(a, "/task rm zig"), "No task with that name.");
+    try expectHas(try f.core.command(a, "/task rm zig"), "There is no task “zig”.");
     try t.expectEqualStrings("Added to the morning brief: Rust", try f.core.command(a, "/topic add Rust | https://r.org/f"));
     try t.expectEqual(2, f.core.briefs[0].topics.len);
     try t.expectEqualStrings("Removed.", try f.core.command(a, "/topic rm Rust"));
@@ -34530,6 +35335,13 @@ test "a_polled_money_tool_pauses_its_trigger" {
     try setTriggers(&f, "[buy]\nmcp = fake/echo {\"text\":\"x\",\"amount\":1}\nsay = {text}\n");
     _ = try f.core.pollNow("buy");
     try f.rec.waitFor("Trigger buy is paused: fake/echo moves money: it is never polled");
+    // refused by its command, a file's, a tool's and a setting's name stay
+    // as they are written
+    const a = f.e.arena.allocator();
+    try t.expectEqualStrings("fake/echo moves money: it is never polled.", try f.core.command(a, "/trigger add [pay]\nmcp = fake/echo {\"text\":\"x\",\"amount\":1}\nsay = {text}"));
+    try t.expectEqualStrings("goals.ini holds 20 goals already: /goal rm NAME makes room.", try Core.asSentence(a, "goals.ini holds 20 goals already: /goal rm NAME makes room"));
+    try t.expectEqualStrings("until = 2026-01-01 is already past.", try Core.asSentence(a, "until = 2026-01-01 is already past"));
+    try t.expectEqualStrings("The name buy is taken (triggers.ini).", try Core.asSentence(a, "the name buy is taken (triggers.ini)"));
 }
 
 test "an_mcp_resource_is_read_again_when_it_says_it_changed" {
@@ -35799,11 +36611,11 @@ test "goal_commands_add_show_pause_resume_run_rm_and_goals_ini_is_guarded" {
     try t.expectEqualStrings("Added zig: A run of main every 1 day with tools search, fetch, until 2099-01-31, nobody watching. The goal: Keep me current on Zig 0.18; what breaks my code. #1\nThe first run is due now.", added);
     try t.expectEqual(0, f.rec.count("BUTTONS"));
     try t.expectEqualStrings("", changesRecord(&f));
-    try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nevery = 5m\n"), "the section's line 3 has an error: every = 5m (every is at least 1h)");
-    try expectHas(try f.core.command(a, "/goal add\n" ++ zig_goal), "the name zig is taken (a goal in goals.ini)");
-    try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nagent = nobody\n"), "agent nobody is not defined (no agents/nobody.md)");
-    try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nuntil = 2020-01-01\n"), "until = 2020-01-01 is already past");
-    try expectHas(try f.core.command(a, "/goal add\n; added by agent:main 2026-12-08 (item 1)\n[x]\ngoal = y\n"), "leave the \"added by\" line out");
+    try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nevery = 5m\n"), "The section's line 3 has an error: every = 5m (every is at least 1h)");
+    try expectHas(try f.core.command(a, "/goal add\n" ++ zig_goal), "The name zig is taken (a goal in goals.ini).");
+    try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nagent = nobody\n"), "Agent nobody is not defined (no agents/nobody.md).");
+    try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nuntil = 2020-01-01\n"), "until = 2020-01-01 is already past.");
+    try expectHas(try f.core.command(a, "/goal add\n; added by agent:main 2026-12-08 (item 1)\n[x]\ngoal = y\n"), "Leave the \"added by\" line out");
     const shown = try f.core.command(a, "/goal zig");
     try expectHas(shown, "[zig]\ngoal = Keep me current on Zig 0.18; what breaks my code. #1\nevery = 1d\nuntil = 2099-01-31\ntools = search, fetch\n\nHarness reads it as: A run of main every 1 day");
     try expectHas(shown, "It is active. 0 runs.\nNo notes yet.");
@@ -36161,6 +36973,12 @@ fn expectHas(text: []const u8, needle: []const u8) !void {
         std.debug.print("no {s} in:\n{s}\n", .{ needle, text });
         return error.TestUnexpectedResult;
     }
+}
+
+fn expectNot(text: []const u8, needle: []const u8) !void {
+    if (std.mem.indexOf(u8, text, needle) == null) return;
+    std.debug.print("{s} is in:\n{s}\n", .{ needle, text });
+    return error.TestUnexpectedResult;
 }
 
 test "a_bad_workflow_file_is_named_and_nothing_changes" {
@@ -36941,6 +37759,37 @@ test "a_private_reminder_keeps_its_text_out_of_the_log" {
     try expectHas(lt, "\"command\":\"/workflow\",\"args\":\"start pills (withheld)\"");
     // its value is done, never its text (the state keeps {input} itself)
     try t.expectEqualStrings("done", jv.str(jv.get(jv.parse(a, (try instState(&f, "pills#1")).values), "take")).?);
+    // every way to start it, and what only looks like one
+    for ([_][]const u8{ "/workflow run pills Take the green pill.", "/workflows run pills Take the green pill.", "/Workflows start pills Take the green pill." }) |cmd| {
+        const said = try f.core.command(a, cmd);
+        try expectHas(said, "pills#");
+    }
+    for ([_][]const u8{ "/workflow Start pills Take the green pill.", "/workflow pills Take the green pill.", "/workflow start pils Take the green pill.", "/workflow stop pills Take the green pill.", "/meds add green pill at 08:00" }) |cmd|
+        _ = try f.core.command(a, cmd);
+    const lt2 = try logText(&f);
+    if (std.mem.indexOf(u8, lt2, "green pill")) |at| {
+        std.debug.print("the log holds the private text:\n{s}\n", .{lt2[std.mem.lastIndexOfScalar(u8, lt2[0..at], '\n') orelse 0 .. std.mem.indexOfScalarPos(u8, lt2, at, '\n') orelse lt2.len]});
+        return error.TestUnexpectedResult;
+    }
+    try t.expectEqual(4, std.mem.count(u8, lt2, "\"args\":\"start pills (withheld)\""));
+    // a line break between its words is as good as a blank
+    for ([_][]const u8{ "/workflow\nstart pills redpill", "/workflow start\npills\nredpill" }) |cmd| {
+        const said = try f.core.command(a, cmd);
+        // (started, or in line behind the ones going)
+        if (std.mem.indexOf(u8, said, "pills#") == null) try expectHas(said, "this start waits in line");
+    }
+    for ([_][]const u8{ "/workflow pills\nredpill", "/workflow stop\npills\nredpill", "/med\nadd redpill at 08:00", "/med\nrm\nredpill" }) |cmd| _ = try f.core.command(a, cmd);
+    const lt3 = try logText(&f);
+    try expectNot(lt3, "redpill");
+    try t.expectEqual(6, std.mem.count(u8, lt3, "\"args\":\"start pills (withheld)\""));
+    try expectHas(lt3, "\"command\":\"/med\",\"args\":\"add (withheld)\"");
+    try expectHas(lt2, "\"args\":\"start pils (withheld)\"");
+    try expectHas(lt2, "\"command\":\"/meds\",\"args\":\"add (withheld)\"");
+    // names alone stay
+    _ = try f.core.command(a, "/workflow stop pills");
+    _ = try f.core.command(a, "/workflows pills");
+    try expectHas(try logText(&f), "\"args\":\"stop pills\"");
+    try expectHas(try logText(&f), "\"command\":\"/workflows\",\"args\":\"pills\"");
 }
 
 test "a_reminder_survives_a_restart_without_saying_anything_twice" {
@@ -43002,7 +43851,7 @@ const Emergency = struct {
         _ = workflows.parse(a, "leak", with.workflow, &d) catch return error.RoutineDoesNotRead;
         try c.writeSetting(path, with.workflow);
         c.log.write(.config, false, .{ .event = "routine on", .name = "leak-fallback" }) catch {};
-        if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "The leak's fallback is written. {s}", .{why}), .offer = .next };
+        if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, "The leak's fallback is written", why), .offer = .next };
         return .{ .said = try butler.fallbackOnText(a, p), .offer = .next };
     }
 
@@ -43474,6 +44323,186 @@ test "setup_mail_signs_in_with_the_owners_own_client_and_renews" {
     try t.expectEqual(1, f.rec.count("The sign-in for your mailbox ended"));
     // the mail file a setup writes after a sign-in logs in with the token
     try t.expect(f.core.mailSignedIn(a, "mine") and !f.core.mailSignedIn(a, "butler"));
+}
+
+/// What the server `mail` was started with (`FAKE_SECRET`).
+fn mailServerSecret(f: *Fix) ![]const u8 {
+    const a = f.e.arena.allocator();
+    f.core.mcp_mutex.lockUncancelable(t.io);
+    defer f.core.mcp_mutex.unlock(t.io);
+    for (f.core.mcp_servers.items) |srv| if (std.mem.eql(u8, srv.name, "mail"))
+        return (try srv.call(a, "echo", "{\"text\":\"env\"}", &f.core.stop, 5000, 4096)).text;
+    return "";
+}
+
+/// A tick, and what it started for the mail sign-ins is over.
+fn mailTokensTick(f: *Fix) !void {
+    f.core.tick();
+    var i: usize = 0;
+    while (f.core.mail_tokens_running.load(.acquire)) : (i += 1) {
+        if (i > 1000) return error.StillRunning;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+}
+
+test "a_renewed_mail_token_is_owed_to_mailmcp_until_it_has_it" {
+    const oauth = @import("oauth.zig");
+    const fake = @import("fake.zig");
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    f.core.store = st;
+    f.e.server.mcp.setExpiresIn(3600);
+    try t.expectEqualStrings("", try f.core.command(a, try std.fmt.allocPrint(a, "/setup mail signin mine google mail-client http://127.0.0.1:{d}", .{f.e.server.port})));
+    try f.rec.waitFor("Open this link in a browser");
+    const said = try lineWith(&f, "/auth/authorize?");
+    const link = said[std.mem.indexOf(u8, said, "http://127.0.0.1").?..];
+    _ = try fake.browse(t.io, a, std.mem.trim(u8, link[0 .. std.mem.indexOfAny(u8, link, " \n") orelse link.len], " \n"), .{});
+    try f.rec.waitFor("Signed in to Google for your mailbox.");
+    const program = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[mail]\ncommand = \"{s}\" --mcp\nsecret = FAKE_SECRET:mail-mine\n", .{program}) });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    const first = (try oauth.load(t.io, a, st, "oauth-mail-mine")).?;
+    try expectHas(try mailServerSecret(&f), first.access_token);
+    f.core.poller_on = true;
+    try mailTokensTick(&f);
+    // renewed while a turn goes on: the server keeps the old one, for now
+    f.core.busy.store(true, .release);
+    Core.deskGoing(f.core, 77, true);
+    var soon = first;
+    soon.expires_at = util.nowSeconds(t.io) + 120;
+    try oauth.save(t.io, t.allocator, st, "oauth-mail-mine", soon);
+    f.core.mail_tokens_next.store(0, .release);
+    const began = Io.Clock.awake.now(t.io).nanoseconds;
+    try mailTokensTick(&f);
+    const second = (try st.get(t.io, a, "mail-mine")).?;
+    try t.expect(!std.mem.eql(u8, second, first.access_token));
+    try expectHas(try mailServerSecret(&f), first.access_token);
+    // the next minute's look finds a fresh token: the old one is still there
+    f.core.mail_tokens_next.store(0, .release);
+    try mailTokensTick(&f);
+    try expectHas(try mailServerSecret(&f), first.access_token);
+    // (nothing was waited for)
+    try t.expect(Io.Clock.awake.now(t.io).nanoseconds - began < 5 * std.time.ns_per_s);
+    // a file changed by hand meanwhile is told, and not applied by it
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}\n[desk]\navatar_size = small\n", .{f.core.readOr(a, f.core.paths.config)}) });
+    f.core.checkSettingsChanged();
+    try t.expectEqual(1, f.rec.count("The settings files changed."));
+    // the turn ends: the server has the new one at once, no minute's look needed
+    Core.deskGoing(f.core, 77, false);
+    f.core.busy.store(false, .release);
+    try mailTokensTick(&f);
+    try expectHas(try mailServerSecret(&f), second);
+    try t.expectEqual(.large, f.core.cfg.desk.avatar_size);
+    // owed no more: it isn't started again
+    const starts = std.mem.count(u8, try logText(&f), "\"event\":\"mcp started\",\"server\":\"mail\"");
+    try mailTokensTick(&f);
+    f.core.mail_tokens_next.store(0, .release);
+    try mailTokensTick(&f);
+    try t.expectEqual(starts, std.mem.count(u8, try logText(&f), "\"event\":\"mcp started\",\"server\":\"mail\""));
+    // renewed with nothing running: at once; a change by hand after it is told
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    var again = (try oauth.load(t.io, a, st, "oauth-mail-mine")).?;
+    again.expires_at = util.nowSeconds(t.io) + 120;
+    try oauth.save(t.io, t.allocator, st, "oauth-mail-mine", again);
+    f.core.mail_tokens_next.store(0, .release);
+    try mailTokensTick(&f);
+    try t.expect(!std.mem.eql(u8, second, (try st.get(t.io, a, "mail-mine")).?));
+    try expectHas(try mailServerSecret(&f), (try st.get(t.io, a, "mail-mine")).?);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}\n; by hand\n", .{f.core.readOr(a, f.core.paths.config)}) });
+    f.core.checkSettingsChanged();
+    try t.expectEqual(2, f.rec.count("The settings files changed."));
+    // renewed, but harness ended before mailmcp's secret was written: the
+    // look finds the older one there
+    try st.put(t.io, "mail-mine", first.access_token);
+    f.core.mail_tokens_next.store(0, .release);
+    try mailTokensTick(&f);
+    const last = (try oauth.load(t.io, a, st, "oauth-mail-mine")).?.access_token;
+    try t.expectEqualStrings(last, (try st.get(t.io, a, "mail-mine")).?);
+    try expectHas(try mailServerSecret(&f), last);
+    // the renewals themselves say nothing in the chat
+    try t.expectEqual(0, f.rec.count("/reload, when nothing is running"));
+}
+
+test "a_server_starts_with_the_secret_stored_now_not_the_one_read_at_harness_s_start" {
+    const oauth = @import("oauth.zig");
+    const fake = @import("fake.zig");
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    f.core.store = st;
+    f.e.server.mcp.setExpiresIn(3600);
+    try t.expectEqualStrings("", try f.core.command(a, try std.fmt.allocPrint(a, "/setup mail signin mine google mail-client http://127.0.0.1:{d}", .{f.e.server.port})));
+    try f.rec.waitFor("Open this link in a browser");
+    const said = try lineWith(&f, "/auth/authorize?");
+    const link = said[std.mem.indexOf(u8, said, "http://127.0.0.1").?..];
+    _ = try fake.browse(t.io, a, std.mem.trim(u8, link[0 .. std.mem.indexOfAny(u8, link, " \n") orelse link.len], " \n"), .{});
+    try f.rec.waitFor("Signed in to Google for your mailbox.");
+    const program = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[mail]\ncommand = \"{s}\" --mcp\nsecret = FAKE_SECRET:mail-mine\n", .{program}) });
+    // harness is started again: the token of now is read with the secrets
+    const old = try a.dupe(u8, (try st.get(t.io, a, "mail-mine")).?);
+    f.core.close();
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .named = &.{.{ .name = "mail-mine", .value = old }} });
+    f.core.attach(f.rec.channel());
+    f.core.store = st;
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try expectHas(try mailServerSecret(&f), old);
+    // an hour later: renewed, and mailmcp has the new one
+    var soon = (try oauth.load(t.io, a, st, "oauth-mail-mine")).?;
+    soon.expires_at = util.nowSeconds(t.io) + 120;
+    try oauth.save(t.io, t.allocator, st, "oauth-mail-mine", soon);
+    f.core.poller_on = true;
+    f.core.mail_tokens_next.store(0, .release);
+    try mailTokensTick(&f);
+    const fresh = (try st.get(t.io, a, "mail-mine")).?;
+    try t.expect(!std.mem.eql(u8, fresh, old));
+    try expectHas(try mailServerSecret(&f), fresh);
+    try t.expectEqual(1, std.mem.count(u8, try logText(&f), "\"event\":\"mail token in use\""));
+    // both are masked
+    try t.expect(for (try f.core.masks.snapshot(a)) |m| {
+        if (std.mem.eql(u8, m.value, old)) break true;
+    } else false);
+    try t.expect(for (try f.core.masks.snapshot(a)) |m| {
+        if (std.mem.eql(u8, m.value, fresh)) break true;
+    } else false);
+    // an app password stored anew (`harness secret add mail-mine`)
+    try st.put(t.io, "mail-mine", "app-password-of-now");
+    try t.expectEqualStrings("app-password-of-now", f.core.secretValue(a, "mail-mine").?);
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    // (what a server prints is masked by whoever asks it, not here)
+    try expectHas(try mailServerSecret(&f), "app-password-of-now");
+    // the store has none any more: the one read at the start
+    _ = try st.remove(t.io, "mail-mine");
+    try t.expectEqualStrings(old, f.core.secretValue(a, "mail-mine").?);
+    // mailmcp doesn't start with a renewed one: not said to be in use
+    soon = (try oauth.load(t.io, a, st, "oauth-mail-mine")).?;
+    soon.expires_at = util.nowSeconds(t.io) + 120;
+    try oauth.save(t.io, t.allocator, st, "oauth-mail-mine", soon);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = "[mail]\ncommand = /nowhere/mailmcp\nsecret = FAKE_SECRET:mail-mine\n" });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    f.core.mail_tokens_next.store(0, .release);
+    try mailTokensTick(&f);
+    try t.expect(!f.core.mail_token_owed.load(.acquire));
+    try t.expectEqual(2, std.mem.count(u8, try logText(&f), "\"event\":\"mail token renewed\""));
+    try t.expectEqual(1, std.mem.count(u8, try logText(&f), "\"event\":\"mail token in use\""));
+}
+
+test "what_a_setup_wrote_counts_as_told_once_its_answer_says_so" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.busy.store(true, .release);
+    Core.deskGoing(f.core, 77, true);
+    const why = f.core.applySetup().?;
+    try t.expect(!f.core.told_settings_changed);
+    try t.expectEqualStrings("Evening is written; it applies after /reload, when nothing is running.", try f.core.notApplied(a, "Evening is written", why));
+    try t.expect(f.core.told_settings_changed);
 }
 
 /// The stand-ins' home with a smoke alarm and a speaker that may announce.
@@ -44467,7 +45496,7 @@ test "a_flight_in_the_mail_goes_to_the_calendar_through_calmcps_cal_create_asked
     runWorkflows(&f);
     // calmcp's cal_create, with its own field names, asked first (no money
     // tool: a day's grant may cover it)
-    try f.rec.waitFor("BUTTONS Allow this? [1]\n[flight#1 diary] Use a connected service (calendar__cal_create): calendar/cal_create\ntitle: Flight LO 3921 Kraków – Warszawa\nend: 2026-12-04 08:10\nplace: Kraków Airport (KRK)\nstart: 2026-12-04 07:15");
+    try f.rec.waitFor("BUTTONS Allow this? [1]\nWorkflow flight: Use a connected service (calendar__cal_create): calendar/cal_create\ntitle: Flight LO 3921 Kraków – Warszawa\nend: 2026-12-04 08:10\nplace: Kraków Airport (KRK)\nstart: 2026-12-04 07:15");
     try t.expect(f.rec.buttonsWith("Allow this? [1]").?.get("day") != null);
     try t.expect(!exists(changes));
     try f.press("once");
@@ -46971,29 +48000,51 @@ const Bedtime = struct {
     fn command(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
         const line = "after it, your first message of the night gets one gentle line";
         if (rest.len == 0) {
-            const bt = c.cfg.butler.bedtime orelse return "Bedtime is off. /bedtime 23:30 sets it: " ++ line ++ ".";
+            const waits = try writtenOnly(a, c.cfg.butler.bedtime, mail_mod.fileValue(c.readOr(a, c.paths.config), "butler", "bedtime"));
+            const bt = c.cfg.butler.bedtime orelse return if (waits.len > 0) std.fmt.allocPrint(a, "Bedtime is off.{s}", .{waits}) else "Bedtime is off. /bedtime 23:30 sets it: " ++ line ++ ".";
             var b: [5]u8 = undefined;
-            return std.fmt.allocPrint(a, "Bedtime: {s}. After it, your first message of the night gets one gentle line. /bedtime off stops it.", .{meds_mod.clock(&b, bt)});
+            return std.fmt.allocPrint(a, "Bedtime: {s}. After it, your first message of the night gets one gentle line. /bedtime off stops it.{s}", .{ meds_mod.clock(&b, bt), waits });
         }
         const off = std.ascii.eqlIgnoreCase(rest, "off");
+        var want: ?u16 = null;
         const value: []const u8 = if (off) "off" else blk: {
             const m = (meds_mod.parseTimes(a, rest) catch return "Use /bedtime 23:30, or /bedtime off.");
             if (m.len != 1) return "Use /bedtime 23:30, or /bedtime off.";
+            want = m[0];
             var b: [5]u8 = undefined;
             break :blk try a.dupe(u8, meds_mod.clock(&b, m[0]));
         };
-        if (try setButler(c, a, "bedtime", value)) |why| return why;
+        const in_use = want == c.cfg.butler.bedtime;
+        // in use and in the file: nothing to write, and nothing waits
+        const same = in_use and (try writtenOnly(a, want, mail_mod.fileValue(c.readOr(a, c.paths.config), "butler", "bedtime"))).len == 0;
+        if (!same) if (try setButler(c, a, "bedtime", value, in_use)) |why| return why;
         return if (off) "Bedtime is off." else std.fmt.allocPrint(a, "Bedtime {s}: " ++ line ++ ". /bedtime off stops it.", .{value});
     }
 };
 
 /// config.ini's `[butler] KEY = VALUE`, written whole and applied; null
-/// when it is, else what to say.
-fn setButler(c: *Core, a: std.mem.Allocator, key: []const u8, value: []const u8) !?[]const u8 {
+/// when it is, or was before (`in_use`: harness goes by it already), else
+/// what to say.
+fn setButler(c: *Core, a: std.mem.Allocator, key: []const u8, value: []const u8, in_use: bool) !?[]const u8 {
     const text = try mail_mod.setKey(a, c.readOr(a, c.paths.config), "butler", key, value);
     c.writeSetting(c.paths.config, text) catch |e| return try std.fmt.allocPrint(a, "Not changed: config.ini could not be written ({s}).", .{@errorName(e)});
     c.log.write(.config, false, .{ .event = "butler setting", .key = key, .value = value }) catch {};
-    return c.applySetup();
+    if (c.applySetup()) |why| return if (in_use and std.mem.eql(u8, why, Core.after_reload)) null else try c.notApplied(a, try std.fmt.allocPrint(a, "{s} {s} is written", .{ try butler.capital(a, key), value }), why);
+    return null;
+}
+
+/// What a settings file has (`file`, a time or off) while harness still
+/// goes by `in_use`, as a sentence after the others; "" when they agree.
+fn writtenOnly(a: std.mem.Allocator, in_use: ?u16, file: []const u8) ![]const u8 {
+    var there: ?u16 = null;
+    if (file.len > 0 and !std.ascii.eqlIgnoreCase(file, "off")) {
+        const m = meds_mod.parseTimes(a, file) catch return "";
+        if (m.len != 1) return "";
+        there = m[0];
+    }
+    if (there == in_use) return "";
+    var b: [5]u8 = undefined;
+    return std.fmt.allocPrint(a, " {s} is written; {s}", .{ if (there) |m| meds_mod.clock(&b, m) else "Off", Core.after_reload });
 }
 
 /// Minute `m` (the owner's, at +01:00) of a day to come, as Unix seconds.
@@ -47897,7 +48948,7 @@ const Habits = struct {
         o.said = "yes";
         try c.habits.put(d);
         c.log.write(.config, false, .{ .event = "routine on", .name = name, .by = "habits" }) catch {};
-        if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "{s} is written. {s}", .{ name, why }) };
+        if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, try std.fmt.allocPrint(a, "{s} is written", .{name}), why) };
         return .{ .said = try habits_mod.onText(a, p) };
     }
 };
@@ -48113,12 +49164,26 @@ const Evening = struct {
     const section = "evening-at";
     const usage = "Use /evening 21:00, /evening off or /evening now.";
 
-    /// When [evening-at] runs, as triggers.ini is now; null: no such schedule.
+    /// When [evening-at] sends the evening message; null: no such schedule,
+    /// or the workflow in force isn't there or doesn't let it start it.
     fn at(c: *Core) ?u16 {
         c.settings_mutex.lockUncancelable(c.io);
         defer c.settings_mutex.unlock(c.io);
         const tr = c.findTrigger(section) orelse return null;
-        return tr.at;
+        for (c.wf_defs) |w| if (std.mem.eql(u8, w.name, name) and w.allows("schedule:" ++ section, false)) return tr.at;
+        return null;
+    }
+
+    /// The time the files have for it: [evening-at]'s, where
+    /// workflows/evening.wf lets that start it; "": none.
+    fn written(c: *Core, a: std.mem.Allocator) []const u8 {
+        const m = mail_mod.fileValue(c.readOr(a, c.paths.triggers), section, "at");
+        const path = std.fs.path.join(a, &.{ c.paths.workflows, name ++ ".wf" }) catch return m;
+        const text = Io.Dir.cwd().readFileAlloc(c.io, path, a, .limited(workflows.max_file + 1)) catch return "";
+        var diag: workflows.Diag = .{};
+        // (one that doesn't read: /reload names its line)
+        const w = workflows.parse(a, name, text, &diag) catch return m;
+        return if (w.allows("schedule:" ++ section, false)) m else "";
     }
 
     /// Whether workflows/evening.wf is read now.
@@ -48143,11 +49208,19 @@ const Evening = struct {
         if (c.poller_on) moveOld(c);
         var b: [5]u8 = undefined;
         if (rest.len == 0) {
+            const waits = try writtenOnly(a, at(c), written(c, a));
+            if (at(c) == null and waits.len > 0) return std.fmt.allocPrint(a, "The evening message is off.{s}", .{waits});
             const m = at(c) orelse return "The evening message is off. /evening 21:00 turns it on: one message about tomorrow (the first event and when to leave, the weather, the car, bills due).";
-            return std.fmt.allocPrint(a, "The evening message: at {s}. /evening now tries it; /evening off stops it.", .{meds_mod.clock(&b, m)});
+            return std.fmt.allocPrint(a, "The evening message: at {s}. /evening now tries it; /evening off stops it.{s}", .{ meds_mod.clock(&b, m), waits });
         }
         if (std.ascii.eqlIgnoreCase(rest, "now")) {
-            if (!loaded(c)) return "The evening message is off. /evening 21:00 turns it on.";
+            if (!loaded(c)) {
+                // written while something ran: not read yet
+                const file = written(c, a);
+                if (at(c) == null and (try writtenOnly(a, null, file)).len > 0)
+                    return c.notApplied(a, try std.fmt.allocPrint(a, "Evening {s} is written", .{file}), Core.after_reload);
+                return "The evening message is off. /evening 21:00 turns it on.";
+            }
             return c.startText(a, name, try c.startInstance(a, name, .{ .at = c.now(), .by = "owner", .input = "" }));
         }
         c.setup_mutex.lockUncancelable(c.io);
@@ -48198,7 +49271,8 @@ const Evening = struct {
         };
         if (refused) |why| return why;
         c.log.write(.config, false, .{ .event = "evening", .at = "off" }) catch {};
-        if (c.applySetup()) |why| return std.fmt.allocPrint(a, "triggers.ini is written. {s}", .{why});
+        // (off already, and only 21:00 waited for a /reload: nothing waits now)
+        if (c.applySetup()) |why| return if (at(c) == null and std.mem.eql(u8, why, Core.after_reload)) "The evening message is off." else c.notApplied(a, "Evening off is written", why);
         if (wf_old == null) return "The evening message is off.";
         return "The evening message is off. workflows/evening.wf stays: /evening now still sends it; /evening 21:00 turns it on again.";
     }
@@ -48351,7 +49425,7 @@ const Evening = struct {
             reads = butler.eveningReads(p);
             said.* = (try c.writeRoutine(a, .evening, p)) orelse "";
         } else if (carried != null) {
-            said.* = c.applySetup() orelse "";
+            if (c.applySetup()) |why| said.* = try c.notApplied(a, "rules is written", why);
         }
         // tonight's went already: not again (before its minute, the
         // evening due last is yesterday's: a late window goes on past
@@ -48414,8 +49488,8 @@ const Manner = struct {
     }
 
     /// The answer writes persona.md (`preset: butler`, the address; the
-    /// owner's words kept), shown first; main stays main.
-    fn answer(c: *Core, a: std.mem.Allocator, run: []const u8, conv: []const u8, key: []const u8, words: ?[]const u8) !Core.SetupDone {
+    /// owner's words kept) and says so; /persona shows it. main stays main.
+    fn answer(c: *Core, a: std.mem.Allocator, run: []const u8, _: []const u8, key: []const u8, words: ?[]const u8) !Core.SetupDone {
         const then: Core.Offer = if (std.mem.eql(u8, run, "manner")) .next else .none;
         if (std.mem.eql(u8, key, "later")) return .{ .offer = then };
         const address: ?[]const u8 = if (std.mem.eql(u8, key, "text")) blk: {
@@ -48427,8 +49501,6 @@ const Manner = struct {
         p.personality = "alfie";
         p.address = address orelse "";
         const text = try persona_mod.fileText(a, p);
-        // shown, then written
-        c.sayIn(conv, try std.fmt.allocPrint(a, "persona.md:\n\n{s}", .{text}));
         try util.writeReplace(c.io, c.paths.persona, text);
         c.loadPersona();
         util.writeReplace(c.io, try c.setupPath(a, "manner"), "asked\n") catch {};
@@ -48988,9 +50060,9 @@ test "setup_offers_the_evening_and_the_butler" {
     try f.rec.waitFor("Not done: that isn't a name I can use: reply with a name (like Alex), or tap Plainly.");
     try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, f.core.paths.persona, .{}));
     try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "Alex", .reply_to = msg });
-    try f.rec.waitFor("Very well, Alex. I answer as your butler from your next message; /persona assistant goes back.");
-    // shown, then written: persona.md, and main answers as main
-    try t.expect(f.rec.indexOf("persona.md:\n\n---\npersonality: alfie\naddress: Alex\n---\n") < f.rec.indexOf("Very well, Alex."));
+    try f.rec.waitFor("Very well, Alex. I answer as your butler from your next message; /persona shows it, /persona plain goes back.");
+    // written, and main answers as main; the file itself is not posted
+    try t.expectEqual(0, f.rec.count("persona.md:"));
     try t.expectEqualStrings("---\npersonality: alfie\naddress: Alex\n---\n", fileText(&f, f.core.paths.persona));
     try t.expect(!f.core.defs.has("butler"));
     var buf: [agents_name_max]u8 = undefined;
@@ -49009,7 +50081,7 @@ test "the_butler_preset_asks_how_to_address_you_once" {
     try t.expectEqualStrings("", try f.core.command(a, "/setup butler"));
     try f.rec.waitFor("BUTTONS I can answer you here as a butler");
     try f.press("plain");
-    try f.rec.waitFor("Very well. I answer as your butler from your next message; /persona assistant goes back.");
+    try f.rec.waitFor("Very well. I answer as your butler from your next message; /persona shows it, /persona plain goes back.");
     try t.expectEqualStrings("---\npersonality: alfie\n---\n", fileText(&f, f.core.paths.persona));
     try t.expect(!f.core.defs.has("butler"));
     // one question: nothing more is offered after it, nor again
@@ -51368,7 +52440,7 @@ const Topics = struct {
             c.log.write(.chat, false, .{ .event = "conversation added", .name = name, .thread = thread, .subject = name }) catch {};
         }
         try fileRoutines(c, a);
-        if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "The topics are made. {s}", .{why}), .offer = .next };
+        if (c.applySetup()) |why| return .{ .said = try c.notApplied(a, "The topics are made", why), .offer = .next };
         return .{ .said = "Topics are on: House, Travel, Errands, Mail and diary, and Work. Their posts go there from now on; main keeps the summaries, urgent alerts and what waits on you. /overview lists them.", .offer = .next };
     }
 
@@ -51419,7 +52491,7 @@ const Topics = struct {
         // answer; the rest come next (their own lock, outside the errands')
         var tasks: []const card_mod.Task = &.{};
         if (eql(u8, subject, "errands")) {
-            const cl = cases_mod.cardLines(&c.case_book, a);
+            const cl = cases_mod.cardLines(&c.case_book, a, c.agentName());
             tasks = cl.tasks;
             try next.appendSlice(a, cl.next);
         } else if (eql(u8, subject, "house")) {
@@ -51575,7 +52647,8 @@ const Topics = struct {
     }
 
     /// `/overview`, in main: a line per topic of the owner's chat, its
-    /// title a link, then what waits or comes next, or nothing new.
+    /// title a link, then what waits or comes next, else when the last
+    /// message came that the owner hasn't seen, else nothing new.
     fn overview(c: *Core, a: std.mem.Allocator, conv: []const u8) ![]const u8 {
         if (!std.mem.eql(u8, conv, "main")) return "Use /overview in main: it lists the topics.";
         const Row = struct { name: []const u8, subject: []const u8, title: []const u8, agent: []const u8, lately: []const conversations.Entry.Late };
@@ -51595,7 +52668,12 @@ const Topics = struct {
             if (i > 0) try out.text(a, "\n");
             try out.topic(c, a, r.name);
             try out.text(a, ": ");
-            try out.text(a, try card_mod.overviewLine(a, f));
+            // (what came since the owner looked is never called nothing new)
+            const at = c.deskNewsAt(a, r.name, r.lately);
+            try out.text(a, try card_mod.overviewLine(a, f) orelse if (at > c.deskSeenOf(r.name))
+                try std.fmt.allocPrint(a, "last message {s}.", .{try away_mod.whenText(a, at, c.now(), c.zone())})
+            else
+                card_mod.nothing_new);
             if (!std.mem.eql(u8, r.agent, "main")) try out.text(a, try std.fmt.allocPrint(a, " Answered by {s}.", .{r.agent}));
         }
         _ = try c.sendLinked(conv, out, false);
@@ -52510,9 +53588,9 @@ const Goals = struct {
         if (eql(u8, word, "add")) {
             if (arg.len == 0) return usage;
             const checked = try checkSection(c, a, arg);
-            if (checked.why) |why| return why;
+            if (checked.why) |why| return Core.asSentence(a, why);
             const at_once = startsNow(c, a, checked.goal.?);
-            if (try addSection(c, a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return why;
+            if (try addSection(c, a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return Core.asSentence(a, why);
             return std.fmt.allocPrint(a, "Added {s}: {s}{s}", .{ checked.name, checked.reading, if (at_once) "\nThe first run is due now." else "" });
         }
         if (!(eql(u8, word, "rm") or eql(u8, word, "pause") or eql(u8, word, "resume") or eql(u8, word, "run"))) {
@@ -55882,9 +56960,8 @@ test "desk_alone_a_run_that_changed_files_says_how_to_undo_it_after_a_restart" {
     for ([_][2][]const u8{ .{ "M1", "Did A." }, .{ "M2", "Did B." }, .{ "M3", "Did none." } }) |m| {
         _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{m[0]}));
         _ = try waitDesk(&f, "history", "conv=main", m[1]);
-        waitChatIdle(f.core);
+        waitWorker(f.core);
     }
-    waitIdle(f.core);
     const changed = "||Changed 1 file in notes/.";
     try t.expectEqualStrings("you: M1\nharness: Did A." ++ changed ++ "\nyou: M2\nharness: Did B." ++ changed ++ "\nyou: M3\nharness: Did none.\n", try deskSays(&f, "main"));
     const rids = try sentRuns(&f);
@@ -56234,6 +57311,968 @@ test "desk_alone_an_approval_is_answered_on_the_desk" {
     _ = try waitDesk(&f, "history", "conv=main", "Said hi.");
 }
 
+/// The desk's `created` of open item `id`, as the page has it.
+fn deskCreated(f: *Fix, id: u64) ![]const u8 {
+    const a = f.e.arena.allocator();
+    const st = try waitDesk(f, "state", "", try std.fmt.allocPrint(a, "{{\"v\":1,\"id\":{d},", .{id}));
+    for (jv.get(jv.parse(a, st).?, "items").?.array.items) |it| if (jv.int(jv.get(it, "id")).? == id) return jv.str(jv.get(it, "created")).?;
+    return error.NoItem;
+}
+
+/// The owner's words `text` typed in the desk's message field, under a line
+/// that says they answer item `id`.
+fn deskAnswers(f: *Fix, text: []const u8, id: u64) !void {
+    const a = f.e.arena.allocator();
+    const body = try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\",\"answers\":{d},\"created\":\"{s}\"}}", .{ text, id, try deskCreated(f, id) });
+    try expectHas(deskCall(f, .POST, "send", "", body).body, "\"ok\":true");
+}
+
+/// `text` sent from main's message field, saying it is for item `id` as
+/// `how` ("answers", "denies"; "": it names none), is refused with `why`:
+/// it stands nowhere and nothing comes of it.
+fn deskRefuses(f: *Fix, how: []const u8, id: u64, created: []const u8, text: []const u8, why: []const u8) !void {
+    const a = f.e.arena.allocator();
+    const waiting = f.core.itemsWaiting();
+    const written = f.core.desk_written.load(.acquire);
+    const names = if (how.len == 0) "" else try std.fmt.allocPrint(a, ",\"{s}\":{d},\"created\":\"{s}\"", .{ how, id, created });
+    const got = deskCall(f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\"{s}}}", .{ text, names }));
+    try expectHas(got.body, why);
+    try t.expectEqual(std.http.Status.conflict, got.status);
+    try expectNot(deskCall(f, .GET, "history", "conv=main", "").body, text);
+    try t.expectEqual(0, f.rec.count(text));
+    try t.expectEqual(waiting, f.core.itemsWaiting());
+    try t.expectEqual(written, f.core.desk_written.load(.acquire));
+    f.core.queue_mutex.lockUncancelable(t.io);
+    defer f.core.queue_mutex.unlock(t.io);
+    for (f.core.queue.items) |q| try expectNot(q.text, text);
+}
+
+/// A question to be answered in words, open in `conv`; its number.
+fn openQuestion(f: *Fix, conv: []const u8, title: []const u8) !u64 {
+    return f.core.addItem(.{ .kind = "question", .by = "workflow:w/s", .conversation = conv, .waiter = "harness", .title = title, .body = title, .text = .answer });
+}
+
+/// A run's call that waits for a yes in `conv`; its number.
+fn openApproval(f: *Fix, conv: []const u8) !u64 {
+    const choices = [_]inbox_mod.Choice{ .{ .key = "once", .label = "Allow once" }, .{ .key = "deny", .label = "Deny" } };
+    return f.core.addItem(.{ .kind = "approval", .by = "owner", .conversation = conv, .waiter = "run", .title = "Run a command (shell): make", .body = "Run a command (shell): make", .choices = &choices, .text = .reason });
+}
+
+test "words_answered_by_command_to_a_private_question_or_one_for_a_secret_are_in_no_log_and_no_echo" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try addTopic(&f, "diary", 5012);
+    // a private conversation's question, answered in main: typed there, then once more on the desk
+    const private = try f.core.addItem(.{ .kind = "question", .by = "workflow:w/s", .conversation = "diary", .waiter = "harness", .title = "Which day?", .body = "Which day?", .text = .answer, .private = true });
+    try t.expectEqual(1, private);
+    _ = try f.core.command(a, "/answer 1 wordsA");
+    try deskSends(&f, "main", "/answer 1 wordsB");
+    try f.rec.waitFor("You, on the desk: /answer 1 (withheld)");
+    // one that asks for a password, its number and the words on lines of their own
+    try t.expectEqual(2, try openQuestion(&f, "main", "What is the password of the router?"));
+    try deskSends(&f, "main", "/answer\n2\nwordsC");
+    try f.rec.waitFor("You, on the desk: /answer 2 (withheld)");
+    // any other as ever, unless the conversation it is typed in is private
+    try t.expectEqual(3, try openQuestion(&f, "main", "Which colour?"));
+    try deskSends(&f, "main", "/answer 3 green");
+    try f.rec.waitFor("You, on the desk: /answer 3 green");
+    try f.core.handleTextIn("diary", "/private on");
+    try t.expectEqual(4, try openQuestion(&f, "main", "Which size?"));
+    try deskSends(&f, "diary", "/Answer 4 wordsD");
+    try f.rec.waitFor("You, on the desk: /answer 4 (withheld)");
+    try deskSends(&f, "main", "/answer 77");
+    // a slip of the number, or none at all
+    try t.expectEqual(5, try openQuestion(&f, "main", "What is the password of the router?"));
+    try deskSends(&f, "main", "/answer 55 wordsE");
+    try f.rec.waitFor("You, on the desk: /answer 55 (withheld)");
+    try deskSends(&f, "main", "/answer wordsF of mine");
+    try f.rec.waitFor("You, on the desk: /answer (withheld)");
+    try deskSends(&f, "main", "/answer wordsG");
+    for (0..100) |_| {
+        if (f.rec.count("You, on the desk: /answer (withheld)") == 2) break;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+    try t.expectEqual(2, f.rec.count("You, on the desk: /answer (withheld)"));
+    _ = try f.core.command(a, "/answer wordsG");
+    const lt = try logText(&f);
+    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"1 (withheld)\"");
+    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"2 (withheld)\"");
+    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"3 green\"");
+    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"77\"");
+    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"55 (withheld)\"");
+    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"(withheld)\"");
+    for ([_][]const u8{ "wordsA", "wordsB", "wordsC", "wordsD", "wordsE", "wordsF", "wordsG" }) |x| {
+        try expectNot(lt, x);
+        try t.expectEqual(0, f.rec.count(x));
+    }
+    // the questions have them (the private one, closed, only their size and hash)
+    f.core.inbox.mutex.lockUncancelable(t.io);
+    defer f.core.inbox.mutex.unlock(t.io);
+    try t.expectEqual(6, f.core.inbox.find(1).?.hidden.?.answer.?.bytes);
+    for ([_]u64{ 3, 4 }, [_][]const u8{ "green", "wordsD" }) |id, x|
+        try t.expectEqualStrings(x, f.core.inbox.find(id).?.answer.?.text.?);
+    // (the one for a password was read at once: only its size)
+    try t.expectEqual(6, f.core.inbox.find(2).?.hidden.?.answer.?.bytes);
+}
+
+/// `text` sent from `conv`'s message field, naming no item.
+fn deskSends(f: *Fix, conv: []const u8, text: []const u8) !void {
+    const a = f.e.arena.allocator();
+    var body: std.ArrayList(u8) = .empty;
+    try body.print(a, "{{\"conv\":\"{s}\",\"text\":", .{conv});
+    try util.jsonString(&body, a, text);
+    try body.append(a, '}');
+    try expectHas(deskCall(f, .POST, "send", "", body.items).body, "\"ok\":true");
+}
+
+test "words_for_a_question_that_no_longer_takes_them_are_refused_and_stand_nowhere" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try addTopic(&f, "house-search", 5012);
+    const closed = "\"error\":\"that question is closed\"";
+    const beside = "\"error\":\"another question waits too. Answer it on its card.\"";
+    const one = try openQuestion(&f, "main", "Which colour?");
+    const created = try deskCreated(&f, one);
+    // a number that isn't there, and one that is another question's by now
+    try deskRefuses(&f, "answers", 77, created, "wordsA", closed);
+    try deskRefuses(&f, "answers", one, "2026-01-02T03:04:05Z", "wordsB", closed);
+    try deskRefuses(&f, "answers", one, "", "wordsC", closed);
+    // another conversation's
+    const far = try openQuestion(&f, "house-search", "Which street?");
+    try deskRefuses(&f, "answers", far, try deskCreated(&f, far), "wordsD", "\"error\":\"that question isn't open in this conversation\"");
+    // a second one in words here, and an approval beside it
+    const two = try openQuestion(&f, "main", "Which size?");
+    try deskRefuses(&f, "answers", one, created, "wordsE", beside);
+    try t.expectEqual(.taken, f.core.answerItem(two, "", "large", .bar));
+    const call = try openApproval(&f, "main");
+    try deskRefuses(&f, "answers", one, created, "wordsF", beside);
+    try t.expectEqual(.taken, f.core.answerItem(call, "deny", null, .bar));
+    // one that asks for a secret
+    try t.expectEqual(.taken, f.core.answerItem(one, "", "red", .bar));
+    const pin = try openQuestion(&f, "main", "What is the PIN of the alarm?");
+    try deskRefuses(&f, "answers", pin, try deskCreated(&f, pin), "wordsG", "\"error\":\"that question is answered on its card\"");
+    // answered already
+    try deskRefuses(&f, "answers", one, created, "wordsH", closed);
+    try t.expectEqual(0, f.rec.count("You, on the desk"));
+}
+
+test "the_desks_words_deny_only_the_call_their_page_named" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const one = try openApproval(&f, "main");
+    const created = try deskCreated(&f, one);
+    // it opened after the page last looked: nothing is denied by words that weren't for it
+    try deskRefuses(&f, "", 0, "", "wordsA", "\"error\":\"a question waits here. Read it first.\"");
+    try deskRefuses(&f, "denies", one, "2026-01-02T03:04:05Z", "wordsB", "\"error\":\"that question is closed\"");
+    try deskRefuses(&f, "denies", 77, created, "wordsC", "\"error\":\"that question is closed\"");
+    // a question in words is no call to deny
+    const words = try openQuestion(&f, "house", "Which street?");
+    try deskRefuses(&f, "denies", words, try deskCreated(&f, words), "wordsD", "\"error\":\"that question isn't open in this conversation\"");
+    // two wait: they could be for either
+    const two = try openApproval(&f, "main");
+    try deskRefuses(&f, "denies", one, created, "wordsE", "\"error\":\"another question waits too. Answer it on its card.\"");
+    try t.expectEqual(.taken, f.core.answerItem(two, "deny", null, .bar));
+    // a command goes its own way
+    try expectHas(deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/inbox\"}").body, "\"ok\":true");
+    // named, they are its no, a question in words beside it or not
+    _ = try openQuestion(&f, "main", "Which colour?");
+    const body = try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"not that one\",\"denies\":{d},\"created\":\"{s}\"}}", .{ one, created });
+    try expectHas(deskCall(&f, .POST, "send", "", body).body, "\"ok\":true");
+    try expectHas(try inboxFile(&f), "\"answer\":{\"key\":\"deny\",\"text\":\"not that one\",");
+    try expectHas(deskCall(&f, .GET, "history", "conv=main", "").body, "\"text\":\"not that one\"");
+    try f.rec.waitFor("You, on the desk: not that one");
+    // sent once more, after an answer that was lost: refused, not a message
+    try expectHas(deskCall(&f, .POST, "send", "", body).body, "that question is closed");
+    f.core.queue_mutex.lockUncancelable(t.io);
+    defer f.core.queue_mutex.unlock(t.io);
+    try t.expectEqual(0, f.core.queue.items.len);
+}
+
+test "desk_alone_a_question_in_words_is_a_card_and_the_message_field_answers_it" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(2, model.textReply("Blue it is."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"order it\"}");
+    // its message names the item, so the page draws its card; nothing asks for a reply
+    const open = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    try expectHas(open, "Which colour?");
+    try expectNot(open, "Reply with text");
+    try deskAnswers(&f, "the blue one", 1);
+    _ = try waitDesk(&f, "history", "conv=main", "Blue it is.");
+    try expectHas(try f.e.request(2), "wrote: the blue one");
+    // closed, it says how, and still asks for no reply
+    const shut = try waitDesk(&f, "history", "conv=main", "Which colour?\\nAnswered in words, ");
+    try expectNot(shut, "Reply with text");
+    try expectNot(shut, "Queued");
+}
+
+test "desk_alone_a_question_in_words_says_that_its_run_was_stopped" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"order it\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/stop\",\"control\":true}");
+    const shut = try waitDesk(&f, "history", "conv=main", "Which colour?\\nWithdrawn");
+    try expectNot(shut, "Reply with text");
+}
+
+test "with_telegram_a_question_in_words_is_a_card_on_the_desk" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(2, model.textReply("Blue it is."));
+    try f.core.startWorker();
+    try f.core.handleText("order it");
+    // the chat keeps its line, and a plain message there waits as before
+    try f.rec.waitFor("Question [1]\nWhich colour?\n(Reply with text to answer.)");
+    try f.core.handleText("the red one");
+    try f.rec.waitFor("Queued; /stop cancels the current turn.");
+    const open = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    try expectNot(open, "Reply with text");
+    try deskAnswers(&f, "the blue one", 1);
+    try f.rec.waitFor("\nAnswered in words, ");
+    _ = try waitDesk(&f, "history", "conv=main", "Which colour?\\nAnswered in words, ");
+    try f.rec.waitFor("Blue it is.");
+    try expectHas(try f.e.request(2), "wrote: the blue one");
+}
+
+test "a_message_on_the_desk_beside_an_open_question_says_what_it_waits_for" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(2, model.textReply("Blue it is."));
+    try f.e.script(3, model.textReply("And the other."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"order it\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    // not said to be its answer: a message, and it says what it waits for
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"one\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "Queued until you answer “Which colour?”; /stop cancels the current turn.");
+    // two are open in words, one of them no run's: this message waits for the run's alone
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/setup home\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"item\":2");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"two\"}");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"three\"}");
+    var i: u32 = 0;
+    const n = while (i < 250) : (i += 1) {
+        const h = deskCall(&f, .GET, "history", "conv=main", "").body;
+        const got = std.mem.count(u8, h, "Queued until you answer “Which colour?”");
+        if (got == 6) break got;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    } else 0;
+    try t.expectEqual(6, n); // each line stands there and in what is read aloud
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"id\":1,");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"id\":2,");
+}
+
+test "a_message_waits_for_the_questions_of_its_conversations_own_turn_alone" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    // another run's question here (an app's, a schedule's): nothing waits for it
+    const other: inbox_mod.New = .{ .kind = "question", .by = "app:notes", .conversation = "main", .waiter = "run", .title = "Which street?", .body = "Which street?", .text = .answer };
+    _ = try f.core.addItem(other);
+    try f.e.script(1, "{\"delay_ms\":1500," ++ comptime model.textReply("Ordered.")[1..]);
+    try f.e.script(2, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(3, model.textReply("Blue it is."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"order it\"}");
+    try waitRequest(&f, 1);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"and one more\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"text\":\"Queued; /stop cancels the current turn.\"");
+    _ = try waitDesk(&f, "history", "conv=main", "Which colour?");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"and another\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "Queued until you answer “Which colour?”; /stop cancels the current turn.");
+    try expectNot(deskCall(&f, .GET, "history", "conv=main", "").body, "2 open questions");
+}
+
+test "the_desks_message_field_never_answers_a_question_that_asks_for_a_secret" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"What is the password of the router?\"}"));
+    try f.e.script(2, model.textReply("Thanks."));
+    try f.e.script(3, model.textReply("Yes?"));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"set it up\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    // the page is told, and what it sends anyway answers nothing
+    try expectHas(try waitDesk(&f, "state", "", "{\"v\":1,\"id\":1,"), "\"secret\":true");
+    try deskRefuses(&f, "answers", 1, try deskCreated(&f, 1), "hello there", "that question is answered on its card");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "{\"v\":1,\"id\":1,");
+    // its own field does
+    const body = try std.fmt.allocPrint(a, "{{\"id\":1,\"created\":\"{s}\",\"key\":\"\",\"text\":\"open sesame\"}}", .{try deskCreated(&f, 1)});
+    try expectHas(deskCall(&f, .POST, "answer", "", body).body, "\"took\":\"taken\"");
+    _ = try waitDesk(&f, "history", "conv=main", "Thanks.");
+}
+
+test "a_password_an_agent_asked_for_is_given_to_it_and_kept_nowhere_else" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"What is the password of the router?\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(3, model.textReply("Thanks."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"set it up\"}");
+    for ([_][]const u8{ "open sesame", "the blue one" }, 1..) |words, id| {
+        _ = try waitDesk(&f, "history", "conv=main", try std.fmt.allocPrint(a, "\"item\":{d}", .{id}));
+        const body = try std.fmt.allocPrint(a, "{{\"id\":{d},\"created\":\"{s}\",\"key\":\"\",\"text\":\"{s}\"}}", .{ id, try deskCreated(&f, id), words });
+        try expectHas(deskCall(&f, .POST, "answer", "", body).body, "\"took\":\"taken\"");
+    }
+    _ = try waitDesk(&f, "history", "conv=main", "Thanks.");
+    try expectHas(try f.e.request(2), "wrote: open sesame");
+    const lt = try logText(&f);
+    try expectHas(lt, "\"output\":\"wrote: (withheld)\"");
+    try expectHas(lt, "\"output\":\"wrote: the blue one\"");
+    var app: std.ArrayList(u8) = .empty;
+    {
+        f.core.inbox.mutex.lockUncancelable(t.io);
+        defer f.core.inbox.mutex.unlock(t.io);
+        for (f.core.inbox.items.items) |it| try inbox_mod.render(&app, a, it, .page);
+    }
+    try expectHas(app.items, "\"key\":\"text\",\"text\":\"(withheld)\",\"at\"");
+    for ([_][]const u8{ lt, app.items, try inboxFile(&f) }) |x| {
+        try expectNot(x, "sesame");
+        try expectHas(x, "What is the password of the router?");
+        try expectHas(x, "the blue one");
+    }
+}
+
+test "an_approval_beside_a_question_in_words_takes_the_desks_message" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo hi\"}"));
+    try f.e.script(2, model.textReply("Not said."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"say hi\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    try t.expectEqual(2, try openQuestion(&f, "main", "Which colour?"));
+    // never the question beside it
+    try deskRefuses(&f, "answers", 2, try deskCreated(&f, 2), "the blue one", "another question waits too. Answer it on its card.");
+    const body = try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"conv\":\"main\",\"text\":\"no, leave it\",\"denies\":1,\"created\":\"{s}\"}}", .{try deskCreated(&f, 1)});
+    try expectHas(deskCall(&f, .POST, "send", "", body).body, "\"ok\":true");
+    _ = try waitDesk(&f, "history", "conv=main", "Not said.");
+    try expectHas(try f.e.request(2), "no, leave it");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "{\"v\":1,\"id\":2,");
+}
+
+test "nothing_new_is_never_said_beside_news" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    f.core.setBot("harness_test_bot", true);
+    try butlerTopics(&f);
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"name\":\"house\",\"title\":\"House\",\"topic\":true,\"private\":false,\"news\":false,\"line\":\"nothing new.\"");
+    f.core.sayIn("house", "Two flats came in.");
+    // the mark stands alone where nothing is next
+    try expectHas(try waitDesk(&f, "state", "", "\"news\":true"), "\"name\":\"house\",\"title\":\"House\",\"topic\":true,\"private\":false,\"news\":true,\"line\":\"\"");
+    try f.core.handleText("/overview");
+    try f.rec.waitIn("main", "House: last message ");
+    try t.expectEqual(0, f.rec.count("House: nothing new."));
+    // read
+    _ = deskCall(&f, .POST, "seen", "", "{\"conv\":\"house\"}");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"name\":\"house\",\"title\":\"House\",\"topic\":true,\"private\":false,\"news\":false,\"line\":\"nothing new.\"");
+    try f.core.handleText("/overview");
+    try f.rec.waitIn("main", "House: nothing new.");
+}
+
+test "a_setting_written_while_a_run_goes_on_is_answered_at_once_in_one_sentence" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withButler(&f, true);
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(2, model.textReply("Blue it is."));
+    try f.core.startWorker();
+    try f.core.handleText("order it");
+    try f.rec.waitFor("Question [1]\nWhich colour?");
+    const from = Io.Clock.awake.now(t.io);
+    try t.expectEqualStrings("Bedtime 23:30 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/bedtime 23:30"));
+    try t.expectEqualStrings("Evening 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening 21:00"));
+    try t.expect(from.durationTo(Io.Clock.awake.now(t.io)).toMilliseconds() < 5000);
+    // not said a second time by the look at the files
+    f.core.tick();
+    t.io.sleep(.fromMilliseconds(100), .awake) catch {};
+    try t.expectEqual(0, f.rec.count("The settings files changed."));
+    // what is in use, and what waits
+    try t.expectEqualStrings("Bedtime is off. 23:30 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/bedtime"));
+    try t.expectEqualStrings("The evening message is off. 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening"));
+    try t.expectEqualStrings("Evening 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening now"));
+    // what is in use already waits for nothing
+    try t.expectEqualStrings("Bedtime is off.", try f.core.command(a, "/bedtime off"));
+    try t.expectEqualStrings("The evening message is off.", try f.core.command(a, "/evening off"));
+    try t.expectEqualStrings("The evening message is off. /evening 21:00 turns it on.", try f.core.command(a, "/evening now"));
+    try deskAnswers(&f, "the blue one", 1);
+    try f.rec.waitFor("Blue it is.");
+    waitIdle(f.core);
+    try expectHas(try f.core.command(a, "/bedtime 23:30"), "Bedtime 23:30: after it, ");
+    try expectHas(try f.core.command(a, "/evening 21:00"), "21:00");
+    // and while another run goes on
+    try f.e.script(3, model.toolReply("tu_3", "ask_owner", "{\"question\":\"Which size?\"}"));
+    try f.e.script(4, model.textReply("Small it is."));
+    try f.core.handleText("order one more");
+    try f.rec.waitFor("Question [2]\nWhich size?");
+    try expectHas(try f.core.command(a, "/bedtime 23:30"), "Bedtime 23:30: after it, ");
+    try t.expectEqualStrings("Bedtime 22:15 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/bedtime 22:15"));
+    try expectHas(try f.core.command(a, "/bedtime 23:30"), "Bedtime 23:30: after it, ");
+    try expectHas(fileText(&f, f.core.paths.config), "bedtime = 23:30");
+    try t.expectEqualStrings("Bedtime off is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/bedtime off"));
+    try t.expectEqualStrings("Evening off is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening off"));
+    try deskAnswers(&f, "small", 2);
+    try f.rec.waitFor("Small it is.");
+}
+
+test "a_schedule_in_force_before_its_evening_workflow_is_not_said_to_be_on" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withButler(&f, true);
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(2, model.textReply("Blue it is."));
+    try f.core.startWorker();
+    try f.core.handleText("order it");
+    try f.rec.waitFor("Question [1]\nWhich colour?");
+    _ = try f.core.command(a, "/evening 21:00");
+    // a schedule added meanwhile applies triggers.ini whole: [evening-at]
+    // comes in force, workflows/evening.wf waits for /reload
+    try expectHas(try f.core.command(a, "/task add bins | every 15m | Say which bins go out"), "bins");
+    try t.expect(f.core.findTrigger("evening-at") != null and !Evening.loaded(f.core));
+    try t.expectEqualStrings("The evening message is off. 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening"));
+    try t.expectEqualStrings("Evening 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening now"));
+    try deskAnswers(&f, "the blue one", 1);
+    try f.rec.waitFor("Blue it is.");
+    waitIdle(f.core);
+    try expectHas(try f.core.reload(), "Settings reloaded.");
+    try expectHas(try f.core.command(a, "/evening"), "The evening message: at 21:00.");
+}
+
+test "the_evening_is_on_only_while_its_workflow_lets_the_schedule_start_it" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withButler(&f, true);
+    _ = try f.core.command(a, "/evening 21:00");
+    try expectHas(try f.core.command(a, "/evening"), "The evening message: at 21:00.");
+    const off = "The evening message is off. /evening 21:00 turns it on: ";
+    const path = try std.fs.path.join(a, &.{ f.core.paths.workflows, "evening.wf" });
+    const whole = try Io.Dir.cwd().readFileAlloc(t.io, path, a, .unlimited);
+    // its start line changed by hand: [evening-at] starts nothing
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = (try butler.withoutStart(a, whole, "schedule:evening-at")).? });
+    try expectHas(try reloadIdle(&f), "Settings reloaded.");
+    try t.expect(f.core.findTrigger("evening-at") != null and Evening.loaded(f.core));
+    try expectHas(try f.core.command(a, "/evening"), off);
+    try expectHas(try f.core.command(a, "/setup"), "\nEvening: off: workflows/evening.wf has no schedule. /evening 21:00 turns it on.");
+    // written back, not read yet
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = whole });
+    try t.expectEqualStrings("The evening message is off. 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening"));
+    try expectHas(try reloadIdle(&f), "Settings reloaded.");
+    try expectHas(try f.core.command(a, "/evening"), "The evening message: at 21:00.");
+    // deleted: until /reload it still goes out
+    try Io.Dir.cwd().deleteFile(t.io, path);
+    try expectHas(try f.core.command(a, "/evening"), "The evening message: at 21:00.");
+    try expectHas(try reloadIdle(&f), "Settings reloaded.");
+    try t.expect(f.core.findTrigger("evening-at") != null and !Evening.loaded(f.core));
+    try expectHas(try f.core.command(a, "/evening"), off);
+    try expectHas(try f.core.command(a, "/evening now"), "The evening message is off. /evening 21:00 turns it on.");
+    try expectHas(try f.core.command(a, "/setup"), "\nEvening: off. /setup routines offers the evening message.");
+}
+
+test "a_run_by_hand_is_the_owners_in_every_line" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try t.expectEqualStrings("Settings reloaded.", try setTasks(&f, "[watch]\nevery = 5m\ndo = Note the news.\n"));
+    try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\"notes/t.md\",\"content\":\"t\"}"));
+    try f.e.script(2, model.textReply("Noted."));
+    try expectHas(try f.core.command(a, "/trigger run watch"), "Running watch now");
+    try f.rec.waitFor("[watch] Noted.");
+    waitIdle(f.core);
+    try expectHas(try logText(&f), "\"event\":\"snapshot\",\"folder\":\"notes\"");
+    const lines = appCall(&f, "log", .GET, "log", "", "").body;
+    try expectHas(lines, "\"by\":\"owner\"");
+    try expectNot(lines, "\"by\":\"schedule:watch\"");
+    // at its time it is the schedule's
+    try f.e.script(3, model.toolReply("tu_2", "write_file", "{\"path\":\"notes/u.md\",\"content\":\"u\"}"));
+    try f.e.script(4, model.textReply("Noted again."));
+    f.core.fixed_now = f.core.now() + 3600;
+    f.core.tick();
+    try f.rec.waitFor("[watch] Noted again.");
+    waitIdle(f.core);
+    try t.expectEqual(3, std.mem.count(u8, appCall(&f, "log", .GET, "log", "", "").body, "\"by\":\"schedule:watch\""));
+}
+
+test "what_a_run_by_hand_leaves_open_is_the_owners" {
+    var f: Fix = undefined;
+    try f.init("", "", "[watch]\nevery = 5m\ndo = Count the lines.\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // (on the host: in the sandbox a command runs unasked)
+    try f.routinesOnHost();
+    const call = model.toolReply("tu_1", "shell", "{\"command\":\"wc -l /etc/hosts\"}");
+    try f.e.script(1, call);
+    try f.e.script(2, model.textReply("Not counted."));
+    try expectHas(try f.core.command(a, "/trigger run watch"), "Running watch now");
+    try f.rec.waitFor("[watch] Not counted.");
+    waitIdle(f.core);
+    const mine = appCall(&f, "inbox", .GET, "inbox", "", "").body;
+    try expectHas(mine, "\"kind\":\"skipped\"");
+    try expectHas(mine, "\"by\":\"owner\"");
+    try expectNot(mine, "\"by\":\"schedule:watch\"");
+    // what the gate and a permission go by stays
+    try expectHas(fileText(&f, f.core.paths.inbox), "\"by\":\"schedule:watch\"");
+    // the same call at its time: the schedule's
+    try f.e.script(3, call);
+    try f.e.script(4, model.textReply("Not counted again."));
+    f.core.fixed_now = f.core.now() + 3600;
+    f.core.tick();
+    try f.rec.waitFor("[watch] Not counted again.");
+    waitIdle(f.core);
+    try expectHas(appCall(&f, "inbox", .GET, "inbox", "", "").body, "\"by\":\"schedule:watch\"");
+}
+test "a_cases_run_is_called_by_the_case" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.core.startWorker();
+    try f.e.script(1, model.textReply("I'll write to them."));
+    try expectHas(try f.core.command(a, "/case new Lost parcel"), "Case 1");
+    _ = try f.core.command(a, "/case 1 task Ask the carrier for the receipt");
+    _ = try f.core.command(a, "/case 1 done 1");
+    try f.rec.waitFor("I'll write to them.");
+    _ = try waitDesk(&f, "history", "conv=main", "I'll write to them.");
+    try expectHas(appCall(&f, "log", .GET, "log/runs", "", "").body, "\"label\":\"Case 1: Lost parcel\"");
+    const lines = appCall(&f, "log", .GET, "log", "", "").body;
+    try expectHas(lines, "\"run\":\"Case 1: Lost parcel\"");
+    try expectNot(lines, "\"run\":\"(harness");
+}
+
+test "a_case_calls_the_agent_by_its_own_name" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try f.core.command(a, "/case new Lost parcel");
+    try expectHas(try f.core.command(a, "/cases"), "next: Alfie's: no step left");
+    try util.writeReplace(t.io, f.core.paths.persona, "---\npersonality: alfie\nname: Bertie\n---\n");
+    try expectHas(try reloadWhenIdle(f.core), "Settings reloaded.");
+    try expectHas(try f.core.command(a, "/cases"), "next: Bertie's: no step left");
+    try expectHas(try f.core.command(a, "/case 1"), "Next: Bertie's: no step left");
+    // by its own name, by the old one and by what it is
+    try expectNot(try f.core.command(a, "/case 1 step Find the receipt; who bertie"), "Use /cases");
+    try expectNot(try f.core.command(a, "/case 1 step Write to them; who alfie"), "Use /cases");
+    try expectNot(try f.core.command(a, "/case 1 step Send it; who agent"), "Use /cases");
+    const shown = try f.core.command(a, "/case 1");
+    try expectHas(shown, "1. Find the receipt (Bertie");
+    try expectHas(shown, "2. Write to them (Bertie");
+    try expectHas(shown, "3. Send it (Bertie");
+    for ([_][]const u8{ "/case 1", "/cases", "/case", "/case 1 nonsense", "/case 1 step X; who nobody", "/overview" }) |cmd| {
+        const said = try f.core.command(a, cmd);
+        try expectNot(said, "Alfie");
+        try expectNot(said, "alfie");
+    }
+}
+
+test "commands_say_times_in_the_owners_form" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +02:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    _ = try f.core.command(a, "/remember Prefers tea to coffee");
+    try f.core.startWorker();
+    try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\"notes/a.md\",\"content\":\"a\"}"));
+    try f.e.script(2, model.textReply("Wrote a."));
+    try f.core.handleText("write a");
+    try f.rec.waitFor("Wrote a.");
+    waitIdle(f.core);
+    // two hours east of UTC, to the hour, which may turn meanwhile
+    var tb: [20]u8 = undefined;
+    const now_s = util.nowSeconds(t.io);
+    const hour = try a.dupe(u8, localStamp(&tb, now_s, .{ .fixed = 120 })[0..13]);
+    const before = try a.dupe(u8, localStamp(&tb, now_s - 300, .{ .fixed = 120 })[0..13]);
+    for ([_][2][]const u8{
+        .{ "/conversations", ", last used " },
+        .{ "/memory", "The last prompt (" },
+        .{ "/session", ", in main, " },
+        .{ "/snapshots notes", "1  " },
+    }) |x| {
+        const said = try f.core.command(a, x[0]);
+        if (std.mem.indexOf(u8, said, try std.fmt.allocPrint(a, "{s}{s}:", .{ x[1], before })) == null) try expectHas(said, try std.fmt.allocPrint(a, "{s}{s}:", .{ x[1], hour }));
+        try expectNot(said, "UTC");
+        for (said, 0..) |ch, i| if (ch == 'T' and i > 0 and i + 1 < said.len and std.ascii.isDigit(said[i - 1]) and std.ascii.isDigit(said[i + 1])) {
+            std.debug.print("{s}: {s}\n", .{ x[0], said });
+            return error.TestUnexpectedResult;
+        };
+    }
+    // a workflow's steps by the clock its start is told by, and who saved
+    // a helper when
+    const at: i64 = 1798236300; // 2026-12-26 00:05 there, the day before in UTC
+    f.core.fixed_now = at;
+    try setWorkflow(&f, "nap", "workflow nap\nabout Waits, then says so.\nstep rest\nwait 1h\nstep tell\nsay rested\n");
+    try t.expectEqualStrings("Started nap#1.", try f.core.command(a, "/workflow start nap"));
+    runWorkflows(&f);
+    const shown = try f.core.command(a, "/workflow nap#1");
+    try expectHas(shown, "started 2026-12-26 00:05");
+    try expectHas(shown, "\n00:05 start rest (1)");
+    try expectNot(shown, "22:05");
+    try f.core.defs.save("researcher", "---\nname: researcher\ndescription: Searches.\nsaved: agent:main 2026-12-25T22:05:00Z\n---\nSearch.\n");
+    try expectHas(try f.core.command(a, "/agents"), "; saved by agent:main 2026-12-26 00:05\n");
+    try f.core.defs.save("researcher", "---\nname: researcher\ndescription: Searches.\nsaved: agent:main 2026-12-25T22:05:00Z (item 57)\n---\nSearch.\n");
+    try expectHas(try f.core.command(a, "/agents"), "; saved by agent:main 2026-12-26 00:05 (item 57)");
+    try setWorkflow(&f, "tidy", "# saved by agent:main 2026-12-25T22:05:00Z (item 57)\nworkflow tidy\nstep tell\nsay tidy\n");
+    try expectHas(try f.core.command(a, "/workflows"), "; saved by agent:main 2026-12-26 00:05 (item 57)");
+}
+
+test "a_refused_task_or_topic_says_what_is_wrong_in_the_words_typed" {
+    var f: Fix = undefined;
+    try f.init("", "", "[bins]\nevery = 15m\ndo = Say which bins go out.\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try t.expectEqualStrings("“Bins” can't be a task's name: a name takes 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit, and is none of add, rm, pause, resume, run, test, list and show.", try f.core.command(a, "/task add Bins | every 15m | Say which bins go out"));
+    try expectHas(try f.core.command(a, "/task add out | every 5s | Say which bins go out"), "“every 5s”: ");
+    try expectHas(try f.core.command(a, "/task add out | at 27:00 | Say which bins go out"), "“at 27:00”: ");
+    try expectHas(try f.core.command(a, "/task add bins | every 15m | Say it"), "The name bins is taken");
+    try t.expectEqualStrings("There is no task “Bins”.", try f.core.command(a, "/task resume Bins"));
+    try t.expectEqualStrings("There is no task “Bins”.", try f.core.command(a, "/task rm Bins"));
+    try t.expectEqualStrings("The task “bins” is not paused.", try f.core.command(a, "/task resume bins"));
+    try expectHas(try f.core.command(a, "/trigger add [Bins]\nevery = 15m\ndo = X"), "The section's line 1 has an error: [Bins]");
+    // the word feed may be typed, as the line says it
+    try t.expectEqualStrings("Added to the morning brief: news", try f.core.command(a, "/topic add news | feed http://localhost:1/news"));
+    try expectHas(fileText(&f, f.core.paths.triggers), "topic = news | http://localhost:1/news\n");
+    // one of that name is there: capitals and blanks make no other name
+    for ([_][]const u8{ "news", "News", " news ", "ne ws" }) |x|
+        try t.expectEqualStrings("There is a topic “news” already.", try f.core.command(a, try std.fmt.allocPrint(a, "/topic add {s} | search: other", .{x})));
+    try expectNot(fileText(&f, f.core.paths.triggers), "other");
+    try expectHas(try f.core.command(a, "/topic add news | localhost"), "“localhost” is neither a feed's address nor a search");
+}
+
+test "a_command_does_what_its_words_say" {
+    var f: Fix = undefined;
+    try f.init("", "", "[quotes]\nevery = 360m\ndo = Look\n\n[half]\nevery = 30m\ndo = Look\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try setGoals(&f, zig_goal);
+    try setWorkflow(&f, "nap", "workflow nap\nstep rest\nwait 1h\nstep tell\nsay rested\n");
+    // a command's word in any letters
+    try t.expectEqualStrings(Core.help_text, try f.core.command(a, "/Help"));
+    try expectHas(try f.core.command(a, "/WORKFLOW nap"), "Harness reads it as:");
+    // the list's word with something after it: what the one's word does
+    try t.expectEqualStrings("Started nap#1.", try f.core.command(a, "/workflows run nap"));
+    try t.expectEqualStrings("Started nap#2.", try f.core.command(a, "/workflow run nap"));
+    try expectHas(try f.core.command(a, "/goals run nobody"), "nobody");
+    try expectNot(try f.core.command(a, "/goals run nobody"), "Keep me current");
+    try expectHas(try f.core.command(a, "/goals bogus words here"), "Use /goals, /goal NAME");
+    try expectHas(try f.core.command(a, "/tasks rm nobody"), "There is no task “nobody”.");
+    try expectHas(try f.core.command(a, "/tasks run quotes"), "/trigger run NAME runs one now.");
+    try expectHas(try f.core.command(a, "/triggers pause nobody"), "nobody");
+    // a time between runs, as /triggers says it
+    const tasks = try f.core.command(a, "/tasks");
+    try expectHas(tasks, "quotes: every 6 h\n");
+    try expectHas(tasks, "half: every 30 min\n");
+    // one event, not "1 events"
+    try expectHas(try f.core.command(a, "/case new Lost parcel"), "Lost parcel");
+    try expectHas(try f.core.command(a, "/case 1"), "Record: 1 event (");
+}
+
+test "setup_home_twice_asks_once" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const open = struct {
+        fn count(c: *Core) usize {
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            var n: usize = 0;
+            for (c.inbox.items.items) |it| if (it.status == .open and std.mem.eql(u8, it.kind, "setup")) {
+                n += 1;
+            };
+            return n;
+        }
+    }.count;
+    _ = try f.core.command(a, "/setup home");
+    try t.expectEqual(1, open(f.core));
+    _ = try f.core.command(a, "/setup home");
+    try t.expectEqual(1, open(f.core));
+}
+
+test "a_workflow_with_tag_no_asks_without_its_number" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.setBot("harness_test_bot", true);
+    try butlerTopics(&f);
+    try setWorkflow(&f, "boiler", "workflow boiler\nsubject errands\ntag no\nstep ask\napprove Book the yearly boiler service for Monday at 9?\nstep draft\nreview Please come on Monday.\n");
+    try t.expectEqualStrings("Started boiler#1.", try f.core.command(a, "/workflow start boiler"));
+    runWorkflows(&f);
+    // its question is its words alone, in its topic and in main's pointer
+    try f.rec.waitIn("errands", "]\nBook the yearly boiler service for Monday at 9? [");
+    try f.rec.waitIn("main", "BUTTONS Waiting on you in Errands: Book the yearly boiler service for Monday at 9? [");
+    try f.press("approve");
+    runWorkflows(&f);
+    try f.rec.waitIn("errands", "]\nWorkflow boiler, step draft: use this, drop it, or reply with your own version.");
+    try f.press("drop");
+    runWorkflows(&f);
+    // a step that fails says whose it is by its name
+    try setWorkflow(&f, "water", "workflow water\ntag no\nstep look\ntool nothere/echo {}\n");
+    try t.expectEqualStrings("Started water#1.", try f.core.command(a, "/workflow start water"));
+    runWorkflows(&f);
+    try f.rec.waitFor("Workflow water, step look failed");
+    // with its number in front, main's pointer still names the topic alone
+    try setWorkflow(&f, "stove", "workflow stove\nsubject errands\nstep ask\napprove Sweep the chimney?\n");
+    try t.expectEqualStrings("Started stove#1.", try f.core.command(a, "/workflow start stove"));
+    runWorkflows(&f);
+    try f.rec.waitIn("errands", "]\n[stove#1] Sweep the chimney? [");
+    try f.rec.waitIn("main", "BUTTONS Waiting on you in Errands: Sweep the chimney? [");
+    try t.expectEqual(0, f.rec.count("[boiler#"));
+    try t.expectEqual(0, f.rec.count("[water#"));
+}
+/// Presses button `n` of the desk's message `id`; the answer's body.
+fn pressDesk(f: *Fix, id: i64, n: u32) ![]const u8 {
+    return deskCall(f, .POST, "press", "", try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"id\":{d},\"n\":{d}}}", .{ id, n })).body;
+}
+
+test "a_runs_undo_is_on_the_desk_with_telegram_too" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Wrote *a*."));
+    f.core.chatTurn("write a");
+    const u = try undoButtonOf(&f, "Wrote a.");
+    const id = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    // while a run goes: said to the press alone, and the button stays
+    f.core.busy.store(true, .release);
+    try t.expectEqualStrings("{\"said\":\"Not now: a run is going. Press Undo again when nothing is running.\"}", try pressDesk(&f, id, 0));
+    f.core.busy.store(false, .release);
+    try t.expectEqual(0, f.rec.count("Not now: a run is going."));
+    try t.expect(isIn(&f, notes, "a.md"));
+    try t.expectEqual(id, try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]"));
+    // undone: the outcome stands under both messages, and no button
+    try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, id, 0));
+    try t.expect(!isIn(&f, notes, "a.md"));
+    const undid = try std.fmt.allocPrint(a, "Changed 1 file in notes/.\\n\\nUndid run {d}: removed notes/a.md.", .{u.rid});
+    const h = deskCall(&f, .GET, "history", "conv=main", "").body;
+    try expectHas(h, try std.fmt.allocPrint(a, "\"text\":\"Wrote *a*.\\n\\n{s}", .{undid}));
+    try t.expect(std.mem.indexOf(u8, h, "\"buttons\"") == null);
+    try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: Wrote a.\n\nChanged 1 file in notes/.\n\nUndid run {d}: removed notes/a.md.", .{ u.msg, u.rid })));
+    try t.expectEqualStrings("{\"said\":\"That button is out of date.\"}", try pressDesk(&f, id, 0));
+    // pressed in Telegram: the desk's message says so too
+    try f.e.script(3, try writesNote(&f, "b"));
+    try f.e.script(4, model.textReply("Wrote b."));
+    f.core.chatTurn("write b");
+    const b = try undoButtonOf(&f, "Wrote b.");
+    _ = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    f.core.handleCallbackText(42, 42, 0, b.msg, b.data, "Wrote b.\n\nChanged 1 file in notes/.");
+    try t.expect(!isIn(&f, notes, "b.md"));
+    const after = deskCall(&f, .GET, "history", "conv=main", "").body;
+    try expectHas(after, try std.fmt.allocPrint(a, "Wrote b.\\n\\nChanged 1 file in notes/.\\n\\nUndid run {d}: removed notes/b.md.", .{b.rid}));
+    try t.expect(std.mem.indexOf(u8, after, "\"buttons\"") == null);
+    // a post's quick replies stay in Telegram; its Undo is here
+    try f.e.script(5, try writesNote(&f, "c"));
+    try f.e.script(6, model.toolReply("tu_6", "send", "{\"text\":\"Wrote c. Go on?\",\"buttons\":[\"Go on\",\"Stop here\"],\"final\":true}"));
+    f.core.chatTurn("write c");
+    const c = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    try t.expect(isIn(&f, notes, "c.md"));
+    try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, c, 0));
+    try t.expect(!isIn(&f, notes, "c.md"));
+}
+test "undo_pressed_on_the_desk_and_in_telegram_at_once_says_its_outcome_once" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const press = struct {
+        fn go(c: *Core, u: UndoButton) void {
+            c.handleCallbackText(42, 42, 0, u.msg, u.data, "Wrote a.\n\nChanged 1 file in notes/.");
+        }
+    }.go;
+    for (0..6) |i| {
+        const path = try std.fmt.allocPrint(a, "n{d}", .{i});
+        try f.e.script(@intCast(2 * i + 1), try writesNote(&f, path));
+        try f.e.script(@intCast(2 * i + 2), model.textReply("Wrote a."));
+        f.core.chatTurn("write a");
+        const u = try undoButtonOf(&f, "Wrote a.");
+        const id = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+        const other = try std.Thread.spawn(.{}, press, .{ f.core, u });
+        _ = try pressDesk(&f, id, 0);
+        other.join();
+        try t.expect(!isIn(&f, notes, try std.fmt.allocPrint(a, "{s}.md", .{path})));
+        const undid = try std.fmt.allocPrint(a, "Undid run {d}: removed notes/{s}.md.", .{ u.rid, path });
+        const h = deskCall(&f, .GET, "history", "conv=main", "").body;
+        try t.expectEqual(1, std.mem.count(u8, h, try std.fmt.allocPrint(a, "\"text\":\"Wrote a.\\n\\nChanged 1 file in notes/.\\n\\n{s}", .{undid})));
+        try t.expect(std.mem.indexOf(u8, h, "\"buttons\"") == null);
+        try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: Wrote a.\n\nChanged 1 file in notes/.\n\n{s}", .{ u.msg, undid })));
+        // (the later one: said to its press alone, under neither message)
+        try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg})));
+        // ("text" and what is read aloud)
+        try t.expectEqual(2, std.mem.count(u8, h, undid));
+    }
+}
+test "undo_as_a_command_takes_the_runs_button_everywhere" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Wrote a."));
+    f.core.chatTurn("write a");
+    const u = try undoButtonOf(&f, "Wrote a.");
+    _ = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    // refused, or nothing undone: it stays
+    f.core.busy.store(true, .release);
+    try t.expect(std.mem.startsWith(u8, try f.core.commandIn(a, "main", "/undo"), "Not now: "));
+    f.core.busy.store(false, .release);
+    try expectHas(deskCall(&f, .GET, "history", "conv=main", "").body, "\"buttons\":[\"Undo\"]");
+    try t.expectEqual(0, std.mem.count(i64, f.rec.cleared.items, &.{u.msg}));
+    // sent in another conversation, by the run's number
+    try t.expect(std.mem.startsWith(u8, try f.core.commandIn(a, "elsewhere", try std.fmt.allocPrint(a, "/undo {d}", .{u.rid})), "Undid run "));
+    try t.expect(!isIn(&f, notes, "a.md"));
+    const h = deskCall(&f, .GET, "history", "conv=main", "").body;
+    try t.expect(std.mem.indexOf(u8, h, "\"buttons\"") == null);
+    try expectHas(h, "Wrote a.\\n\\nChanged 1 file in notes/.\"");
+    try t.expectEqual(1, std.mem.count(i64, f.rec.cleared.items, &.{u.msg}));
+    try t.expectEqual(0, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg})));
+    // a press that was on its way: said to it, and nothing is edited
+    f.core.handleCallbackText(42, 42, 0, u.msg, u.data, "Wrote a.\n\nChanged 1 file in notes/.");
+    try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{u.rid})));
+    try t.expectEqual(0, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg})));
+}
+test "an_undo_that_leaves_the_rest_of_a_run_keeps_its_button" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, try writesNote(&f, "b"));
+    try f.e.script(3, model.textReply("Wrote both."));
+    f.core.chatTurn("write both");
+    const u = try undoButtonOf(&f, "Wrote both.");
+    const id = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    // one taken back by hand, the other written on since
+    const path_a = try std.fs.path.join(a, &.{ notes, "a.md" });
+    const path_b = try std.fs.path.join(a, &.{ notes, "b.md" });
+    const wrote = try Io.Dir.cwd().readFileAlloc(t.io, path_b, a, .unlimited);
+    try Io.Dir.cwd().deleteFile(t.io, path_a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path_b, .data = "by hand" });
+    // said to the press, and the button stays: on the desk, in Telegram, and for /undo
+    const why = try std.fmt.allocPrint(a, "Nothing more of run {d} was undone.", .{u.rid});
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "{{\"said\":\"{s}\\nnotes/b.md changed since; left as it is.\"}}", .{why}), try pressDesk(&f, id, 0));
+    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{u.rid})), why);
+    f.core.handleCallbackText(42, 42, 0, u.msg, u.data, "Wrote both.\n\nChanged 2 files in notes/.");
+    try t.expectEqual(1, f.rec.count(why));
+    try t.expectEqual(0, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg})));
+    try t.expectEqual(0, std.mem.count(i64, f.rec.cleared.items, &.{u.msg}));
+    try t.expectEqual(id, try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]"));
+    // as the run left it again: undone by the next press, which says so in both
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path_b, .data = wrote });
+    try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, id, 0));
+    try t.expect(!isIn(&f, notes, "b.md"));
+    const undid = try std.fmt.allocPrint(a, "Undid run {d}: removed notes/b.md.", .{u.rid});
+    try expectHas(deskCall(&f, .GET, "history", "conv=main", "").body, undid);
+    try t.expectEqual(1, f.rec.count(undid));
+}
+
+test "an_undo_of_one_file_changed_since_keeps_its_button_until_it_is_too_old" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Wrote a."));
+    f.core.chatTurn("write a");
+    const u = try undoButtonOf(&f, "Wrote a.");
+    const id = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "a.md" }), .data = "by hand" });
+    // said to the press, on the desk and in Telegram; the button stays
+    const shown = "Wrote a.\n\nChanged 1 file in notes/.";
+    const why = try std.fmt.allocPrint(a, "Nothing of run {d} was undone.", .{u.rid});
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "{{\"said\":\"{s}\\nnotes/a.md changed since; left as it is.\"}}", .{why}), try pressDesk(&f, id, 0));
+    f.core.handleCallbackText(42, 42, 0, u.msg, u.data, shown);
+    try t.expectEqual(1, f.rec.count(why));
+    try t.expectEqual(0, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg})));
+    try t.expectEqual(0, std.mem.count(i64, f.rec.cleared.items, &.{u.msg}));
+    try t.expectEqual(id, try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]"));
+    // its snapshots gone, no press can undo it: the message says so, the button goes
+    _ = try withNotes(&f, "[notes]\nsnapshots = 1\n");
+    _ = try f.core.snaps.prune(a, f.core.folderRoles());
+    try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, id, 0));
+    const h = deskCall(&f, .GET, "history", "conv=main", "").body;
+    try expectHas(h, "Too old to undo: its snapshots were pruned.");
+    try expectNot(h, "\"buttons\":[\"Undo\"]");
+    try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: {s}\n\nToo old to undo: its snapshots were pruned.", .{ u.msg, shown })));
+}
+
+test "until_an_owner_is_paired_a_runs_undo_is_on_the_desk" {
+    var f: Fix = undefined;
+    try f.open("", "", "");
+    defer f.deinit();
+    f.core.attach(f.rec.channel());
+    f.rec.setFail(error.NotPaired);
+    f.rec.buttons_fail = true;
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Wrote a."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"write a\"}");
+    const id = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    waitWorker(f.core);
+    try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, id, 0));
+    try t.expect(!isIn(&f, notes, "a.md"));
+    try expectHas(deskCall(&f, .GET, "history", "conv=main", "").body, "removed notes/a.md.");
+}
+
+test "desk_alone_undo_refused_while_a_run_goes_can_be_pressed_again" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Wrote a."));
+    f.core.chatTurn("write a");
+    const id = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    // (the page's row stays off for a press that was taken)
+    f.core.busy.store(true, .release);
+    try t.expectEqualStrings("{\"said\":\"Not now: a run is going. Press Undo again when nothing is running.\"}", try pressDesk(&f, id, 0));
+    f.core.busy.store(false, .release);
+    try t.expect(isIn(&f, notes, "a.md"));
+    try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, id, 0));
+    try t.expect(!isIn(&f, notes, "a.md"));
+    const h = deskCall(&f, .GET, "history", "conv=main", "").body;
+    try expectHas(h, "removed notes/a.md.");
+    try t.expect(std.mem.indexOf(u8, h, "\"buttons\"") == null);
+    try t.expect(std.mem.indexOf(u8, h, "Not now") == null);
+}
 /// The id of the desk's last message in `conv` with buttons (5 s).
 fn deskButtonsMsg(f: *Fix, conv: []const u8, label: []const u8) !i64 {
     const a = f.e.arena.allocator();
@@ -56302,7 +58341,10 @@ test "a_desk_press_with_telegram_is_refused" {
     try f.core.deliver("Hello.");
     const h = try waitDesk(&f, "history", "conv=main", "Hello.");
     try t.expect(std.mem.indexOf(u8, h, "\"buttons\"") == null);
-    try t.expectEqual(std.http.Status.conflict, deskCall(&f, .POST, "press", "", "{\"id\":1,\"n\":0}").status);
+    try expectHas(try pressDesk(&f, 1, 0), "That button is out of date.");
+    // one kept from before there was a channel
+    const id = try f.core.desk_history.add("main", .{ .from = .harness, .text = "Go on?", .at = 1, .chan = 5, .buttons = &.{.{ "Go on", "r1-0:1" }} });
+    try t.expectEqual(std.http.Status.conflict, deskCall(&f, .POST, "press", "", try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"id\":{d},\"n\":0}}", .{id})).status);
 }
 
 test "desk_alone_an_urgent_alert_is_taken_on_the_desk" {

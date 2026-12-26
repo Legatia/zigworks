@@ -38,17 +38,21 @@ pub const State = enum {
     }
 };
 
-/// Who does a step: the owner ("you"), the institution, or Alfie.
+/// The agent, where a case's file says who did something: kept whatever
+/// the agent is called, and shown as its name (`Env.agent`).
+const the_agent = "Alfie";
+
+/// Who does a step: the owner ("you"), the institution, or the agent.
 pub const Who = enum {
     you,
     institution,
     alfie,
 
-    pub fn label(w: Who) []const u8 {
+    pub fn label(w: Who, agent: []const u8) []const u8 {
         return switch (w) {
             .you => "you",
             .institution => "the institution",
-            .alfie => "Alfie",
+            .alfie => agent,
         };
     }
 };
@@ -171,7 +175,7 @@ pub const Case = struct {
     title: []const u8 = "",
     conversation: []const u8 = "main",
     created: i64 = 0,
-    /// `you` (the command) or `Alfie` (the tool, from the owner's message).
+    /// `you` (the command) or `the_agent` (the tool, from the owner's message).
     started_by: []const u8 = "you",
     state: State = .open,
     outcome: []const u8 = "",
@@ -279,6 +283,8 @@ pub const Env = struct {
     now: i64,
     /// The owner's clock.
     zone: zones.Zone = .{},
+    /// What the agent is called, or "the agent".
+    agent: []const u8 = the_agent,
     /// The workspace (real path), where documents are.
     workspace: []const u8 = "",
     guests: []const GuestCfg = &.{},
@@ -291,6 +297,11 @@ pub const Env = struct {
 
     fn minute(e: Env) i64 {
         return e.zone.minute(e.now);
+    }
+
+    /// A file's "who", as the owner reads it.
+    fn who(e: Env, by: []const u8) []const u8 {
+        return if (std.mem.eql(u8, by, the_agent)) e.agent else by;
     }
 
     fn guest(e: Env, server: []const u8) ?GuestCfg {
@@ -405,11 +416,11 @@ const Parts = struct {
     }
 };
 
-fn whoOf(text: []const u8) ?Who {
+fn whoOf(text: []const u8, agent: []const u8) ?Who {
     const w = std.mem.trim(u8, text, " \t");
     if (std.ascii.eqlIgnoreCase(w, "you") or std.ascii.eqlIgnoreCase(w, "owner") or std.ascii.eqlIgnoreCase(w, "me")) return .you;
     if (std.ascii.eqlIgnoreCase(w, "institution") or std.ascii.eqlIgnoreCase(w, "them")) return .institution;
-    if (std.ascii.eqlIgnoreCase(w, "alfie") or std.ascii.eqlIgnoreCase(w, "agent")) return .alfie;
+    if (std.ascii.eqlIgnoreCase(w, "agent") or std.ascii.eqlIgnoreCase(w, agent) or std.ascii.eqlIgnoreCase(w, the_agent)) return .alfie;
     return null;
 }
 
@@ -565,18 +576,18 @@ fn short(title: []const u8) []const u8 {
     return util.cut(title, 60);
 }
 
-fn stepWho(s: Step) []const u8 {
-    return if (s.who == .institution and s.party.len > 0) s.party else s.who.label();
+fn stepWho(s: Step, env: Env) []const u8 {
+    return if (s.who == .institution and s.party.len > 0) s.party else s.who.label(env.agent);
 }
 
 /// "yours: sign the form (step 2, due 2026-12-12)", "TransferCo's: …",
 /// "Alfie's: …"; "Alfie's: nothing left (close it, or add a step)".
-pub fn owes(a: Allocator, c: Case) ![]const u8 {
-    const i = c.next() orelse return "Alfie's: no step left (close it, or add one)";
+pub fn owes(a: Allocator, c: Case, env: Env) ![]const u8 {
+    const i = c.next() orelse return std.fmt.allocPrint(a, "{s}'s: no step left (close it, or add one)", .{env.agent});
     const s = c.steps[i];
     const whose: []const u8 = switch (s.who) {
         .you => "yours",
-        .alfie => "Alfie's",
+        .alfie => try std.fmt.allocPrint(a, "{s}'s", .{env.agent}),
         .institution => if (s.party.len > 0) try std.fmt.allocPrint(a, "{s}'s", .{s.party}) else "the institution's",
     };
     const due_s: []const u8 = if (s.due) |d| try std.fmt.allocPrint(a, ", due {s}", .{try dayText(a, d)}) else "";
@@ -584,11 +595,11 @@ pub fn owes(a: Allocator, c: Case) ![]const u8 {
 }
 
 /// One line of `/cases`.
-pub fn line(a: Allocator, c: Case) ![]const u8 {
+pub fn line(a: Allocator, c: Case, env: Env) ![]const u8 {
     const more: []const u8 = if (short(c.title).len < c.title.len) "…" else "";
     if (c.state.final()) return std.fmt.allocPrint(a, "Case {d}: {s}{s} ({s}{s}{s})", .{ c.id, short(c.title), more, @tagName(c.state), if (c.outcome.len > 0) ": " else "", c.outcome });
-    if (c.wake > 0 and c.waits_for.len > 0) return std.fmt.allocPrint(a, "Case {d}: {s}{s} (waiting for {s}; next: {s})", .{ c.id, short(c.title), more, c.waits_for, try owes(a, c) });
-    return std.fmt.allocPrint(a, "Case {d}: {s}{s} (next: {s})", .{ c.id, short(c.title), more, try owes(a, c) });
+    if (c.wake > 0 and c.waits_for.len > 0) return std.fmt.allocPrint(a, "Case {d}: {s}{s} (waiting for {s}; next: {s})", .{ c.id, short(c.title), more, c.waits_for, try owes(a, c, env) });
+    return std.fmt.allocPrint(a, "Case {d}: {s}{s} (next: {s})", .{ c.id, short(c.title), more, try owes(a, c, env) });
 }
 
 /// A document's state now: "same", "changed" or "missing".
@@ -633,8 +644,8 @@ pub fn page(a: Allocator, c: Case, env: Env, io: ?Io) ![]const u8 {
     try o.print(a, "Case {d}: {s}\n", .{ c.id, c.title });
     if (c.state.final()) {
         try o.print(a, "State: {s}{s}{s}, {s}.\n", .{ @tagName(c.state), if (c.outcome.len > 0) ": " else "", c.outcome, try stampText(a, env, c.ended) });
-    } else try o.print(a, "State: open. Next: {s}.\n", .{try owes(a, c)});
-    try o.print(a, "Started {s} by {s}, in {s}.", .{ try stampText(a, env, c.created), c.started_by, c.conversation });
+    } else try o.print(a, "State: open. Next: {s}.\n", .{try owes(a, c, env)});
+    try o.print(a, "Started {s} by {s}, in {s}.", .{ try stampText(a, env, c.created), env.who(c.started_by), c.conversation });
     if (c.by) |d| try o.print(a, " Deadline: {s}.", .{try dayText(a, d)});
     if (c.helper.len > 0) try o.print(a, " Helper: {s} (delegated with case {d}).", .{ c.helper, c.id });
     try o.append(a, '\n');
@@ -650,9 +661,9 @@ pub fn page(a: Allocator, c: Case, env: Env, io: ?Io) ![]const u8 {
     for (c.refs) |r| try o.print(a, "- {s}{s}{s}{s}: {s}\n", .{ r.label, if (r.party.len > 0) " (" else "", r.party, if (r.party.len > 0) ")" else "", r.value });
     if (c.steps.len > 0) try o.appendSlice(a, "Steps:\n");
     for (c.steps, 1..) |s, n| {
-        try o.print(a, "{d}. {s} ({s}", .{ n, s.text, stepWho(s) });
+        try o.print(a, "{d}. {s} ({s}", .{ n, s.text, stepWho(s, env) });
         if (s.due) |d| try o.print(a, ", due {s}", .{try dayText(a, d)});
-        if (s.done_at > 0) try o.print(a, "; done {s} by {s}", .{ try stampText(a, env, s.done_at), s.done_by });
+        if (s.done_at > 0) try o.print(a, "; done {s} by {s}", .{ try stampText(a, env, s.done_at), env.who(s.done_by) });
         try o.appendSlice(a, ")\n");
     }
     if (c.docs.len > 0) try o.appendSlice(a, "Documents (in the workspace):\n");
@@ -694,8 +705,8 @@ pub fn page(a: Allocator, c: Case, env: Env, io: ?Io) ![]const u8 {
     }
     for (c.guests) |g| try o.print(a, "Company agent: {s} ({s}) at {s}; {s}.\n", .{ g.company, g.server, g.url, if (g.key.len > 0) try std.fmt.allocPrint(a, "its answers are checked against its key {s}", .{g.key[0..16]}) else "it publishes no key, so its answers are not checked" });
     if (c.notes.len > 0) try o.appendSlice(a, "Notes (this case only):\n");
-    for (c.notes) |n| try o.print(a, "- {s}, {s}: {s}\n", .{ try stampText(a, env, n.at), n.by, n.text });
-    try o.print(a, "Record: {d} events (harness case {d} record writes it signed).\n", .{ c.events.len, c.id });
+    for (c.notes) |n| try o.print(a, "- {s}, {s}: {s}\n", .{ try stampText(a, env, n.at), env.who(n.by), n.text });
+    try o.print(a, "Record: {d} event{s} (harness case {d} record writes it signed).\n", .{ c.events.len, if (c.events.len == 1) "" else "s", c.id });
     if (c.state.final()) try o.print(a, "/case {d} rm removes it.", .{c.id}) else try o.print(a, "/case {d} close OUTCOME ends it; /case {d} cancel stops it.", .{ c.id, c.id });
     return o.items;
 }
@@ -715,7 +726,7 @@ pub const Reply = struct {
     conversation: []const u8 = "",
 };
 
-const usage = "Use /cases, /case new TITLE; by DAY; fee max AMOUNT CUR; helper NAME, or /case N [task TEXT; due DAY | step TEXT; who you|institution|alfie; due DAY | done K | party NAME; mail ADDRESS, @domain; phone P | ref LABEL = VALUE; party NAME | doc PATH; note TEXT | letter in|out PARTY; what TEXT; ref R; doc K | posted CARRIER NUMBER; to PARTY; what TEXT | paid AMOUNT CUR; for WHAT | fee max AMOUNT CUR | fee none | share LABEL = VALUE | share rm K | guest SERVER [key HEX] | guest rm SERVER | note TEXT | wait DAY; for WHAT | wait none | by DAY | helper NAME | close OUTCOME | cancel | rm].";
+const usage = "Use /cases, /case new TITLE; by DAY; fee max AMOUNT CUR; helper NAME, or /case N [task TEXT; due DAY | step TEXT; who you|institution|agent; due DAY | done K | party NAME; mail ADDRESS, @domain; phone P | ref LABEL = VALUE; party NAME | doc PATH; note TEXT | letter in|out PARTY; what TEXT; ref R; doc K | posted CARRIER NUMBER; to PARTY; what TEXT | paid AMOUNT CUR; for WHAT | fee max AMOUNT CUR | fee none | share LABEL = VALUE | share rm K | guest SERVER [key HEX] | guest rm SERVER | note TEXT | wait DAY; for WHAT | wait none | by DAY | helper NAME | close OUTCOME | cancel | rm].";
 
 const you = "you";
 
@@ -730,7 +741,7 @@ pub fn command(s: *Store, a: Allocator, env: Env, conv: []const u8, rest_in: []c
         var o: std.ArrayList(u8) = .empty;
         for ([_]bool{ false, true }) |final| for (list) |c| {
             if (c.state.final() != final) continue;
-            try o.print(a, "{s}\n", .{try line(a, c)});
+            try o.print(a, "{s}\n", .{try line(a, c, env)});
         };
         try o.appendSlice(a, "/case N shows one.");
         return .{ .text = o.items };
@@ -774,8 +785,8 @@ pub fn command(s: *Store, a: Allocator, env: Env, conv: []const u8, rest_in: []c
             const st = stepOf(a, env, p.first, if (eql(u8, verb, "task")) "you" else p.get("who"), p.get("due"), p.get("party") orelse "", &why) orelse return .{ .text = why };
             if (c.steps.len >= max_steps) return .{ .text = "A case has at most 40 steps." };
             c.steps = push(Step, a, c.steps, st);
-            note(a, &c, now, you, try std.fmt.allocPrint(a, "Step {d} added: {s} ({s}).", .{ c.steps.len, st.text, stepWho(st) }));
-            break :blk try std.fmt.allocPrint(a, "Case {d}, step {d}: {s} ({s}{s}). Next: {s}.", .{ id, c.steps.len, st.text, stepWho(st), if (st.due) |d| try std.fmt.allocPrint(a, ", due {s}", .{try dayText(a, d)}) else "", try owes(a, c) });
+            note(a, &c, now, you, try std.fmt.allocPrint(a, "Step {d} added: {s} ({s}).", .{ c.steps.len, st.text, stepWho(st, env) }));
+            break :blk try std.fmt.allocPrint(a, "Case {d}, step {d}: {s} ({s}{s}). Next: {s}.", .{ id, c.steps.len, st.text, stepWho(st, env), if (st.due) |d| try std.fmt.allocPrint(a, ", due {s}", .{try dayText(a, d)}) else "", try owes(a, c, env) });
         }
         if (eql(u8, verb, "done")) {
             const k = std.fmt.parseInt(usize, tail, 10) catch return .{ .text = "Use /case N done K, a step's number on its page." };
@@ -787,7 +798,7 @@ pub fn command(s: *Store, a: Allocator, env: Env, conv: []const u8, rest_in: []c
             c.steps = steps;
             note(a, &c, now, you, try std.fmt.allocPrint(a, "Step {d} done: {s}.", .{ k, steps[k - 1].text }));
             turn = try wakeText(a, c, env, try std.fmt.allocPrint(a, "the owner marked step {d} done ({s})", .{ k, steps[k - 1].text }));
-            break :blk try std.fmt.allocPrint(a, "Case {d}: step {d} done. Next: {s}.", .{ id, k, try owes(a, c) });
+            break :blk try std.fmt.allocPrint(a, "Case {d}: step {d} done. Next: {s}.", .{ id, k, try owes(a, c, env) });
         }
         if (eql(u8, verb, "party")) {
             const p = Parts.of(a, tail);
@@ -936,7 +947,7 @@ pub fn command(s: *Store, a: Allocator, env: Env, conv: []const u8, rest_in: []c
             if (!nameOk(name)) return .{ .text = "A helper is a definition's name: lowercase letters, digits and hyphens." };
             c.helper = name;
             note(a, &c, now, you, if (name.len > 0) try std.fmt.allocPrint(a, "Helper: {s}.", .{name}) else "No helper named.");
-            break :blk if (name.len > 0) try std.fmt.allocPrint(a, "Case {d}'s helper: {s}. Alfie delegates to it with case {d}.", .{ id, name, id }) else try std.fmt.allocPrint(a, "Case {d} names no helper.", .{id});
+            break :blk if (name.len > 0) try std.fmt.allocPrint(a, "Case {d}'s helper: {s}. {s} delegates to it with case {d}.", .{ id, name, try @import("butler.zig").capital(a, env.agent), id }) else try std.fmt.allocPrint(a, "Case {d} names no helper.", .{id});
         }
         return .{ .text = usage };
     };
@@ -1015,8 +1026,8 @@ fn stepOf(a: Allocator, env: Env, text: []const u8, who_text: ?[]const u8, due_t
         why.* = "A step needs its text.";
         return null;
     }
-    const who: Who = if (who_text) |w| whoOf(w) orelse {
-        why.* = "who is you, institution or alfie.";
+    const who: Who = if (who_text) |w| whoOf(w, env.agent) orelse {
+        why.* = "who is you, institution or agent.";
         return null;
     } else .alfie;
     var st: Step = .{ .text = oneLine(a, text, line_max) catch return null, .who = who, .added = env.now, .party = oneLine(a, party, 80) catch return null };
@@ -1470,7 +1481,7 @@ pub fn feePaid(s: *Store, a: Allocator, env: Env, arg: []const u8, item: u64, se
         for (c.pending, 0..) |p, i| if (std.mem.eql(u8, p.arg, arg)) {
             c.pending = std.mem.concat(a, Pending, &.{ c.pending[0..i], c.pending[i + 1 ..] }) catch return;
             c.payments = push(Payment, a, c.payments, .{ .at = env.now, .amount = p.amount, .currency = c.currency, .what = p.what, .by = "a money call", .arg = arg, .item = item, .seq = seq });
-            noteWith(a, &c, env.now, "Alfie", std.fmt.allocPrint(a, "Paid {s} for {s} with {s}{s}.", .{ amountText(a, p.amount, c.currency) catch "", p.what, arg[0 .. std.mem.indexOfScalar(u8, arg, ' ') orelse arg.len], if (failed) " (the call answered an error; counted all the same)" else "" }) catch "Paid.", item, seq);
+            noteWith(a, &c, env.now, the_agent, std.fmt.allocPrint(a, "Paid {s} for {s} with {s}{s}.", .{ amountText(a, p.amount, c.currency) catch "", p.what, arg[0 .. std.mem.indexOfScalar(u8, arg, ' ') orelse arg.len], if (failed) " (the call answered an error; counted all the same)" else "" }) catch "Paid.", item, seq);
             s.save(a, c) catch {};
             return;
         };
@@ -1657,12 +1668,12 @@ pub fn due(s: *Store, a: Allocator, env: Env) []Due {
             if (!c.told_by7 and today >= d - 7 and today < d - 1) {
                 c.told_by7 = true;
                 changed = true;
-                out.append(a, .{ .conversation = c.conversation, .turn = false, .text = std.fmt.allocPrint(a, "Case {d} ({s}): its deadline is {s}, in {d} days. Next: {s}.", .{ c.id, short(c.title), dayText(a, d) catch "", d - today, owes(a, c) catch "" }) catch continue }) catch break;
+                out.append(a, .{ .conversation = c.conversation, .turn = false, .text = std.fmt.allocPrint(a, "Case {d} ({s}): its deadline is {s}, in {d} days. Next: {s}.", .{ c.id, short(c.title), dayText(a, d) catch "", d - today, owes(a, c, env) catch "" }) catch continue }) catch break;
             } else if (!c.told_by1 and today >= d - 1 and today <= d) {
                 c.told_by1 = true;
                 c.told_by7 = true;
                 changed = true;
-                out.append(a, .{ .conversation = c.conversation, .turn = false, .text = std.fmt.allocPrint(a, "Case {d} ({s}): its deadline is {s}. Next: {s}.", .{ c.id, short(c.title), if (today == d) "today" else "tomorrow", owes(a, c) catch "" }) catch continue }) catch break;
+                out.append(a, .{ .conversation = c.conversation, .turn = false, .text = std.fmt.allocPrint(a, "Case {d} ({s}): its deadline is {s}. Next: {s}.", .{ c.id, short(c.title), if (today == d) "today" else "tomorrow", owes(a, c, env) catch "" }) catch continue }) catch break;
             }
         }
         // posted letters the carrier says were delivered
@@ -1682,7 +1693,7 @@ pub fn due(s: *Store, a: Allocator, env: Env) []Due {
         if (env.now - c.last() > stale_days * 86400 and c.told_stale < c.last()) {
             c.told_stale = env.now;
             changed = true;
-            out.append(a, .{ .conversation = c.conversation, .turn = false, .text = std.fmt.allocPrint(a, "Case {d} ({s}) has had nothing new for {d} days. Next: {s}. /case {d} close OUTCOME ends it.", .{ c.id, short(c.title), @divFloor(env.now - c.last(), 86400), owes(a, c) catch "", c.id }) catch continue }) catch break;
+            out.append(a, .{ .conversation = c.conversation, .turn = false, .text = std.fmt.allocPrint(a, "Case {d} ({s}) has had nothing new for {d} days. Next: {s}. /case {d} close OUTCOME ends it.", .{ c.id, short(c.title), @divFloor(env.now - c.last(), 86400), owes(a, c, env) catch "", c.id }) catch continue }) catch break;
         }
         if (c.wake > 0 and c.wake <= env.now) {
             const why = std.fmt.allocPrint(a, "its wait is over{s}{s}", .{ if (c.waits_for.len > 0) " (it waited for " else "", if (c.waits_for.len > 0) std.fmt.allocPrint(a, "{s})", .{c.waits_for}) catch "" else "" }) catch "its wait is over";
@@ -1698,10 +1709,11 @@ pub fn due(s: *Store, a: Allocator, env: Env) []Due {
 }
 
 /// The topic card's lines: `tasks`, the owner's open tasks; `next`, the
-/// open cases that wait on someone else.
-pub fn cardLines(s: *Store, a: Allocator) struct { tasks: []const card.Task, next: []const []const u8 } {
+/// open cases that wait on someone else (`agent`: `Env.agent`).
+pub fn cardLines(s: *Store, a: Allocator, agent: []const u8) struct { tasks: []const card.Task, next: []const []const u8 } {
     var tasks: std.ArrayList(card.Task) = .empty;
     var next: std.ArrayList([]const u8) = .empty;
+    const env: Env = .{ .now = 0, .agent = agent };
     for (s.list(a)) |c| {
         if (c.state.final()) continue;
         var mine = false;
@@ -1709,7 +1721,7 @@ pub fn cardLines(s: *Store, a: Allocator) struct { tasks: []const card.Task, nex
             mine = true;
             tasks.append(a, .{ .case = c.id, .text = std.fmt.allocPrint(a, "{s}{s}", .{ st.text, if (st.due) |d| std.fmt.allocPrint(a, ", due {s}", .{dayText(a, d) catch ""}) catch "" else "" }) catch continue }) catch break;
         };
-        if (!mine) next.append(a, std.fmt.allocPrint(a, "Case {d}: {s}", .{ c.id, if (c.wake > 0 and c.waits_for.len > 0) std.fmt.allocPrint(a, "waiting for {s}", .{c.waits_for}) catch "" else owes(a, c) catch "" }) catch continue) catch break;
+        if (!mine) next.append(a, std.fmt.allocPrint(a, "Case {d}: {s}", .{ c.id, if (c.wake > 0 and c.waits_for.len > 0) std.fmt.allocPrint(a, "waiting for {s}", .{c.waits_for}) catch "" else owes(a, c, env) catch "" }) catch continue) catch break;
     }
     return .{ .tasks = tasks.items, .next = next.items };
 }
@@ -1732,11 +1744,11 @@ pub const Said = struct {
 /// 1; 0: none in time) and the inbox item.
 pub const Answer = struct { choice: u32 = 0, item: u64 = 0 };
 
-/// Who calls: Alfie in the owner's conversation (`case_id` 0), or the
+/// Who calls: the agent in the owner's conversation (`case_id` 0), or the
 /// helper delegated for case `case_id` (its definition `by`).
 pub const Scope = struct {
     case_id: u32 = 0,
-    by: []const u8 = "Alfie",
+    by: []const u8 = the_agent,
 };
 
 /// A money call the agent declares as a case's fee (agent.zig reads its
@@ -1785,7 +1797,7 @@ fn actInner(s: *Store, a: Allocator, env: Env, conv: []const u8, scope: Scope, i
         const ok = for (helper_actions) |x| {
             if (eql(u8, x, do)) break true;
         } else false;
-        if (!ok) return refuse(a, "a helper may only show, note, step, done, doc or letter on its own case ({d}); the rest is Alfie's", .{scope.case_id});
+        if (!ok) return refuse(a, "a helper may only show, note, step, done, doc or letter on its own case ({d}); the rest is {s}'s", .{ scope.case_id, env.agent });
     }
     const str = struct {
         fn of(x: jv.Value, k: []const u8) []const u8 {
@@ -1796,7 +1808,7 @@ fn actInner(s: *Store, a: Allocator, env: Env, conv: []const u8, scope: Scope, i
     defer s.mutex.unlock(s.io);
     if (eql(u8, do, "list")) {
         var o: std.ArrayList(u8) = .empty;
-        for (s.all(a)) |c| if (!c.state.final()) try o.print(a, "{s}\n", .{try line(a, c)});
+        for (s.all(a)) |c| if (!c.state.final()) try o.print(a, "{s}\n", .{try line(a, c, env)});
         return .{ .text = if (o.items.len > 0) o.items else "no open cases" };
     }
     if (eql(u8, do, "start")) {
@@ -1807,7 +1819,7 @@ fn actInner(s: *Store, a: Allocator, env: Env, conv: []const u8, scope: Scope, i
         if (jv.num(jv.get(v, "fee_max"))) |m| try text.print(a, "; fee max {d} {s}", .{ m, str(v, "currency") });
         if (str(v, "helper").len > 0) try text.print(a, "; helper {s}", .{str(v, "helper")});
         var why: []const u8 = "";
-        const c = startLocked(s, a, env, conv, text.items, "Alfie", &why) orelse return .{ .text = why, .is_error = true };
+        const c = startLocked(s, a, env, conv, text.items, the_agent, &why) orelse return .{ .text = why, .is_error = true };
         return .{ .text = try std.fmt.allocPrint(a, "case {d} started: {s}. Add its parties, references and steps; the owner's own steps are tasks (do: task).", .{ c.id, c.title }), .notice = try std.fmt.allocPrint(a, "Case {d} started: {s}. /case {d} shows it.", .{ c.id, c.title, c.id }) };
     }
     if (eql(u8, do, "match")) {
@@ -1869,8 +1881,8 @@ fn actInner(s: *Store, a: Allocator, env: Env, conv: []const u8, scope: Scope, i
         const st = stepOf(a, env, str(v, "text"), who, if (str(v, "due").len > 0) str(v, "due") else null, str(v, "party"), &why) orelse return .{ .text = why, .is_error = true };
         if (c.steps.len >= max_steps) return refuse(a, "a case has at most 40 steps", .{});
         c.steps = push(Step, a, c.steps, st);
-        note(a, &c, env.now, by, try std.fmt.allocPrint(a, "Step {d} added: {s} ({s}).", .{ c.steps.len, st.text, stepWho(st) }));
-        text = try std.fmt.allocPrint(a, "step {d} added; next: {s}", .{ c.steps.len, try owes(a, c) });
+        note(a, &c, env.now, by, try std.fmt.allocPrint(a, "Step {d} added: {s} ({s}).", .{ c.steps.len, st.text, stepWho(st, env) }));
+        text = try std.fmt.allocPrint(a, "step {d} added; next: {s}", .{ c.steps.len, try owes(a, c, env) });
         try s.save(a, c);
         if (st.who == .you) return .{ .text = text, .notice = try std.fmt.allocPrint(a, "Case {d}: a task for you: {s}{s}. /case {d} done {d} when it's done.", .{ id, st.text, if (st.due) |d| try std.fmt.allocPrint(a, ", due {s}", .{try dayText(a, d)}) else "", id, c.steps.len }) };
         return .{ .text = text };
@@ -1885,7 +1897,7 @@ fn actInner(s: *Store, a: Allocator, env: Env, conv: []const u8, scope: Scope, i
         steps[i].done_by = by;
         c.steps = steps;
         note(a, &c, env.now, by, try std.fmt.allocPrint(a, "Step {d} done: {s}.", .{ k, steps[i].text }));
-        text = try std.fmt.allocPrint(a, "step {d} done; next: {s}", .{ k, try owes(a, c) });
+        text = try std.fmt.allocPrint(a, "step {d} done; next: {s}", .{ k, try owes(a, c, env) });
     } else if (eql(u8, do, "party")) {
         if (otherField(v, &.{ "do", "case", "name", "mail", "phone" })) |f| return refuse(a, "party has no field {s} (name, mail, phone)", .{f});
         var why: []const u8 = "";
@@ -1953,7 +1965,7 @@ fn actInner(s: *Store, a: Allocator, env: Env, conv: []const u8, scope: Scope, i
         const ans = answer orelse return .{ .ask = try shareQuestion(a, after, x), .choices = &.{ "Share it", "No" } };
         if (ans.choice != 1) return refuse(a, "the owner did not add it to the share list", .{});
         c = after;
-        noteWith(a, &c, env.now, "you", try std.fmt.allocPrint(a, "Added to the share list (Alfie asked): {s}: {s}.", .{ x.label, x.value }), ans.item, 0);
+        noteWith(a, &c, env.now, "you", try std.fmt.allocPrint(a, "Added to the share list ({s} asked): {s}: {s}.", .{ env.agent, x.label, x.value }), ans.item, 0);
         text = "added to the share list";
     } else return refuse(a, "case needs do: {s}", .{actions});
     try s.save(a, c);
@@ -2111,7 +2123,7 @@ pub fn verifyRecord(a: Allocator, io: Io, text_in: []const u8, given: ?[32]u8) !
     if (parsed == null or parsed.?.id != id) {
         ok = false;
         try o.appendSlice(a, "Case: FAILED: its case_text is not case it names.\n");
-    } else try o.print(a, "Case: {d}, {s}; {d} events, {d} documents.\n", .{ id, parsed.?.title, parsed.?.events.len, parsed.?.docs.len });
+    } else try o.print(a, "Case: {d}, {s}; {d} event{s}, {d} document{s}.\n", .{ id, parsed.?.title, parsed.?.events.len, if (parsed.?.events.len == 1) "" else "s", parsed.?.docs.len, if (parsed.?.docs.len == 1) "" else "s" });
     for (docs.items) |d| try o.print(a, "Document {s}: {s} when the record was issued.\n", .{ d[0], d[2] });
     for (rtexts.items, receipts.items) |rt, r| {
         const got = receipt.verify(a, io, rt, use, null) catch receipt.Checked{ .ok = false, .text = "" };
@@ -2273,7 +2285,7 @@ test "the_owners_tasks_are_reminded_before_on_and_after_their_day_once_each" {
     try shares(&b);
     _ = b.cmd("1 task sign the stock power form; due 2026-12-12");
     // the card: the owner's task, with its case
-    const lines = cardLines(&b.store, b.arena.allocator());
+    const lines = cardLines(&b.store, b.arena.allocator(), "Alfie");
     try t.expectEqual(@as(usize, 1), lines.tasks.len);
     try t.expectEqual(@as(u32, 1), lines.tasks[0].case);
     try t.expectEqualStrings("sign the stock power form, due 2026-12-12", lines.tasks[0].text);

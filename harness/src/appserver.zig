@@ -2510,6 +2510,11 @@ test "a_failure_in_the_desks_bar_is_whole_and_written_once" {
     try expectHas(desk_css, ".top.lost .live-last.bad { white-space: normal;");
 }
 
+test "the_pages_name_a_workflow_without_its_step" {
+    const pages = [_][]const u8{ deskFile("desk.js").?, deskFile("float.js").?, @embedFile("apps/common/shell.js"), @embedFile("apps/inbox/app.js"), @embedFile("apps/log/app.js") };
+    for (pages) |js| try expectHas(js, "return colon < 0 ? by : \"the \" + by.slice(0, colon) + \" “\" + by.slice(colon + 1).split(\"/\")[0] + \"”\";");
+}
+
 test "the_pages_place_a_moment_by_the_offset_of_that_moment" {
     // one rule on every page that says a time: the last change of harness's clocks up to that moment, else today's offset
     const desk_js, const float_js = .{ deskFile("desk.js").?, deskFile("float.js").? };
@@ -2524,7 +2529,7 @@ test "the_pages_place_a_moment_by_the_offset_of_that_moment" {
     try expectHas(desk_js, "const dayOf = (at) => Math.floor((at + offsetAt(at) * 60) / 86400);");
     try expectHas(desk_js, "[at, now].map((s) => new Date((s + offsetAt(s) * 60) * 1000));");
     // a message's row is drawn anew when its time reads otherwise
-    try expectHas(desk_js, "S.who.name, today, when(m.at)])");
+    try expectHas(desk_js, "S.who.name, today, when(m.at), why])");
     for ([_][]const u8{ inbox_js, log_js }) |js| {
         try expectHas(js, "return Array.isArray(c) && typeof c[0] === \"number\" && typeof c[1] === \"number\" && c[0] * 1000 <= ms ? c[1] : min;\n    }, offset == null ? -new Date(ms).getTimezoneOffset() : offset);");
         try expectHas(js, "return new Date(ms + offsetAt(ms) * 60000);");
@@ -3869,7 +3874,16 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // page doesn't know is no way round it, and "Deny" is always on
     try expectHas(js, "const REFUSING = [\"deny\", \"drop\", \"later\", \"no\", \"never\", \"dismiss\", \"skip\", \"cancel\", \"stop\"];");
     try expectHas(js, "(REFUSING.includes(c.key) ? \"\" : \" allows\")");
-    try expectHas(js, "\"cut-s\" + (it.text === \"reason\" ? \"\" : \" allows\"), \"Send\");");
+    try expectHas(js, "\"cut-s\" + (it.text === \"reason\" ? \"\" : \" allows\"), it.text === \"answer\" ? \"Answer\" : \"Send\");");
+    // the message field answers the one open question in words: read, half a
+    // second there, and never one that asks for a secret
+    try expectHas(js, "const it = !approvals && open.length === 1 ? open[0] : null;");
+    try expectHas(js, "  if (!it || it.secret || meant.read) return;");
+    try expectHas(js, "  meant.read = openItems().some((box) => keyOf(box.it) === key && isRead(box));");
+    try expectHas(js, "  const by = (m) => !!m.it && m.read && m.it.conversation === S.conv && !tooSoon(m.at);");
+    // and denies only the one call it names
+    try expectHas(js, "  const it = calls.length === 1 ? calls[0] : null;");
+    try expectHas(js, "  if (by(denied)) return { key: denied.key, names: { denies: denied.it.id, created: denied.it.created } };");
     // read: held for half a second as a new row is
     try expectHas(js, "  hold(box.querySelector(\".choices\"), S.drawn);");
     // an open item's text is there whole: only a closed one's folds
@@ -4108,7 +4122,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "box.dataset.item + '\"]:not(.gone)')].filter((x) => x !== box);");
     // no answer can be given while harness isn't answering
     try expectHas(js, "const all = link !== \"ok\" || box.classList.contains(\"sent\");");
-    // words in the field: "Send" answers, a press on another says why not (the bar's list says the same)
+    // words in the field: its own button answers, a press on another says why not (the bar's list says the same)
     try expectHas(js, "const WORDED = \"Send your words, or clear the field to use the other answers.\";");
     try expectHas(js, "if (key && hasWords(box)) return say(box, WORDED);");
     // (the words are the item's: its other drawing says the same)
@@ -4849,7 +4863,7 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     try expectHas(js, "const i = has.findIndex((m) => isRow(x, m));");
     try expectHas(js, "(x.row ? m.id === x.row : m.id > (x.after || 0)) && sameWords(m.text, x.text);");
     try expectHas(js, "      unsent(x.conv, x.text, \"the page was reloaded before harness had it\");");
-    try t.expectEqual(1, std.mem.count(u8, js, "post(\"send\", { conv: mine.conv, text });"));
+    try t.expectEqual(1, std.mem.count(u8, js, "post(\"send\", { conv: mine.conv, text, ...(to && to.names) });"));
     // the address names the open conversation, and another one named there is opened
     try expectHas(js, "if (to && to !== S.conv && (!S.data || listed(to))) openConv(to);\n  else address();");
     // the card never stands over its frame's top
@@ -4872,7 +4886,7 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     try expectHas(js, "return showLost(conv, text);");
     try expectHas(html, "<div class=\"stray\" id=\"stray\" role=\"group\" aria-label=\"Not sent\"");
     // a key held down from a button that has just gone sends nothing
-    try expectHas(js, "if (!e.repeat) sendMessage();");
+    try expectHas(js, "  if (e.repeat) return;\n  // (this key is the press, not the last click: that one may have been long before)\n  presses = [];\n  sendMessage();");
     // five whole lines, in the script as in the stylesheet
     try expectHas(js, "const FIELD_MAX = 130;");
     try expectHas(deskFile("desk.css").?, "height: 44px; max-height: 130px;");

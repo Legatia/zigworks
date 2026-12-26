@@ -90,6 +90,27 @@ under `harness-vVERSION`.
   `after` and no `text`; `harness log session` shows it.
 - A schedule's or trigger's line at a limit or an error that is sent later
   still says what the run changed.
+- A question you answer in words is a card in the desk's chat too, with a
+  field and "Answer", and shows its outcome when it closes. It was plain
+  text that asked for a reply the desk has no way to give.
+- What you type in the desk's message field answers the open question in
+  words, and the line over the field says so before: "Sending this answers
+  the open question." It was queued behind the run that waited for it. A
+  question that asks for a secret ("What is the Wi-Fi password?", "Das
+  Routerkennwort?") is answered on its card only.
+- What the desk's message field sends does what the line over it said, or
+  nothing: words for a question that closed in the meantime, or sent as an
+  approval opened, are back in the field ("Not sent: a question waits
+  here. Read it first."). They were a message, or denied the approval unseen.
+  After "Not sent" a second Enter answers or denies only once the line has
+  said so for half a second.
+  After a lost reply the line says at once what the words, back in the
+  field, still answer; with more written under them they are a message.
+- A message sent on the desk while a run waits for your answer says so:
+  "Queued until you answer “Which colour?”; /stop cancels the current turn."
+- A conversation with news and nothing next says "New since you looked" on
+  the desk and "last message 10:07." in `/overview`. Both said "nothing
+  new." beside it.
 - After a restart the desk's chat says how to undo a run ("Changed 1 file in
   notes/. /undo 4186"), while it can still be undone. Its Undo button was
   gone without a word. In the log a post has the number of files its run
@@ -155,13 +176,52 @@ under `harness-vVERSION`.
   the log's page and in `harness log runs`, where it was "Routine: morning"
   and "task morning". Goals, triggers, workflows and apps likewise. A run
   you start with `/trigger run`, `/brief` or `/goal run` is started by you
-  there; the gate still takes it for the schedule's.
+  there, in the lines about the files it changed and in its questions; the
+  gate still takes it for the schedule's.
 - A conversation's run is called by the first words of its message in the
   log's page, in `harness log runs` and on the desk's card, where every one
-  was "chat"; a private conversation's is "Private message". A character that
-  nobody sees or that turns text round is written as its code there. `harness
-  log runs`, the desk and the floating window put a message's words in
-  quotation marks, and no other title.
+  was "chat"; a private conversation's is "Private message", and a case's
+  is called by the case ("Case 2: Lost parcel"). A character that nobody
+  sees or that turns text round is written as its code there. `harness log
+  runs`, the desk and the floating window put a message's words in quotation
+  marks, and no other title.
+- A case calls the agent by the name you gave it: "Next: Bertie's: no step
+  left". It said Alfie whatever the name was. `who agent` gives it a step.
+- `/conversations`, `/memory`, `/session`, `/snapshots FOLDER`, `harness log
+  runs` and `harness log session` give times by your clock, "2026-12-26
+  09:47", as the other answers do. They gave UTC. So did the steps of
+  `/workflow NAME#N`, who saved a helper in `/agents` or a workflow in
+  `/workflows`, and the day until
+  which something was so in `/memory ID`.
+- A refused `/task add` names what you typed: "“Bins” can't be a task's
+  name: a name takes 1 to 64 of a-z, 0-9, - and _ …". It spoke of a
+  section's line 1. A name nobody has is "There is no task “Bins”." for
+  `/task resume` too, which said that it is not paused. `/topic add news |
+  feed https://…` is taken as its own help writes it. A second topic of the
+  same name is refused: "There is a topic “news” already."
+- The Log page says where an answer was given, "from the desk", where it had
+  "via: bar", and "Item 8 withdrawn" where it had "Item 8 void".
+- `/bedtime`, `/evening` and the answers to `/setup` are answered at once
+  while a run goes on, in one sentence: "Bedtime 23:30 is written; it applies
+  after /reload, when nothing is running." The answer took 20 seconds, and
+  `/bedtime` alone said only that it is off.
+- `/evening 21:00` during a run stays "written; it applies after /reload"
+  when a `/task add` follows in the same run; it said "at 21:00", and nothing
+  would have been sent. `/evening` and `/setup` say off too once
+  workflows/evening.wf was deleted, or its start line no longer names the
+  schedule.
+- `/Help` is `/help`: a command's word may have capitals. `/goals run NAME`,
+  `/workflows run NAME`, `/tasks rm NAME` and `/triggers pause NAME` do what
+  `/goal`, `/workflow`, `/task` and `/trigger` do; they showed the list.
+- `/tasks` says "every 6 h", as `/triggers` does, and a case "1 event".
+- `/setup home` sent twice asks once: the first question is withdrawn. The
+  answer to the butler's manner says that `/persona` shows `persona.md`; it
+  sent the whole file.
+- A message with no address for the model says how it is set, and that the
+  provider is chosen in Settings, System, as the notice at start does.
+- An item a workflow asks is "started by the workflow “boiler”", without its
+  step, and the line in Main has its words without "[boiler#1]". A workflow
+  with `tag no` says its name when a step fails, never its number.
 - The log's lines about an item have its title and the answer ("allowed
   once"), where they had its number, and a model call's has the model's name
   beside the provider's.
@@ -199,6 +259,45 @@ under `harness-vVERSION`.
 - Words typed for an item in the chat are no longer lost when you open
   another conversation: they stand in the item's field under Needs you, and
   its other answers stay off.
+- With Telegram on, "Changed 1 file in notes/." has its Undo on the desk
+  too, and the outcome stands in both. Undo pressed on the desk while a run
+  goes says so beside the button, which can be pressed again; it stayed off.
+- Undo pressed twice at once, on the desk and in Telegram, leaves the first
+  press's outcome in both messages; "undone already" was written under it,
+  or "Too old to undo" where the folder keeps few snapshots.
+  After `/undo` the run's button is gone too.
+- The desk says why Undo did nothing, under its message; the row was drawn
+  anew without it. The button stays while something is left that may be
+  undone later (a file changed since), also for a run that changed one
+  file. It goes once a part was undone (`/undo RUN` tries the rest) or the
+  run is too old, and the message says so.
+- A mail sign-in's renewed token reaches mailmcp as soon as nothing runs.
+  One renewed while a turn went on never did: mail stopped for up to an
+  hour, and the next change made to a settings file by hand wasn't told.
+  Nor did any once harness had been started again after the sign-in: its
+  MCP servers were given the secrets read at harness's start. A server's
+  key or app password stored anew with `harness secret add` counts after
+  `/reload` now; it took a restart. While the system's store can't be read,
+  a server gets the newest value harness has had. A `/stop` while the
+  servers start again for a renewed token no longer leaves mail down: they
+  start again once nothing runs.
+- A `/reload` reads a provider's new key before it holds anything up: while
+  macOS asks whether harness may read it, messages, `/stop` and the desk
+  go on.
+- `/Pair CODE` with a capital pairs, as a phone's keyboard writes it.
+- The text a private workflow is started with stays out of the log however
+  the start is typed: `/workflow run`, `/workflows start` and `/workflows
+  run` left it there. So does the medicine in `/meds add`. A line break
+  after a command's word is read as a blank: `/med`, `add NAME at 08:00`
+  on the next line, wasn't a command, and its line in the log had the name.
+- An answer sent with `/answer N` stays out of the log, and out of the
+  desk's "You, on the desk: …" in Telegram, where the conversation or the
+  item is private or the item asks for a password or a code, and where the
+  number is missing or no item has it.
+- A password or a code an agent asks you for goes to that agent alone: the
+  log and the Inbox say "(withheld)" for it, and `state/inbox` keeps only its
+  size. All had the words, and the Inbox app wrote "Answered: text" before
+  any answer in words.
 - The floating window you close stays closed when harness can't save that;
   the desk says "Not changed" instead of nothing.
 - In the setup pages the reason beside a field goes once you change that

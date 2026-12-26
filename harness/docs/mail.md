@@ -113,8 +113,14 @@ or Microsoft):
   `/setup mail mine ADDRESS` (or `/setup mail BUTLER YOURS`) writes
   mail.ini with `auth = xoauth2` for that mailbox.
 - **Renewal.** Each minute harness looks at the sign-ins; one within five
-  minutes of its end is renewed with its refresh token, and the MCP
-  servers start again with the new token (mailmcp reads it at start).
+  minutes of its end is renewed with its refresh token. mailmcp reads its
+  token at start, so the MCP servers start again with the new one, as soon
+  as nothing runs; until then it is owed, across a restart of harness too,
+  and again when a `/stop` cuts that start of the servers short.
+  An app password stored anew (`harness secret add mail-mine`) is used by
+  the next `/setup mail`, and by mailmcp after `/reload`.
+  No settings file is read for it: one changed by hand waits for its
+  `/reload`.
   A renewal the provider refuses is said once: "The sign-in for your
   mailbox ended … Sign in again".
 - **Limits.** On Windows a secret holds 2560 bytes: a longer access

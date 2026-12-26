@@ -143,7 +143,9 @@ harness's default when the file doesn't set it.
 is this computer's time zone, daylight saving included, read again each
 minute; `+HH:MM` is that offset always. A time is shown, and a time you
 name is taken, by the zone's offset on its own day: 10:00 in July stays
-10:00 when you look in December. When the zone can't be read, times are UTC
+10:00 when you look in December. The answers to commands give it as
+"2026-12-26 09:47"; the log's lines and the files under `state/` keep UTC.
+When the zone can't be read, times are UTC
 and harness says so once at start. A file without the line is UTC, as
 before.
 

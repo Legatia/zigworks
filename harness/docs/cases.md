@@ -34,7 +34,8 @@ You can also say it in the chat; the agent then works the case with its
   agent does the work in turns of the case's conversation; the case does
   nothing between turns.
 - **Who owes the next step** is the first step not done: yours, the
-  institution's or Alfie's. It is on the page, in `/cases` and on the
+  institution's or the agent's (by the name it has: Alfie unless you
+  gave it another). It is on the page, in `/cases` and on the
   Errands topic's card: your open steps under Pending, the other open
   cases under Next. `/overview`, the summaries and the desk call them
   "your task", not "waiting on you": that is an open question's word.
@@ -117,7 +118,7 @@ You can also say it in the chat; the agent then works the case with its
 | `/case new TITLE; by DAY; fee max AMOUNT CUR; helper NAME` | starts one; every part after TITLE is optional |
 | `/case N` | its page |
 | `/case N task TEXT; due DAY` | a step only you can do |
-| `/case N step TEXT; who you\|institution\|alfie; due DAY; party NAME` | a step |
+| `/case N step TEXT; who you\|institution\|agent; due DAY; party NAME` | a step |
 | `/case N done K` | marks step K done |
 | `/case N party NAME; mail ADDRESS, @domain; phone P` | who it is with; replies from them are matched |
 | `/case N ref LABEL = VALUE; party NAME` | a reference number |
