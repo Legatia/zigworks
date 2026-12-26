@@ -264,9 +264,9 @@ under `harness-vVERSION`.
   press's outcome in both messages; "undone already" was written under it,
   or "Too old to undo" where the folder keeps few snapshots.
   After `/undo` the run's button is gone too.
-- The desk says why a second Undo did nothing, under its message; the row
-  was drawn anew without it. A run of which only a part was undone keeps
-  its button.
+- The desk says why Undo did nothing, under its message; the row was drawn
+  anew without it. The button stays when something is left that can be
+  undone later (a file changed since).
 - A mail sign-in's renewed token reaches mailmcp as soon as nothing runs.
   One renewed while a turn went on never did: mail stopped for up to an
   hour, and the next change made to a settings file by hand wasn't told.
