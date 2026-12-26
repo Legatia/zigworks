@@ -3856,7 +3856,13 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // page doesn't know is no way round it, and "Deny" is always on
     try expectHas(js, "const REFUSING = [\"deny\", \"drop\", \"later\", \"no\", \"never\", \"dismiss\", \"skip\", \"cancel\", \"stop\"];");
     try expectHas(js, "(REFUSING.includes(c.key) ? \"\" : \" allows\")");
-    try expectHas(js, "\"cut-s\" + (it.text === \"reason\" ? \"\" : \" allows\"), \"Send\");");
+    try expectHas(js, "\"cut-s\" + (it.text === \"reason\" ? \"\" : \" allows\"), it.text === \"answer\" ? \"Answer\" : \"Send\");");
+    // the message field answers the one open question in words: read, half a
+    // second there, and never one that asks for a secret
+    try expectHas(js, "const it = !approvals && open.length === 1 ? open[0] : null;");
+    try expectHas(js, "  if (!it || it.secret || meant.read) return;");
+    try expectHas(js, "  meant.read = openItems().some((box) => keyOf(box.it) === key && isRead(box));");
+    try expectHas(js, "const to = text[0] !== \"/\" && meant.read && meant.it.conversation === S.conv && !tooSoon(meant.at) ? meant.it : null;");
     // read: held for half a second as a new row is
     try expectHas(js, "  hold(box.querySelector(\".choices\"), S.drawn);");
     // an open item's text is there whole: only a closed one's folds
@@ -4076,7 +4082,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "box.dataset.item + '\"]:not(.gone)')].filter((x) => x !== box);");
     // no answer can be given while harness isn't answering
     try expectHas(js, "const all = link !== \"ok\" || box.classList.contains(\"sent\");");
-    // words in the field: "Send" answers, a press on another says why not (the bar's list says the same)
+    // words in the field: its own button answers, a press on another says why not (the bar's list says the same)
     try expectHas(js, "const WORDED = \"Send your words, or clear the field to use the other answers.\";");
     try expectHas(js, "if (key && hasWords(box)) return say(box, WORDED);");
     // (the words are the item's: its other drawing says the same)

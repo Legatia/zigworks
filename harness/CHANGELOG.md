@@ -90,6 +90,15 @@ under `harness-vVERSION`.
   `after` and no `text`; `harness log session` shows it.
 - A schedule's or trigger's line at a limit or an error that is sent later
   still says what the run changed.
+- A question you answer in words is a card in the desk's chat too, with a
+  field and "Answer", and shows its outcome when it closes. It was plain
+  text that asked for a reply the desk has no way to give.
+- What you type in the desk's message field answers the open question in
+  words, and the line over the field says so before: "Sending this answers
+  the open question." It was queued behind the run that waited for it. A
+  question that asks for a secret is answered on its card only.
+- A message sent on the desk while a run waits for your answer says so:
+  "Queued until you answer “Which colour?”; /stop cancels the current turn."
 - After a restart the desk's chat says how to undo a run ("Changed 1 file in
   notes/. /undo 4186"), while it can still be undone. Its Undo button was
   gone without a word. In the log a post has the number of files its run

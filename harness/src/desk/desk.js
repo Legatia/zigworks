@@ -990,16 +990,55 @@ function sendOff() {
   sayDenies();
 }
 
+// The question that what is sent now answers: the only one in this
+// conversation that is answered in words alone (`it`), once its text was read
+// (`read`) and with no approval waiting beside it. `at`: since when, held for
+// half a second as a new row of answers is (Infinity: no frame has shown it
+// yet); what is sent within that was written before the question came, and is
+// a message. `came`: when it came.
+let meant = { key: "", it: null, read: false, at: Infinity, came: 0 };
+// (the one that was answered from here, until harness's facts say so too)
+let meantSent = "";
+function meantNow(approvals) {
+  const open = S.items.filter((it) => it.text === "answer" && !(it.choices || []).length && it.conversation === S.conv && !answered.has(keyOf(it)) && keyOf(it) !== meantSent);
+  const it = !approvals && open.length === 1 ? open[0] : null;
+  const key = it ? keyOf(it) : "";
+  if (key !== meant.key) {
+    meant = { key, it, read: false, at: Infinity, came: performance.now() };
+    // (it is a moment before its text can have been read: nothing is said of that)
+    if (it) setTimeout(sayDenies, 700);
+  }
+  meant.it = it;
+  if (!it || it.secret || meant.read) return;
+  meant.read = openItems().some((box) => keyOf(box.it) === key && isRead(box));
+  if (meant.read) meantShown(meant);
+}
+const meantShown = (m) => requestAnimationFrame(() => { m.at = Date.now(); });
+// (a window hidden before the half second is over: it counts anew)
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden || !meant.read || Date.now() - meant.at >= 500) return;
+  meant.at = Infinity;
+  meantShown(meant);
+});
+
 /**
- * What a message would do while a run waits in this conversation for its
- * answer, said over the field before it is sent: harness takes it as the
- * reason of a no (core.zig, wordsAnswer), and with several waiting it passes
- * it to none of them. (A command goes its own way, and a recording is queued.)
+ * What a message would do while something waits in this conversation for its
+ * answer, said over the field before it is sent. An approval of a run: harness
+ * takes the words as the reason of a no (core.zig, wordsAnswer), and with
+ * several waiting it passes them to none. One question in words: they answer
+ * it (fieldAnswers there), but not unread, and never one that asks for a
+ * secret. (A command goes its own way, and a recording is queued.)
  */
 function sayDenies() {
   const text = noSend() ? "" : $("msg").value.trim();
-  const n = !text || text[0] === "/" ? 0 : S.items.filter((it) => it.kind === "approval" && it.waiter === "run" && it.text === "reason" && it.conversation === S.conv).length;
-  const said = n === 0 ? "" : n === 1 ? "Sending this denies the open question." : "Answer the " + n + " open questions first. A message isn't passed on until then.";
+  const n = S.items.filter((it) => it.kind === "approval" && it.waiter === "run" && it.text === "reason" && it.conversation === S.conv).length;
+  meantNow(n);
+  let said = "";
+  if (!text || text[0] === "/") said = "";
+  else if (n > 0) said = n === 1 ? "Sending this denies the open question." : "Answer the " + n + " open questions first. A message isn't passed on until then.";
+  else if (meant.it && meant.it.secret) said = "This doesn't answer the open question. Answer it on its card.";
+  else if (meant.read) said = "Sending this answers the open question.";
+  else if (meant.it && performance.now() - meant.came > 600) said = "This doesn't answer the open question: its text isn't in view.";
   if (said !== $("denyNote").textContent) overLog(() => noteNow("denyNote", said), $("denyNote"));
 }
 
@@ -1402,7 +1441,7 @@ function still(box, off, pressed) {
 /**
  * Which answers of `box` (an item's, or a message with buttons) are off:
  * every one, once one is on its way and while harness isn't answering; all
- * but "Send", while the field holds text; those that allow something, until
+ * but the field's own, while it holds text; those that allow something, until
  * what they allow has been read (itemTexts), which they say.
  */
 function offs(box) {
@@ -1434,7 +1473,7 @@ const REFUSING = ["deny", "drop", "later", "no", "never", "dismiss", "skip", "ca
 
 const WORDED = "Send your words, or clear the field to use the other answers.";
 /**
- * While the field of a box holds text, "Send" is its lit answer and the
+ * While the field of a box holds text, its own button is the lit answer and the
  * others are off (aria-disabled): a press on one says why, in the box's
  * line, and answers nothing (see answer). The words belong to the item: the
  * other list's drawing of it has the others off too. Emptied again, all are
@@ -1674,7 +1713,7 @@ function closeBox(box, said) {
  */
 async function answer(box, it, key, text, pressed) {
   if (link !== "ok" || box.classList.contains("sent") || answered.has(keyOf(it)) || unsettled(pressed)) return;
-  // the field holds text: only "Send" answers
+  // the field holds text: only its own button answers
   if (key && hasWords(box)) return say(box, WORDED);
   // nothing is allowed unread, nor by an answer that is out of sight, or was when the press began: that is brought into view instead
   if (pressed.classList.contains("allows")) {
@@ -1889,7 +1928,7 @@ function itemBox(it, inChat, shut) {
     input.placeholder = it.text === "reason" ? "Deny, and say why" : it.text === "draft" ? "Your own version" : "Your answer";
     input.setAttribute("aria-label", input.placeholder);
     // (a reason goes with "Deny")
-    const send = el("button", "cut-s" + (it.text === "reason" ? "" : " allows"), "Send");
+    const send = el("button", "cut-s" + (it.text === "reason" ? "" : " allows"), it.text === "answer" ? "Answer" : "Send");
     send.type = "button";
     send.addEventListener("click", () => {
       if (input.value.trim()) answer(box, it, "", input.value, send);
@@ -2228,6 +2267,7 @@ function judge() {
     if (looked.get(box).length) seen.rose = seen.sank = false;
   });
   for (const box of boxes) gate(box);
+  if (meant.it && !meant.read) sayDenies();
   if (more) lookOver();
 }
 
@@ -3756,6 +3796,9 @@ async function sendMessage() {
   setField("");
   note("composeNote", "");
   note("voiceNote", "");
+  // (the question the line over the field was about, by its number and when it was made)
+  const to = text[0] !== "/" && meant.read && meant.it.conversation === S.conv && !tooSoon(meant.at) ? meant.it : null;
+  if (to) meantSent = keyOf(to);
   const mine = { n: ++pendingN, conv: S.conv, text, after: S.hist === "ok" ? (S.msgs.at(-1) || { id: 0 }).id : null, sent: false };
   S.pending.push(mine);
   renderChat(true);
@@ -3765,7 +3808,7 @@ async function sendMessage() {
     return i >= 0;
   };
   try {
-    await post("send", { conv: mine.conv, text });
+    await post("send", { conv: mine.conv, text, ...(to && { answers: to.id, created: to.created }) });
     mine.sent = true;
     // harness's own row comes with the feed; should the feed be slow, the history has it
     setTimeout(() => {
@@ -3779,6 +3822,11 @@ async function sendMessage() {
     unsent(mine.conv, text, out ? "" : err.message);
     if (out) setLink("out");
   }
+  // (still open by the facts read after it: it is answered as before)
+  if (to) loadState().then(() => {
+    if (meantSent === keyOf(to)) meantSent = "";
+    sayDenies();
+  });
 }
 // The floating window ([desk] float): opened by the app when the page
 // says so, at each load of the page and at each press. Closed by its own

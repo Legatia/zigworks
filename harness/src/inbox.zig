@@ -96,6 +96,38 @@ pub const Early = struct {
     }
 };
 
+/// What a question that asks for a secret says (`Item.asksSecret`): whole
+/// words, small or capital letters, with or without an "s" at the end.
+const secret_words = [_][]const u8{
+    "password",      "passwd",            "passphrase",  "passcode",       "pass code",      "pin",
+    "token",         "secret",            "api key",     "api-key",        "apikey",         "access key",
+    "private key",   "secret key",        "licence key", "license key",    "seed phrase",    "recovery phrase",
+    "recovery key",  "recovery code",     "backup code", "one-time code",  "one time code",  "verification code",
+    "security code", "confirmation code", "login code",  "sign-in code",   "access code",    "sms code",
+    "door code",     "gate code",         "alarm code",  "code they sent", "otp",            "2fa",
+    "cvv",           "cvc",               "credential",  "card number",    "account number", "iban",
+    "login detail",  "passwort",          "kennwort",    "geheimzahl",     "mot de passe",
+    "contraseña",
+    "geslo",
+    "hasło",
+};
+
+/// Whether `text` has `word` standing by itself (see `secret_words`).
+fn says(text: []const u8, word: []const u8) bool {
+    var at: usize = 0;
+    while (std.ascii.findIgnoreCasePos(text, at, word)) |i| : (at = i + 1) {
+        if (i > 0 and inAWord(text[i - 1])) continue;
+        var end = i + word.len;
+        if (end < text.len and std.ascii.toLower(text[end]) == 's') end += 1;
+        if (end == text.len or !inAWord(text[end])) return true;
+    }
+    return false;
+}
+
+fn inAWord(ch: u8) bool {
+    return std.ascii.isAlphanumeric(ch) or ch >= 0x80;
+}
+
 pub const Item = struct {
     /// Holds its texts; an item is freed whole.
     arena: std.heap.ArenaAllocator,
@@ -169,6 +201,21 @@ pub const Item = struct {
             .answer => "text",
             .draft => "use",
         };
+    }
+
+    /// Whether it is answered in words alone (a question with no button).
+    pub fn inWordsOnly(it: *const Item) bool {
+        return it.text == .answer and it.choices.len == 0;
+    }
+
+    /// Whether it asks for a password, a token, a code or the like, going by
+    /// its words: only its own field takes that, never the desk's message
+    /// field (what is typed there stands in the conversation). One word too
+    /// many here only sends the owner to the field.
+    pub fn asksSecret(it: *const Item) bool {
+        if (it.text != .answer) return false;
+        for (secret_words) |w| if (says(it.title, w) or says(it.body, w)) return true;
+        return false;
     }
 
     /// A run waits on it (it is void at a restart).
@@ -529,6 +576,7 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
         try out.print(gpa, ",\"at\":\"{s}\",\"via\":\"{s}\"}}", .{ util.isoTime(&tb, an.at), @tagName(an.via) });
     } else try out.appendSlice(gpa, "null");
     if (it.urgent) try out.appendSlice(gpa, ",\"urgent\":true");
+    if (to == .page and it.status == .open and it.asksSecret()) try out.appendSlice(gpa, ",\"secret\":true");
     if (it.review) |id| if (to == .file or (to == .page and it.status == .open)) try field(out, gpa, "review", id);
     if (to == .file) {
         if (it.adds) |x| try field(out, gpa, "adds", x);
@@ -1010,6 +1058,15 @@ pub fn listLine(a: std.mem.Allocator, it: *const Item, now_s: i64) ![]const u8 {
     return std.fmt.allocPrint(a, "[{d}] {s}, {s}, {s}: {s}", .{ it.id, it.kind, it.conversation, ago, title });
 }
 
+/// What an item asks, short, for a sentence about it: its title's first
+/// line, cut after 60 bytes.
+pub fn question(a: std.mem.Allocator, it: *const Item) ![]const u8 {
+    const title = std.mem.trim(u8, try inWords(a, it, it.title), " \t\r\n");
+    const line = std.mem.trimEnd(u8, title[0 .. std.mem.indexOfAny(u8, title, "\r\n") orelse title.len], " \t");
+    const short = std.mem.trimEnd(u8, util.cut(line, 60), " \t");
+    return std.fmt.allocPrint(a, "{s}{s}", .{ try readable(a, short), if (short.len < line.len) "…" else "" });
+}
+
 /// A press of an item's button: `i<id>-<token>:<key>`.
 pub const Press = struct {
     id: u64,
@@ -1095,6 +1152,51 @@ test "an_urgent_item_keeps_its_mark" {
     var out: std.ArrayList(u8) = .empty;
     try render(&out, a, b.find(1).?, .page);
     try t.expect(std.mem.indexOf(u8, out.items, ",\"urgent\":true") != null);
+}
+
+test "a_question_that_asks_for_a_secret_says_so_to_a_page_while_it_is_open" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b = try testBox(try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "inbox" }));
+    defer b.deinit();
+    const q = struct {
+        fn of(box: *Box, title: []const u8, body: []const u8) !*const Item {
+            return box.add(.{ .kind = "question", .title = title, .body = body, .text = .answer }, test_now, test_token);
+        }
+    };
+    for ([_][]const u8{ "What is the password of the router?", "Your API key?", "Which PIN does the alarm take?", "Paste the two tokens here", "Wie ist das Passwort?" }) |x| {
+        try t.expect((try q.of(&b, x, x)).asksSecret());
+    }
+    for ([_][]const u8{ "Which colour?", "Shopping or spinning?", "Should I change the code?", "Which passwordless login?", "Who is the secretary?" }) |x| {
+        try t.expect(!(try q.of(&b, x, x)).asksSecret());
+    }
+    const it = try q.of(&b, "One more thing", "One more thing\nWhat is the door code?");
+    try t.expect(it.asksSecret() and it.inWordsOnly());
+    var out: std.ArrayList(u8) = .empty;
+    try render(&out, a, it, .page);
+    try t.expect(std.mem.indexOf(u8, out.items, ",\"secret\":true") != null);
+    out.clearRetainingCapacity();
+    try render(&out, a, it, .file);
+    try t.expect(std.mem.indexOf(u8, out.items, "\"secret\"") == null);
+    // an approval's reason is no answer to a question
+    try t.expect(!(try b.add(approval("shell: cat password"), test_now, test_token)).asksSecret());
+}
+
+test "what_an_item_asks_is_its_first_line_cut_short" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b = try testBox(try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "inbox" }));
+    defer b.deinit();
+    const one = try b.add(.{ .kind = "question", .title = "Which colour?\nRed or blue", .body = "", .text = .answer }, test_now, test_token);
+    try t.expectEqualStrings("Which colour?", try question(a, one));
+    const two = try b.add(.{ .kind = "question", .title = "Which of the seven colours on the second page of the shop's list is it?", .body = "", .text = .answer }, test_now, test_token);
+    try t.expectEqualStrings("Which of the seven colours on the second page of the shop's…", try question(a, two));
 }
 
 test "a_save_of_an_app_names_its_review_to_a_page_while_it_is_open" {

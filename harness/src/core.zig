@@ -650,7 +650,7 @@ const DeskTee = struct {
     fn send(ctx: *anyopaque, place: Place, text: []const u8) anyerror!Sent {
         const d = of(ctx);
         const sent = d.inner.send(d.inner.ctx, place, text) catch |e| return d.unpaired(e, place, text);
-        d.keep(place, text, 0, false, d.chanOf(sent.first), &.{});
+        d.keep(place, text, place.item, false, d.chanOf(sent.first), &.{});
         return sent;
     }
 
@@ -662,6 +662,8 @@ const DeskTee = struct {
     fn keep(d: *DeskTee, place: Place, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8) void {
         const typed = place.item != 0 or (place.written == null and d.inner.rich != null);
         const own = place.written orelse text;
+        // (a question with no buttons too is its item's: the page draws the
+        // card with its field, and its outcome takes the message's place)
         if (own.len > 0) d.core.deskNoteAs(place.name, own, item, urgent, chan, bs, typed, place.review);
     }
 
@@ -670,7 +672,7 @@ const DeskTee = struct {
     /// shows is delivered there. Anything else stays the error it was.
     fn unpaired(d: *DeskTee, e: anyerror, place: Place, text: []const u8) anyerror!Sent {
         if (e != error.NotPaired or !d.core.desk_written.load(.acquire) or !d.core.deskShows(place.name)) return e;
-        d.keep(place, text, 0, false, 0, &.{});
+        d.keep(place, text, place.item, false, 0, &.{});
         return .{ .count = 1 };
     }
 
@@ -683,7 +685,7 @@ const DeskTee = struct {
     fn rich(ctx: *anyopaque, place: Place, text: []const u8, entities: []const topics_mod.Entity) anyerror!Sent {
         const d = of(ctx);
         const sent = d.inner.rich.?(d.inner.ctx, place, text, entities) catch |e| return d.unpaired(e, place, text);
-        d.keep(place, text, 0, false, d.chanOf(sent.first), &.{});
+        d.keep(place, text, place.item, false, d.chanOf(sent.first), &.{});
         return sent;
     }
 
@@ -5128,7 +5130,59 @@ pub const Core = struct {
         // the rest is the model's: lists, parcels and upkeep through its
         // household tool
         var abuf: [agents_name_max]u8 = undefined;
+        if (via == .bar) return c.queueFromDesk(conv, text, null);
         return c.queueItemAt(conv, c.convAgent(&abuf, conv), text, null, null, false, true, chat, msg, false);
+    }
+
+    /// The owner's words from the desk, to the model. While its run there
+    /// waits for an answer they wait too, and the line says for which: the
+    /// question may stand further up, and nothing else will end the wait.
+    fn queueFromDesk(c: *Core, conv: []const u8, text: []const u8, note: ?[]const u8) !void {
+        var abuf: [agents_name_max]u8 = undefined;
+        if (!try c.queueWaits(conv, c.convAgent(&abuf, conv), text, note, null, false, true, 0, 0, false)) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        c.sayIn(conv, c.waitsForAnswer(arena.allocator(), conv) catch null orelse queued_line);
+    }
+
+    const queued_line = "Queued; /stop cancels the current turn.";
+
+    /// The queued line of a message in `conv` whose run waits for an answer
+    /// to a question or a draft; null when it waits for none.
+    fn waitsForAnswer(c: *Core, a: std.mem.Allocator, conv: []const u8) !?[]const u8 {
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        var first: ?[]const u8 = null;
+        var n: usize = 0;
+        for (c.inbox.items.items) |it| {
+            if (it.status != .open or it.settling or !it.isRun() or !std.mem.eql(u8, it.conversation, conv)) continue;
+            if (!std.mem.eql(u8, it.kind, "question") and !std.mem.eql(u8, it.kind, "draft")) continue;
+            n += 1;
+            if (first == null) first = try inbox_mod.question(a, it);
+        }
+        if (n == 0) return null;
+        if (n > 1) return try std.fmt.allocPrint(a, "Queued until you answer the {d} open questions; /stop cancels the current turn.", .{n});
+        return try std.fmt.allocPrint(a, "Queued until you answer “{s}”; /stop cancels the current turn.", .{first.?});
+    }
+
+    /// Whether the owner's words in the desk's message field answer item
+    /// `id`, made at `made` (the question the line by the field was about):
+    /// it is the one open question in words in `conv`. Not with an approval of a run
+    /// there (words deny that, `wordsAnswer`), not with a second question in
+    /// words (they could be for either), and never one that asks for a
+    /// secret: that is typed in its own field, which shows it nowhere.
+    fn fieldAnswers(c: *Core, conv: []const u8, id: u64, made: []const u8) bool {
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        var got = false;
+        for (c.inbox.items.items) |it| {
+            if (it.status != .open or it.settling or !std.mem.eql(u8, it.conversation, conv)) continue;
+            if (it.isRun() and std.mem.eql(u8, it.kind, "approval")) return false;
+            if (!it.inWordsOnly()) continue;
+            if (got or it.id != id or it.asksSecret() or util.parseIso(made) != it.created) return false;
+            got = true;
+        }
+        return got;
     }
 
     /// Where a button pressed in `chat` was.
@@ -5400,6 +5454,11 @@ pub const Core = struct {
     /// (Queued.own); `said_private`: private even if the conversation is
     /// not now (an edit of a message said in private).
     fn queueItemAt(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, voice: ?voice_mod.Note, forwarded: bool, own: bool, chat: i64, msg: i64, said_private: bool) !void {
+        if (try c.queueWaits(conv, agent_name, text, note, voice, forwarded, own, chat, msg, said_private)) c.sayIn(conv, queued_line);
+    }
+
+    /// `queueItemAt` without its line; whether the message has to wait.
+    fn queueWaits(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, voice: ?voice_mod.Note, forwarded: bool, own: bool, chat: i64, msg: i64, said_private: bool) !bool {
         const conv_owned = try c.gpa.dupe(u8, conv);
         errdefer c.gpa.free(conv_owned);
         const agent_owned = try c.gpa.dupe(u8, agent_name);
@@ -5411,8 +5470,7 @@ pub const Core = struct {
         const voice_owned = if (voice) |v| try v.clone(c.gpa) else null;
         errdefer if (voice_owned) |v| v.deinit(c.gpa);
         const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note_owned, .voice = voice_owned, .forwarded = forwarded, .own = own, .private = said_private or c.convPrivate(conv), .msg_chat = chat, .msg = msg };
-        const queued_behind = try c.enqueue(item);
-        if (queued_behind) c.sayIn(conv, "Queued; /stop cancels the current turn.");
+        return c.enqueue(item);
     }
 
     // ---- voice notes ----
@@ -23428,7 +23486,7 @@ pub const Core = struct {
         // transcribed (never a command)
         // in a live session a plain command ("scroll down") is done at
         // once, said as typed: the one kind of command a recording gives
-        if (!c.phraseStart(conv, heard) and !c.liveInstant(conv, heard)) try c.queueSpoken(conv, heard);
+        if (!c.phraseStart(conv, heard) and !c.liveInstant(conv, heard)) try c.queueFromDesk(conv, heard, voice_context);
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "{\"text\":");
         try util.jsonString(&out, a, heard);
@@ -23528,6 +23586,9 @@ pub const Core = struct {
     /// sent (its Stop, its Deep research switch, a live session's Stop
     /// session): it is run and answered the same, but the desk's history
     /// does not show it as the owner's words, which they never typed.
+    /// `"answers":ID,"created":ISO`: the line by the field said that this
+    /// answers the open question ID; it does while that holds
+    /// (`fieldAnswers`), else it is a message like any.
     fn deskSend(c: *Core, a: std.mem.Allocator, body: []const u8) !appserver.Answer {
         const v = jv.parse(a, body) orelse return deskErr(a, .bad_request, "{\"conv\":NAME,\"text\":TEXT}");
         const conv = jv.str(jv.get(v, "conv")) orelse "main";
@@ -23548,6 +23609,17 @@ pub const Core = struct {
             if (reply.len > 0) c.sayIn(conv, reply);
             return .{ .body = "{\"ok\":true}" };
         }
+        if (text[0] != '/') if (jv.int(jv.get(v, "answers"))) |n| {
+            const id: u64 = @intCast(@max(n, 0));
+            if (c.fieldAnswers(conv, id, jv.str(jv.get(v, "created")) orelse "")) switch (c.answerItem(id, "", text, .bar)) {
+                .closed, .unknown => {},
+                else => |took| {
+                    c.touch(conv);
+                    if (took != .taken) c.sayIn(conv, c.tookText(a, id, took));
+                    return .{ .body = "{\"ok\":true}" };
+                },
+            };
+        };
         try c.textIn(conv, text, .bar);
         return .{ .body = "{\"ok\":true}" };
     }
@@ -35903,6 +35975,12 @@ fn expectHas(text: []const u8, needle: []const u8) !void {
         std.debug.print("no {s} in:\n{s}\n", .{ needle, text });
         return error.TestUnexpectedResult;
     }
+}
+
+fn expectNot(text: []const u8, needle: []const u8) !void {
+    if (std.mem.indexOf(u8, text, needle) == null) return;
+    std.debug.print("{s} is in:\n{s}\n", .{ needle, text });
+    return error.TestUnexpectedResult;
 }
 
 test "a_bad_workflow_file_is_named_and_nothing_changes" {
@@ -55908,6 +55986,146 @@ test "desk_alone_an_approval_is_answered_on_the_desk" {
     _ = try waitDesk(&f, "history", "conv=main", try std.fmt.allocPrint(a, "\"item\":{d}", .{id}));
     try expectHas(deskCall(&f, .POST, "answer", "", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"once\"}}", .{id})).body, "\"took\":\"taken\"");
     _ = try waitDesk(&f, "history", "conv=main", "Said hi.");
+}
+
+/// The desk's `created` of open item `id`, as the page has it.
+fn deskCreated(f: *Fix, id: u64) ![]const u8 {
+    const a = f.e.arena.allocator();
+    const st = try waitDesk(f, "state", "", try std.fmt.allocPrint(a, "{{\"v\":1,\"id\":{d},", .{id}));
+    for (jv.get(jv.parse(a, st).?, "items").?.array.items) |it| if (jv.int(jv.get(it, "id")).? == id) return jv.str(jv.get(it, "created")).?;
+    return error.NoItem;
+}
+
+/// The owner's words `text` typed in the desk's message field, under a line
+/// that says they answer item `id`.
+fn deskAnswers(f: *Fix, text: []const u8, id: u64) !void {
+    const a = f.e.arena.allocator();
+    const body = try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\",\"answers\":{d},\"created\":\"{s}\"}}", .{ text, id, try deskCreated(f, id) });
+    try expectHas(deskCall(f, .POST, "send", "", body).body, "\"ok\":true");
+}
+
+test "desk_alone_a_question_in_words_is_a_card_and_the_message_field_answers_it" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(2, model.textReply("Blue it is."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"order it\"}");
+    // its message names the item, so the page draws its card; nothing asks for a reply
+    const open = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    try expectHas(open, "Which colour?");
+    try expectNot(open, "Reply with text");
+    try deskAnswers(&f, "the blue one", 1);
+    _ = try waitDesk(&f, "history", "conv=main", "Blue it is.");
+    try expectHas(try f.e.request(2), "wrote: the blue one");
+    // closed, it says how, and still asks for no reply
+    const shut = try waitDesk(&f, "history", "conv=main", "Which colour?\\nAnswered in words, ");
+    try expectNot(shut, "Reply with text");
+    try expectNot(shut, "Queued");
+}
+
+test "desk_alone_a_question_in_words_says_that_its_run_was_stopped" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"order it\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/stop\",\"control\":true}");
+    const shut = try waitDesk(&f, "history", "conv=main", "Which colour?\\nWithdrawn");
+    try expectNot(shut, "Reply with text");
+}
+
+test "with_telegram_a_question_in_words_is_a_card_on_the_desk" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(2, model.textReply("Blue it is."));
+    try f.core.startWorker();
+    try f.core.handleText("order it");
+    // the chat keeps its line, and a plain message there waits as before
+    try f.rec.waitFor("Question [1]\nWhich colour?\n(Reply with text to answer.)");
+    try f.core.handleText("the red one");
+    try f.rec.waitFor("Queued; /stop cancels the current turn.");
+    const open = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    try expectNot(open, "Reply with text");
+    try deskAnswers(&f, "the blue one", 1);
+    try f.rec.waitFor("\nAnswered in words, ");
+    _ = try waitDesk(&f, "history", "conv=main", "Which colour?\\nAnswered in words, ");
+    try f.rec.waitFor("Blue it is.");
+    try expectHas(try f.e.request(2), "wrote: the blue one");
+}
+
+test "a_message_on_the_desk_beside_an_open_question_says_what_it_waits_for" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(2, model.textReply("Blue it is."));
+    try f.e.script(3, model.textReply("And the other."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"order it\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    // not said to be its answer: a message, and it says what it waits for
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"one\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "Queued until you answer “Which colour?”; /stop cancels the current turn.");
+    // two are open in words: it could be meant for either
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/setup home\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"item\":2");
+    try deskAnswers(&f, "two", 1);
+    try deskAnswers(&f, "three", 2);
+    var i: u32 = 0;
+    const n = while (i < 250) : (i += 1) {
+        const h = deskCall(&f, .GET, "history", "conv=main", "").body;
+        const got = std.mem.count(u8, h, "Queued until you answer “Which colour?”");
+        if (got == 6) break got;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    } else 0;
+    try t.expectEqual(6, n); // each line stands there and in what is read aloud
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"id\":1,");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"id\":2,");
+}
+
+test "the_desks_message_field_never_answers_a_question_that_asks_for_a_secret" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"What is the password of the router?\"}"));
+    try f.e.script(2, model.textReply("Thanks."));
+    try f.e.script(3, model.textReply("Yes?"));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"set it up\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    // the page is told, and what it sends anyway answers nothing
+    try expectHas(try waitDesk(&f, "state", "", "{\"v\":1,\"id\":1,"), "\"secret\":true");
+    try deskAnswers(&f, "hello there", 1);
+    _ = try waitDesk(&f, "history", "conv=main", "Queued until you answer ");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "{\"v\":1,\"id\":1,");
+    // its own field does
+    const body = try std.fmt.allocPrint(a, "{{\"id\":1,\"created\":\"{s}\",\"key\":\"\",\"text\":\"open sesame\"}}", .{try deskCreated(&f, 1)});
+    try expectHas(deskCall(&f, .POST, "answer", "", body).body, "\"took\":\"taken\"");
+    _ = try waitDesk(&f, "history", "conv=main", "Thanks.");
+}
+
+test "an_approval_beside_a_question_in_words_takes_the_desks_message_as_before" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"echo hi\"}"));
+    try f.e.script(2, model.textReply("Not said."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"say hi\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"item\":1");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/setup home\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"item\":2");
+    try deskAnswers(&f, "no, leave it", 2);
+    _ = try waitDesk(&f, "history", "conv=main", "Not said.");
+    try expectHas(try f.e.request(2), "no, leave it");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "{\"v\":1,\"id\":2,");
 }
 
 /// The id of the desk's last message in `conv` with buttons (5 s).

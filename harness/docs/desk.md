@@ -157,8 +157,8 @@ formatted, in the chat or under Needs you: you approve exactly the
 characters shown. One that hides or reorders text comes as its code
 (`\u{202E}`), in a marked box, as in Files. Your own messages stay as typed too.
 Buttons answer items as Telegram's
-do; while an item's own field holds words, only "Send" answers it, in its
-other list too. While an answer is on its way the item takes no other, in
+do; while an item's own field holds words, only the button beside it
+("Send", "Answer") answers it, in its other list too. While an answer is on its way the item takes no other, in
 neither list, whatever conversation is opened meanwhile; a refusal is said
 in both. Other words than those sent, typed in the other list, stay after
 it, closed, until you dismiss them. An item that is answered elsewhere or runs out while its
@@ -207,6 +207,20 @@ are read after it. A recording harness didn't take is kept ("Recording not
 sent: …"), with "Try again", until it is taken, dismissed, or another
 starts. It goes with the tab like a text, up to 2 MB; with a bigger one, or
 while one is being recorded, the browser asks before the page is left.
+**A question answered in words** is a card in the chat like any other item,
+with a field and "Answer", and shows its outcome when it closes. What you
+type in the message field answers it too while it is the only one open in
+that conversation, and the line over the field says so before you send
+("Sending this answers the open question."). It doesn't when the
+question's text hasn't been in view, when it came less than half a second
+before you sent, or when it asks for a secret (a password, a token, a
+code): that one is answered on its card. With an approval open beside it,
+your words are the approval's. A message sent while two or more such
+questions are open is a message, and harness says what it waits for
+("Queued until you answer the 2 open questions; /stop cancels the current
+turn."). An app or another page may send `answers` and `created` with
+`POST send`, the question's number and time; harness checks all of this
+but what was in view.
 While anything runs, **Stop** beside Send does what `/stop` does: it stops
 every run, background ones too, and a live session. A live session shows in
 the top bar: the app and desktop it is on, until when, its last action, and

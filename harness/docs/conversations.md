@@ -602,6 +602,8 @@ Runs on this machine (host), in the workspace.
   there (in Telegram, the terminal or the desk; not a command) is its
   answer the same way, so "no, use staging" changes the task without a
   reply; with several waiting there, harness asks which one you mean.
+  On the desk a plain message also answers the one question in words that
+  is open in its conversation (docs/desk.md, "The chat").
   Only your own words in that conversation answer it: a household
   member's, another chat's or a forwarded message never does, and words
   never allow anything. A reminder takes its button, or a reply saying it is done
