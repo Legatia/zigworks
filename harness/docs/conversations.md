@@ -156,8 +156,8 @@ the last runs; `harness log session RID [--json]` shows one with its
 helpers, whole or as its log lines. A run is called by what started it:
 "Schedule: morning", "Goal: zig", "Trigger: leak", a conversation's by the
 first words of its message (up to 60 letters, a stored secret's value
-masked; "Private message" in a private one), a helper's by its number and
-its task's first words. One you started yourself
+masked as it was when the message came; "Private message" in a private
+one), a helper's by its number and its task's first words. One you started yourself
 with `/trigger run`, `/brief` or `/goal run` is by the owner there; its
 first line in the log keeps `"by":"schedule:morning"`, by which the gate
 goes, and adds `"started_by":"owner"`. In the terminal every post is
