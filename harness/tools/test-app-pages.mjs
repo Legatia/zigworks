@@ -26,7 +26,7 @@ function node(doc, tag) {
   const e = {
     tagName: String(tag || 'div').toUpperCase(), className: '', children: [], parentNode: null, attrs: {}, listeners: {},
     hidden: false, disabled: false, value: '', open: false, text: '',
-    style: {}, scrollTop: 0, offsetHeight: 0, getBoundingClientRect: () => doc.place,
+    style: {}, scrollTop: 0, offsetHeight: 0, getBoundingClientRect() { return doc.placeOf ? doc.placeOf(this) : doc.place; },
     get textContent() { return this.text + this.children.map((c) => c.textContent).join(''); },
     set textContent(v) { for (const c of this.children) c.parentNode = null; this.children = []; this.text = String(v); },
     classList: {
@@ -83,7 +83,7 @@ function node(doc, tag) {
 // `code`, the script itself where it is no file of its own, and `ready(p)`,
 // what is on the page before the script runs.
 function page(file, hidden = false, answer = () => ({ items: [] }), search = '', { code = '', frame = null, ready = null, ...more } = {}) {
-  const p = { fetched: [], posted: [], timers: [], timeouts: [], listeners: {}, hidden, answer, held: false, waiting: [] };
+  const p = { fetched: [], posted: [], timers: [], timeouts: [], frames: [], still: false, listeners: {}, hidden, answer, held: false, waiting: [] };
   // the page's clock: the real one, put forward by later()
   p.ahead = 0;
   p.later = (ms) => { p.ahead += ms; };
@@ -95,6 +95,7 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     activeElement: null,
     scrolled: [],
     // where every element is that a check gives no place of its own
+    // (`placeOf(e)`: a check that lays the page out itself)
     place: { top: 0, bottom: 0, left: 0, right: 0 },
     get hidden() { return p.hidden; },
     // `elsewhere`: the keyboard is in another part of the window
@@ -159,12 +160,13 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     },
     setInterval(fn, ms) { p.timers.push({ fn, ms }); return p.timers.length; },
     clearInterval() {},
-    // (each frame is drawn at once)
-    requestAnimationFrame(fn) { fn(); return 1; },
+    // (each frame is drawn at once; none in a hidden window, nor while a check holds them back)
+    requestAnimationFrame(fn) { if (p.hidden || p.still) p.frames.push(fn); else fn(); return 1; },
     setTimeout(fn, ms) { p.timeouts.push({ fn, ms }); return p.timeouts.length; },
     clearTimeout(id) { if (id > 0 && p.timeouts[id - 1]) p.timeouts[id - 1].fn = null; },
     ...more,
   };
+  p.location = ctx.location;
   if (ready) ready(p);
   // (bidi.js stands before every one of them, as in the pages)
   vm.createContext(ctx);
@@ -174,7 +176,10 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
   p.show = (visible) => {
     p.hidden = !visible;
     (p.listeners.visibilitychange || []).forEach((fn) => fn());
+    if (visible && !p.still) p.frame();
   };
+  // the frame that was held back
+  p.frame = () => p.frames.splice(0).forEach((fn) => fn());
   // what the page's promises lead to, done
   p.settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
   // every one-off timer that is waiting now, fired; one set meanwhile waits
@@ -1086,6 +1091,13 @@ await check('shell.js: a read that fails leaves the items; from the second in a 
   mode = 'old';
   await p.poll();
   eq(lost().textContent, 'This link is from an earlier start of harness. Ask for the app again.', 'an old start\'s page says so at once, without "Trying again":');
+  // an app opened from the desk was opened by no link: the desk's own sentence
+  mode = 'ok';
+  await p.poll();
+  p.location.pathname = '/desk/apps/log';
+  mode = 'old';
+  await p.poll();
+  eq(lost().textContent, 'Signed out. Open the desk from the Gweyn Harness app.', 'an app of the desk says that the session is over:');
 });
 
 // ---- the Inbox app: drawn again only when the list changed ----
@@ -1457,7 +1469,7 @@ async function files(tree, win) {
     if ('raw' in e) return e.raw;
     if (e.error) return { status: 403, body: { error: e.error } };
     return { path, ...e };
-  }, '', win ? { window: win } : {});
+  }, '', win ? { window: win, location: win.location } : {});
   await p.settle();
   p.tree = tree;
   p.rows = () => p.el('entries').children.map((li) => li.children[0]);
@@ -1465,6 +1477,29 @@ async function files(tree, win) {
   p.last = () => { const pairs = p.el('crumbs').children; const pair = pairs[pairs.length - 1]; return pair.children[pair.children.length - 1]; };
   p.open = async (name) => { p.press(p.rows().find((b) => b.getAttribute('data-name') === name)); await p.settle(); };
   return p;
+}
+// a frame's window with its history: `past`, what a page loaded before left there
+function framed(past = [{ url: '', state: null }]) {
+  const list = past.map((e) => ({ ...e })), ears = {};
+  let at = list.length - 1;
+  const go = () => { win.location.hash = list[at].url; (ears.popstate || []).forEach((fn) => fn({ state: list[at].state })); };
+  const win = {
+    scrollY: 0, innerHeight: 700, moves: 0, list,
+    scrollTo(x, y) { this.moves += 1; if (y !== this.scrollY) { this.scrollY = y; this.fire('scroll'); } },
+    scrollBy(x, y) { if (y) this.scrollTo(0, this.scrollY + y); },
+    addEventListener(kind, fn) { (ears[kind] = ears[kind] || []).push(fn); },
+    fire(kind) { (ears[kind] || []).forEach((fn) => fn({})); },
+    location: { hash: list[at].url },
+    history: {
+      get state() { return list[at].state; },
+      pushState(state, title, url) { list.splice(at + 1, list.length, { url, state }); at += 1; win.location.hash = url; },
+      replaceState(state) { list[at].state = JSON.parse(JSON.stringify(state)); },
+      back() { at -= 1; go(); },
+      forward() { at += 1; go(); },
+    },
+  };
+  win.parent = win;
+  return win;
 }
 const folder = (...entries) => ({ kind: 'folder', entries: entries.map(([name, size]) => ({ name, kind: size == null ? 'folder' : 'file', size: size || 0 })) });
 
@@ -1775,6 +1810,233 @@ await check('files/app.js: the trail takes a press at once, but waits where the 
   eq(p.document.activeElement === p.last(), true, 'and is, with the keyboard here:');
 });
 
+await check('files/app.js: the place in the page is kept with its address, so a page loaded anew stands where it was left', async () => {
+  const tree = { '': folder(['a'], ['b.txt', 5]), a: folder(['x']), 'b.txt': { kind: 'file', size: 5, text: 'one\ntwo\n' } };
+  const win = framed(), p = await files(tree, win);
+  eq(win.moves, 0, 'loaded for the first time, nothing is scrolled:');
+  win.scrollTo(0, 300);
+  await p.elapse();
+  await p.open('a');
+  eq(win.scrollY, 0, 'a folder opens at its top:');
+  win.scrollTo(0, 120);
+  win.scrollTo(0, 140);
+  await p.elapse();
+  eq(JSON.stringify(win.list), '[{"url":"","state":{"y":300}},{"url":"#a","state":{"y":140}}]', 'kept:');
+  // loaded anew
+  const again = framed(win.list), q = await files(tree, again);
+  eq(again.location.hash + ' ' + again.scrollY, '#a 140', 'the same folder at the same place:');
+  again.history.back();
+  await q.settle();
+  eq(again.location.hash + ' ' + again.scrollY, ' 300', 'and the one before it:');
+  // a path that was not read has no place of its own
+  tree['b.txt'] = { gone: true };
+  await q.open('b.txt');
+  again.scrollTo(0, 30);
+  await q.elapse();
+  eq(JSON.stringify(again.list[1]), '{"url":"#b.txt","state":null}', 'not read:');
+});
+
+// Files laid out as in a window: the trail, then rows or lines of 40 px from 80 px on
+function laid(p, win) {
+  const box = (top, height) => ({ top, bottom: top + height, left: 0, right: 800 });
+  p.document.placeOf = (e) => {
+    for (const id of ['entries', 'text']) {
+      if (e === p.el(id)) return box(80 - win.scrollY, 40 * e.children.length);
+      for (let x = e; x; x = x.parentNode) if (x.parentNode === p.el(id)) return box(80 + 40 * x.parentNode.children.indexOf(x) - win.scrollY, 40);
+    }
+    return box(-win.scrollY, 30);
+  };
+}
+const many = (n) => folder(...Array.from({ length: n }, (_, i) => ['f-' + String(i).padStart(2, '0'), 5]));
+const without = (e, ...names) => ({ ...e, entries: e.entries.filter((x) => !names.includes(x.name)) });
+
+await check('files/app.js: come back to a folder whose row is gone, the focus is on the one in its place', async () => {
+  const tree = { '': many(30) };
+  for (const e of tree[''].entries) tree[e.name] = { kind: 'file', size: 5, text: 'one\n' };
+  const win = framed(), p = await files(tree, win), on = () => p.document.activeElement && (p.document.activeElement.getAttribute('data-name') || p.document.activeElement.textContent);
+  laid(p, win);
+  p.document.keyboard = true;
+  const visit = async (name, change) => { win.scrollTo(0, 400); await p.open(name); eq(on(), name, 'opened:'); change(); p.document.scrolled.length = 0; win.history.back(); await p.settle(); };
+  await visit('f-15', () => {});
+  eq(on(), 'f-15', 'still there:');
+  eq(p.document.scrolled.length, 0, 'the page as it was left:');
+  await visit('f-15', () => { tree[''] = without(tree[''], 'f-15'); });
+  eq(on(), 'f-16', 'gone: the next one:');
+  eq(p.document.scrolled.includes(p.document.activeElement), true, 'in view:');
+  await visit('f-29', () => { tree[''] = without(tree[''], 'f-29', 'f-28'); });
+  eq(on(), 'f-27', 'none after it: the one before:');
+  await visit('f-20', () => { tree[''] = folder(['new']); });
+  eq(on(), 'Workspace', 'none of them left: the trail:');
+  // loaded anew the page does not know what stood there: the first row in view
+  tree[''] = without(many(30), 'f-15');
+  const again = framed([{ url: '', state: { y: 400 } }, { url: '#f-15', state: null }]), q = await files(tree, again);
+  laid(q, again);
+  again.history.back();
+  await q.settle();
+  eq(again.scrollY + ' ' + q.document.activeElement.getAttribute('data-name'), '400 f-08', 'after a load:');
+});
+
+await check('files/app.js: the file that is open is read again, every 20 s in sight and when the page is shown again; what is read stays in its place', async () => {
+  const text = (...l) => ({ kind: 'file', size: l.length, text: l.map((x) => x + '\n').join('') });
+  const body = Array.from({ length: 40 }, (_, i) => 'line ' + i), tree = { '': folder(['a.txt', 40]), 'a.txt': text(...body) };
+  const win = framed([{ url: '#a.txt', state: null }]), p = await files(tree, win);
+  laid(p, win);
+  const lines = () => p.el('text').children.map((r) => r.children[1].textContent), state = () => plain(p.el('state').textContent) + (p.el('state').className === 'state bad' ? ' (bad)' : '');
+  const again = async () => { const n = p.fetched.length; p.tick(); await p.settle(); return p.fetched.length - n; };
+  eq(p.timers.map((t) => t.ms).join(), '20000', 'the page asks by itself, in ms:');
+  win.scrollTo(0, 480);
+  const rows = [...p.el('text').children], line10 = rows[10];
+  // the same answer
+  eq(await again(), 1, 'asked:');
+  eq(p.el('text').children.every((r, i) => r === rows[i]) && p.el('text').children.length === 40, true, 'the same answer draws nothing:');
+  // a line before it
+  const changed = async (y, ...l) => {
+    tree['a.txt'] = text(...l);
+    await again();
+    eq(lines().join('|'), l.join('|'), 'changed:');
+    eq(p.el('text').children.map((r) => r.children[0].textContent).join(), l.map((_, i) => i + 1).join(), 'numbered:');
+    eq(state(), l.length + ' B · ' + l.length + ' lines', 'counted:');
+    eq(win.scrollY, y, 'the line in view stays where it is in the window:');
+  };
+  await changed(520, 'new first', ...body);
+  eq(p.el('text').children[11] === line10, true, 'a line that is there still is the same one:');
+  // at several places: one more before it, the one in view itself, one at the end
+  await changed(560, 'a', 'b', ...body.slice(0, 10), 'changed', ...body.slice(11), 'new last');
+  // all of it other: the page stays
+  await changed(560, ...body.map((x) => x + '!'));
+  // hidden: nothing is asked; shown: at once
+  const n = p.fetched.length;
+  p.show(false);
+  p.tick();
+  await p.settle();
+  eq(p.fetched.length, n, 'nothing is asked while hidden:');
+  tree['a.txt'] = text('short');
+  p.show(true);
+  await p.settle();
+  eq(lines().join('|') + ' ' + state(), 'short 1 B · 1 line', 'shown again:');
+  // gone, over what was read; and there again
+  delete tree['a.txt'];
+  await again();
+  eq(lines().join('|') + ' ' + state(), 'short Not shown: no such file or folder. (bad)', 'gone:');
+  tree['a.txt'] = text('short');
+  await again();
+  eq(lines().join('|') + ' ' + state(), 'short 1 B · 1 line', 'there again:');
+  // no answer, one of something between, and an ended session change nothing (the header says it)
+  for (const e of [{ gone: true }, { failing: true }, { raw: { status: 404, body: 'Signed out' } }, { raw: { status: 401, body: { error: 'signed out' } } }]) {
+    tree['a.txt'] = e;
+    await again();
+    eq(lines().join('|') + ' ' + state(), 'short 1 B · 1 line', JSON.stringify(e) + ':');
+  }
+  // emptied, and written again
+  tree['a.txt'] = { kind: 'file', size: 0, text: '' };
+  await again();
+  eq(state() + ' ' + p.el('text').hidden, 'This file is empty. true', 'emptied:');
+  tree['a.txt'] = text('one', 'two');
+  await again();
+  eq(lines().join('|') + ' ' + state() + ' ' + p.el('text').hidden, 'one|two 2 B · 2 lines false', 'written again:');
+  // another kind of thing under the same name
+  tree['a.txt'] = { kind: 'big', size: 3565158 };
+  await again();
+  eq(state() + ' ' + p.el('text').hidden + ' ' + p.el('note').hidden, 'Not shown here: over 1 MB (3.4 MB). true false', 'too big now:');
+  tree['a.txt'] = { kind: 'image', size: 4, mime: 'image/png', data: 'AAAA' };
+  await again();
+  tree['a.txt'] = { kind: 'image', size: 4, mime: 'image/png', data: 'BBBB' };
+  await again();
+  eq(p.el('image').src + ' ' + p.el('image').hidden, 'data:image/png;base64,BBBB false', 'another picture:');
+  // refused: each such call is a line of the log, so it is said once and not asked again
+  tree['a.txt'] = { error: "not in the app's files" };
+  await again();
+  eq(state(), "Not shown: not in the app's files. (bad)", 'refused:');
+  eq(await again(), 0, 'not asked again:');
+});
+
+await check('files/app.js: a path that is not there yet is shown once it is; none is asked twice at a time, nor beside a press', async () => {
+  const tree = { '': folder(['a.txt', 1], ['b.txt', 1]) };
+  const win = framed(), p = await files(tree, win);
+  await p.open('a.txt');
+  eq(p.el('state').textContent, 'Not shown: no such file or folder.', 'not there:');
+  tree['a.txt'] = { kind: 'file', size: 1, text: 'x\n' };
+  p.tick();
+  await p.settle();
+  eq(plain(p.el('state').textContent) + ' ' + p.last().tagName + ' ' + p.el('text').children.length, '1 B · 1 line SPAN 1', 'there:');
+  // two ticks before the answer
+  const n = p.fetched.length;
+  p.tick();
+  p.tick();
+  eq(p.fetched.length, n + 1, 'one at a time:');
+  // the reader goes elsewhere before it comes
+  p.press(p.el('crumbs').children[0].querySelector('button'));
+  p.tick();
+  eq(p.fetched.length, n + 2, 'not beside a press:');
+  await p.settle();
+  eq(p.trail() + ' ' + p.rows().length, 'Workspace 2', 'the answer of the path before is dropped:');
+  // what harness did not answer is asked for by its own timer
+  tree['b.txt'] = { gone: true };
+  await p.open('b.txt');
+  const m = p.fetched.length;
+  p.tick();
+  eq(p.fetched.length, m, 'nor beside the page asking again by itself:');
+});
+
+await check('files/app.js: the folder that is open is read again: its rows come and go, the focus and the place stay', async () => {
+  const tree = { '': many(30) };
+  const win = framed(), p = await files(tree, win), names = () => p.rows().map((b) => b.getAttribute('data-name')).join(' ');
+  laid(p, win);
+  const again = async () => { p.tick(); await p.settle(); };
+  const row = (name) => p.rows().find((b) => b.getAttribute('data-name') === name);
+  win.scrollTo(0, 400);
+  const f15 = row('f-15');
+  f15.focus({ preventScroll: true });
+  p.later(600);
+  // one comes before it, one goes, one grows
+  tree[''] = without(tree[''], 'f-20');
+  tree[''].entries.unshift({ name: 'a', kind: 'folder', size: 0 });
+  tree[''].entries.find((e) => e.name === 'f-16').size = 2048;
+  const want = tree[''].entries.map((e) => e.name).join(' ');
+  await again();
+  eq(names(), want, 'the rows:');
+  eq(row('f-16').textContent + ' ' + row('a').textContent, 'f-162 KB aFolder', 'their sizes:');
+  eq(plain(p.el('state').textContent), '1 folder · 29 files', 'the count:');
+  eq(row('f-15') === f15 && p.document.activeElement === f15, true, 'the focused row is the same:');
+  eq(win.scrollY, 440, 'and stays where it is in the window:');
+  // (rows that came or moved take no press for half a second; those that only grew do)
+  const n = p.fetched.length;
+  f15.fire('click', { detail: 1 });
+  await p.settle();
+  eq(p.fetched.length, n, 'a press at once opens nothing:');
+  p.later(600);
+  tree['f-15'] = { kind: 'file', size: 1, text: 'x\n' };
+  tree[''] = { ...tree[''], entries: tree[''].entries.map((e) => (e.name === 'f-17' ? { ...e, size: 4096 } : e)) };
+  await again();
+  eq(row('f-17').textContent, 'f-174 KB', 'grown:');
+  f15.fire('click', { detail: 1 });
+  await p.settle();
+  eq(p.trail(), 'Workspace /f-15', 'a press then does:');
+  win.history.back();
+  await p.settle();
+  // the focused row goes: the one in its place
+  tree[''] = without(tree[''], 'f-15');
+  await again();
+  eq(p.document.activeElement.getAttribute('data-name'), 'f-16', 'gone, the focus on the next:');
+  // not with the keyboard in another part of the window
+  p.elsewhere = true;
+  tree[''] = without(tree[''], 'f-16');
+  await again();
+  eq(p.document.activeElement, null, 'the keyboard elsewhere, the focus is not taken:');
+  p.elsewhere = false;
+  // at the page's top the top stays, with what is new there
+  win.scrollTo(0, 0);
+  tree[''].entries.unshift({ name: '0', kind: 'folder', size: 0 });
+  tree[''] = { ...tree[''] };
+  await again();
+  eq(win.scrollY + ' ' + p.rows()[0].textContent, '0 0Folder', 'at the top:');
+  // the folder goes
+  delete tree[''];
+  const rows = names();
+  await again();
+  eq(p.el('state').textContent + ' ' + (names() === rows), 'Not shown: no such file or folder. true', 'gone, over its rows:');
+});
+
 await check("log, inbox and shell.js know the same characters as Files, and write their codes the same", () => {
   const of = (file, from, to) => { const s = readFileSync(here(file), 'utf8'), i = s.indexOf(from), j = s.indexOf(to, i); if (i < 0 || j < 0) throw new Error(file + ' has no ' + from); return s.slice(i, j); };
   const plainly = (file) => of(file, '  function plain(s) {', '\n  }\n');
@@ -1790,7 +2052,7 @@ await check("log, inbox and shell.js know the same characters as Files, and writ
 // ---- the Log app: what the filter looks at, and what waits ----
 
 const L = (seq, o) => ({ seq, time: '2026-12-20T19:34:' + String(seq % 60).padStart(2, '0') + 'Z', ...o });
-async function log(more = {}) {
+async function log(more = {}, hash = '', win = null) {
   const st = {
     down: false, error: '', verify: { ok: true, lines: 9, broken_at: 0 },
     runs: [
@@ -1814,6 +2076,7 @@ async function log(more = {}) {
     if (url.startsWith('api/log/runs')) return { runs: st.runs, utc_offset: 0, utc_changes: st.changes, conversations: [{ name: 'main', title: 'Main' }, { name: 'house-search', title: 'House search' }] };
     if (url.startsWith('api/log/verify')) return st.verify;
     if (url.startsWith('api/log/session/')) {
+      if (st.unread) return { status: st.unread, body: { error: 'OutOfMemory' } };
       const rid = Number(url.split('/').pop());
       const lines = st.lines.filter((l) => l.rid === rid);
       return lines.length ? { lines, last: lines[lines.length - 1].seq, utc_offset: 0, utc_changes: st.changes } : { status: 404, body: { error: 'no such run in the log' } };
@@ -1821,7 +2084,7 @@ async function log(more = {}) {
     const after = Number(/after=(\d+)/.exec(url)[1]);
     const lines = st.lines.filter((l) => l.seq > after);
     return { lines, last: lines.length ? lines[lines.length - 1].seq : after, utc_offset: 0, utc_changes: st.changes };
-  });
+  }, '', win ? { window: win, location: win.location } : { location: { hash } });
   await p.settle();
   p.st = st;
   p.rows = () => p.el('lines').children;
@@ -1941,6 +2204,137 @@ await check('log/app.js: a run that ended says so in its row and in the bar over
   eq(p.el('going').hidden, true, 'nor over one that ended before:');
 });
 
+await check('log/app.js: the place in the page is kept with its address, as in Files', async () => {
+  const win = framed(), p = await log({}, '', win);
+  eq(win.moves, 0, 'loaded for the first time, nothing is scrolled:');
+  win.scrollTo(0, 200);
+  p.press(p.runs()[1]);
+  await p.settle();
+  win.scrollTo(0, 90);
+  await p.elapse();
+  eq(JSON.stringify(win.list), '[{"url":"","state":null},{"url":"#run-1","state":{"y":90}}]', 'kept, and only with the address it was at:');
+  const again = framed(win.list), q = await log({}, '', again);
+  eq(plain(q.el('title').textContent).slice(0, 5) + ' ' + again.scrollY + ' ' + again.moves, 'Run 1 90 1', 'loaded anew, the same run at the same place, in one step:');
+  const all = framed([{ url: '', state: { y: 60 } }]);
+  await log({}, '', all);
+  eq(all.scrollY + ' ' + all.moves, '60 1', 'all lines:');
+});
+
+await check('log/app.js: every line says what it is about, by the names the desk has', async () => {
+  const p = await log();
+  const say = async (l) => {
+    p.st.lines.push(L(Math.max(100, p.st.lines[p.st.lines.length - 1].seq + 1), l));
+    await p.next();
+    if (!p.el('fresh').hidden) p.press(p.el('fresh'));
+    await p.settle();
+    return plain(p.rows()[0].children[0].textContent + ' | ' + p.rows()[0].children[1].textContent).replace(/20 Dec \d\d:\d\d:\d\d · /, '');
+  };
+  const all = p.rows().length;
+  const title = 'Write a file (write_file): a.md, 12 bytes';
+  const lines = [
+    [{ kind: 'inbox', event: 'open', item: 3, type: 'approval', conversation: 'house-search', rid: 19, title: title + ':' }, 'Item 3 opened: ' + title + ' · type: approval · in House search | Inbox · Run 19'],
+    [{ kind: 'inbox', event: 'answered', item: 3, title, answer: 'Allow once', key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: Allow once · via: bar | Inbox'],
+    [{ kind: 'inbox', event: 'answered', item: 3, key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered · via: bar · answer: once | Inbox'],
+    [{ kind: 'inbox', event: 'open', item: 4, title: { bytes: 44 } }, 'Item 4 opened: Private, 44 bytes | Inbox'],
+    [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', model: 'glm-5.2', result: 'ok', input_tokens: 51, output_tokens: 2, cache_read: 0, stop_reason: 'end_turn' }, 'Model call: glm-5.2 · venice · tokens: 51 in, 2 out · stop reason: end_turn | Model · Run 19 · task quotes'],
+    [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', result: 'NoUrl', detail: 'no url is set' }, 'Model call: venice · failed: NoUrl · no url is set | Model · Run 19 · task quotes'],
+    [{ kind: 'send', rid: 19, run: 'task quotes', event: 'refused', text: 'All is well.', bytes: 12, to: 'main', final: true, why: 'no answer in time' }, 'Not sent: All is well · why: no answer in time | Send · Run 19 · task quotes'],
+    // (what stood in front of a message; its text keeps its own direction)
+    [{ kind: 'send', rid: 19, run: 'task quotes', event: 'sent', tag: '[quotes]', text: 'All is well.', bytes: 12, to: 'main', final: true }, 'Sent: [quotes] All is well. | Send · Run 19 · task quotes'],
+    [{ kind: 'send', event: 'sent', tag: '[quotes]', text: { bytes: 44 }, to: 'main' }, 'Sent: [quotes] Private, 44 bytes | Send'],
+    [{ kind: 'inbox', event: 'answered', item: 3, title: title, answer: 'denied with your reason', key: 'text', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: denied with your reason · via: bar | Inbox'],
+    [{ kind: 'config', event: 'ending' }, 'Harness stopping | Config'],
+    [{ kind: 'config', event: 'goal added', name: 'garden', by: 'owner', agent: 'main', sha256: 'd6' }, 'Goal added: garden | Config · by you'],
+    [{ kind: 'chat', event: 'command', command: '/trigger', args: 'run check' }, 'Command: /trigger run check | Chat'],
+    [{ kind: 'app', event: 'approved', name: 'kitchen', version: '2' }, 'App approved: kitchen · version: 2 | App'],
+    [{ kind: 'config', event: 'grant added', key: 'shell', until: Date.UTC(2026, 11, 21, 9) / 1000 }, 'Grant added: shell · until: 21 Dec 09:00 | Config'],
+    [{ kind: 'something', event: 'new here', of_it: [1, 'two'], ok: false, none: null }, 'New here · of it: 1, two · ok: no | Something'],
+    // one name for a schedule: its own run by its name too, and the lines after the first, which don't say what started it
+    [{ kind: 'task', name: 'check', event: 'done', sent: true }, 'Schedule done: check · sent: yes | Schedule'],
+    [{ seq: 150, kind: 'turn', rid: 150, run: 'task check', by: 'schedule:check', text: 'Check them.' }, 'Check them. | Turn · Run 150 · Schedule: check · started by the schedule “check”'],
+    [{ kind: 'tool', rid: 150, run: 'task check', tool: 'read_file', arg: 'a.md' }, 'read_file · arg: a.md | Tool · Run 150 · Schedule: check'],
+    // started by hand; a reply that is not whole says so
+    [{ seq: 160, kind: 'turn', rid: 160, run: 'task check', by: 'schedule:check', started_by: 'owner', text: 'Check them.' }, 'Check them. | Turn · Run 160 · Schedule: check · started by you'],
+    [{ kind: 'turn', rid: 160, run: 'task check', answer: 'The first of the', cut: true, steps: 1 }, "answered: The first of the · cut at the model's output limit · 1 step | Turn · Run 160 · Schedule: check"],
+  ];
+  for (const [l, said] of lines) eq(await say(l), said, l.kind + ' ' + (l.event || '') + ':');
+  // an alert's own steps are no run's last line
+  eq(await say({ kind: 'alert', event: 'open', alert: 4, rid: 19, run: 'task quotes', steps: 2, text: 'The kettle is on.' }), 'Alert 4 opened: The kettle is on · steps: 2 | Alert · Run 19 · task quotes', 'an alert:');
+  eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
+  p.type('');
+  eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
+  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  // the runs by the same names
+  const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
+  const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
+  eq(q.runs().map((b) => b.children[0].textContent).join(' | '), 'Schedule: check | Goal: garden | Trigger: news | task check | Schedule: check', 'the runs:');
+  q.press(q.runs()[0]);
+  await q.settle();
+  eq(plain(q.el('title').textContent), 'Run 9: Schedule: check', 'the title:');
+});
+
+await check("log/app.js: the run its address names is asked for again once harness answers", async () => {
+  const shown = (p) => (p.el('title').textContent || 'All') + ' | ' + p.el('lost').textContent;
+  for (const [unread, again] of [[500, true], [404, false]]) {
+    const p = await log({ unread }, '#run-19');
+    eq(shown(p), 'All | Not opened: OutOfMemory.' + (again ? ' Trying again…' : ''), unread + ':');
+    await p.next();
+    eq(shown(p), 'All | Not opened: OutOfMemory.' + (again ? ' Trying again…' : ''), unread + ', still:');
+    p.st.unread = 0;
+    await p.next();
+    eq(shown(p), again ? 'Run 19: Compare the quotes | ' : 'All | Not opened: OutOfMemory.', unread + ', and harness answers:');
+  }
+  // another was opened meanwhile: the first is let go
+  const q = await log({ unread: 500 }, '#run-19');
+  q.st.unread = 0;
+  q.press(q.runs()[1]);
+  await q.settle();
+  await q.next();
+  eq(plain(q.el('title').textContent), 'Run 1: Private, 412 bytes', 'the one pressed stays:');
+  // a press that opens nothing is pressed again by the reader
+  const r = await log({ unread: 500 });
+  r.press(r.runs()[1]);
+  await r.settle();
+  r.st.unread = 0;
+  await r.next();
+  eq(shown(r), 'All | Not opened: OutOfMemory.', 'a press:');
+});
+
+await check('log/app.js: a run cut off, or ended when the list no longer holds it, isn\'t "Running" any more', async () => {
+  const facts = (p) => plain(p.runs()[0].children[1].textContent).split(' · ').pop();
+  const p = await log();
+  p.press(p.runs()[0]);
+  await p.settle();
+  eq(facts(p) + ' ' + p.el('going').hidden, 'Running false', 'it runs:');
+  // harness was away, and started again: its run neither runs nor ended
+  p.st.down = true;
+  await p.next();
+  p.st.runs = [{ ...p.st.runs[0], running: false }, p.st.runs[1]];
+  p.st.down = false;
+  await p.next();
+  await p.settle();
+  eq(facts(p) + ' ' + p.el('going').hidden, 'in House search true', 'cut off:');
+  // more than 99 others started since: its own last line says it
+  for (const [last, said] of [[{ answer: 'Done.', steps: 3 }, 'Answered'], [{ ended_by: 'Too many steps.', steps: 3 }, 'Too many steps.']]) {
+    const q = await log();
+    q.press(q.runs()[0]);
+    await q.settle();
+    q.st.runs = Array.from({ length: 100 }, (_, i) => ({ rid: 200 - i, time: '2026-12-20T19:37:00Z', label: 'r', by: 'owner', conversation: 'main', parent: null, steps: 1, end: 'answered' }));
+    q.st.lines.push(L(201, { kind: 'turn', rid: 19, run: 'task quotes', ...last }));
+    await q.next();
+    eq(facts(q) + ' ' + q.el('going').hidden, said + ' true', 'ended past the newest 100:');
+  }
+  // the list is read before the run's end is in it, but after its last line came
+  const s = await log();
+  s.st.lines.push(L(21, { kind: 'turn', rid: 19, run: 'task quotes', answer: 'Done.', steps: 3 }), L(22, { kind: 'turn', rid: 22, run: 'more', by: 'owner', text: 'go' }));
+  s.st.runs = [{ rid: 22, time: '2026-12-20T19:37:00Z', label: 'more', by: 'owner', conversation: 'main', parent: null, steps: null, end: '', running: true }, ...s.st.runs];
+  await s.next();
+  s.press(s.el('runsFresh'));
+  await s.settle();
+  const behind = s.runs().find((b) => b.getAttribute('data-run') === '19');
+  eq(plain(behind.textContent).replace(/ · .* · /, ' … '), 'Compare the quotesRun 19 … Answered', 'a list a moment behind its lines:');
+});
+
 await check('log/app.js: a line written after the page was drawn waits behind "N new lines"; an opened run follows its own', async () => {
   const p = await log();
   const first = p.rows()[0];
@@ -2021,6 +2415,15 @@ await check('log/app.js: a run opened leaves the list of runs as it is; those th
   eq(p.runs()[0].textContent.includes('second new'), true, 'the newest first:');
   eq(p.el('runsFresh').hidden, true, 'none waits:');
   eq(p.document.activeElement === p.runs()[0], true, 'the focus goes to the newest:');
+  // more than a list holds: those older than its newest run are none of the new ones
+  const many = Array.from({ length: 130 }, (_, i) => ({ rid: 200 - i, time: '2026-12-20T19:37:00Z', label: 'r', by: 'owner', conversation: 'main', parent: null, steps: 1, end: 'answered' }));
+  p.st.runs = many.slice(0, 100);
+  for (const r of many.slice().reverse()) p.st.lines.push(L(r.rid, { kind: 'turn', rid: r.rid, run: 'r', by: 'owner', text: 'go' }));
+  await p.next();
+  eq(p.el('runsFresh').textContent, '130 new runs', 'more than the list holds:');
+  p.press(p.el('runsFresh'));
+  await p.settle();
+  eq(p.el('runsTitle').textContent + ' ' + p.el('runsFresh').hidden, 'The newest 100 runs true', 'none waits once the newest are shown:');
 });
 
 await check('log/app.js: the open run\'s row is among the first five or after them; a second press opens nothing', async () => {
@@ -2049,6 +2452,82 @@ await check('log/app.js: the open run\'s row is among the first five or after th
   p.el('back').fire('click', { detail: 1 });
   await p.settle();
   eq(p.el('title').textContent, 'Lines, newest first', '"All lines" right after the rows changed:');
+});
+
+// `rows`: the list's buttons; `opened`: whether one of them was opened. Its half second counts from the frame that shows it.
+async function heldUnseen(p, again, rows, opened) {
+  const press = async () => { rows()[0].fire('click', { detail: 1 }); await p.settle(); return opened(); };
+  p.still = true;
+  await again();
+  p.later(5000);
+  eq(await press(), false, 'no frame drawn since, after 5 s:');
+  p.frame();
+  p.later(400);
+  eq(await press(), false, '400 ms after the frame:');
+  // out of sight before the half second is over
+  p.show(false);
+  p.later(5000);
+  p.show(true);
+  eq(await press(), false, 'shown again, no frame yet:');
+  p.frame();
+  p.later(400);
+  eq(await press(), false, '400 ms after that frame:');
+  p.later(200);
+  // seen for its half second: nothing starts anew
+  p.show(false);
+  p.show(true);
+  eq(await press(), true, '600 ms after it:');
+}
+
+await check('files/app.js: the half second of a list counts from the first frame that shows it, anew if the window was hidden within it', async () => {
+  const p = await files({ '': folder(['a']), a: folder(['b']), 'a/b': folder(['c']), 'a/b/c': folder() });
+  const where = () => p.trail().replace(/[^A-Za-z0-9]+/g, ' ').trim();
+  await heldUnseen(p, () => p.open('a'), p.rows, () => where() !== 'Workspace a');
+  eq(where(), 'Workspace a b', 'then it opens:');
+});
+
+await check('log/app.js: the half second of the runs counts from the first frame that shows them, anew if the window was hidden within it', async () => {
+  const p = await log();
+  p.st.runs = [{ rid: 25, time: '2026-12-20T19:35:19Z', label: 'A new one', by: 'owner', conversation: 'main', parent: null, steps: 1, end: 'answered' }].concat(p.st.runs);
+  p.st.lines.push(L(25, { kind: 'turn', rid: 25, run: 'A new one', by: 'owner', conversation: 'main', agent: 'main', text: 'one more' }));
+  await p.next();
+  const title = () => plain(p.el('title').textContent);
+  await heldUnseen(p, async () => { p.press(p.el('runsFresh')); await p.settle(); eq(p.runs().length, 3, 'the runs:'); }, p.runs, () => title() !== '');
+  eq(title(), 'Run 25: A new one', 'then it opens:');
+});
+
+await check('log/app.js: a run that ends holds the rows only where one of them moved, a page put back to its place always', async () => {
+  // the rows are 60 px high, the first one `tall` px, and what is under them follows
+  const lay = (p, win) => {
+    p.tall = 60;
+    p.document.placeOf = (e) => {
+      const all = p.runs(), i = all.indexOf(e), top = (n) => 100 + (n ? p.tall + (n - 1) * 60 : 0) - win.scrollY;
+      return i < 0 ? { top: top(all.length), bottom: top(all.length) + 20, left: 0, right: 300 } : { top: top(i), bottom: top(i + 1), left: 0, right: 300 };
+    };
+  };
+  const ends = async (tall) => {
+    const win = framed(), p = await log({}, '', win);
+    lay(p, win);
+    p.later(600);
+    p.tall = 60;
+    const facts = p.runs()[0].querySelector('.meta');
+    const swap = facts.replaceWith.bind(facts);
+    facts.replaceWith = (e) => { swap(e); p.tall = tall; };
+    p.st.lines.push(L(21, { kind: 'turn', rid: 19, run: 'Compare the quotes', answer: 'Done.', steps: 3 }));
+    await p.next();
+    eq(plain(p.runs()[0].querySelector('.meta').textContent).endsWith('Answered'), true, 'the run ended:');
+    p.runs()[1].fire('click', { detail: 1 });
+    await p.settle();
+    return plain(p.el('title').textContent).slice(0, 6);
+  };
+  eq(await ends(60), 'Run 1:', 'each row where it was, a press on one:');
+  eq(await ends(80), '', 'the first row a line higher, a press on the next:');
+  const win = framed([{ url: '', state: { y: 90 } }]), p = await log({}, '', win);
+  eq(win.scrollY, 90, 'back to its place:');
+  const says = async () => { p.el('verify').fire('click', { detail: 1 }); await p.settle(); return p.el('verified').textContent !== ''; };
+  eq(await says(), false, 'a press on what moved with it:');
+  p.later(600);
+  eq(await says(), true, 'half a second later:');
 });
 
 await check('log/app.js: with harness gone before anything was read it says so once, as Files does, and then what it reads', async () => {

@@ -37,6 +37,8 @@
   // the other answers are off while its field holds text
   var AWAY = "harness isn't answering.";
   var UNREACHED = "The answer didn't reach harness.";
+  // the desk's own sentence for a session that is over
+  var SIGNED_OUT = "Signed out. Open the desk from the Gweyn Harness app.";
   var WORDED = "Send your words, or clear the field to use the other answers.";
   // said to a press on an answer that allows something, and why it isn't taken
   var UNSEEN = "Its text isn't in view.";
@@ -946,7 +948,9 @@
     });
     return some;
   }
-  // The layer as it should be: over the frame, open or not.
+  // The layer as it should be: over the frame, open or not. It ends where the
+  // app does to the fraction of a pixel, which a browser's zoom leaves: rounded
+  // up it would be wider than the page, and the page would scroll.
   function cover() {
     if (!layer) return;
     setHidden(layer, bar.hidden);
@@ -954,8 +958,10 @@
     if (bar.hidden || app.hidden) return;
     layer.style.top = app.offsetTop + "px";
     layer.style.left = app.offsetLeft + "px";
-    layer.style.width = app.offsetWidth + "px";
-    layer.style.height = app.offsetHeight + "px";
+    var end = app.getBoundingClientRect();
+    var from = layer.getBoundingClientRect();
+    layer.style.width = end.right - from.left + "px";
+    layer.style.height = end.bottom - from.top + "px";
   }
   // The list opened or closed: closed, the app is there again as it was.
   function guard() {
@@ -1099,8 +1105,9 @@
   // harness's answer, whole and as `fits` needs it. A refusal is thrown in
   // harness's own words (`said`): an {"error": …}, or one plain sentence, as
   // a link from an earlier start gets; then `final`: asking again would get
-  // the same. Whatever else comes (a page of something between, another
-  // shape) is said in the desk's words, and nothing of it is shown.
+  // the same. (An app of the desk was opened by no link: there the session is
+  // over.) Whatever else comes (a page of something between, another shape)
+  // is said in the desk's words, and nothing of it is shown.
   function read(r, fits) {
     return r.text().then(function (t) {
       var d = null;
@@ -1109,11 +1116,12 @@
       } catch (_) {}
       if (r.ok && d && fits(d)) return d;
       var line = d === null && /^[^<\n]{1,300}\.$/.test(t);
-      var own = r.ok ? "" : d && typeof d.error === "string" ? d.error : line ? t : "";
+      var final = line && r.status === 404;
+      var own = r.ok ? "" : d && typeof d.error === "string" ? d.error : final && /^\/desk\//.test(location.pathname) ? SIGNED_OUT : line ? t : "";
       var e = new Error(plain(own) || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
       e.said = e.message;
       e.own = !!own;
-      e.final = line && r.status === 404;
+      e.final = final;
       throw e;
     }, unanswered);
   }
@@ -1944,7 +1952,8 @@
   // (the header's height as it was fitted: when it changes by itself, the
   // reader's own spacing or a font that came late did it, and it is fitted
   // again; the way back's width tells it where the height stays as it is)
-  var way = header.querySelector("a") || header.firstElementChild;
+  // (the page of apps has no way back: there its name tells it)
+  var way = header.querySelector("a") || header.querySelector("h1");
   var fitted = "";
   function sized() {
     return header.offsetHeight + " " + (way ? way.offsetWidth : 0);

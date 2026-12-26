@@ -63,8 +63,11 @@
   var counted = "";
   var slowly = false;
   var unread = "";
-  // a run in the list ended since it was read: the list does not say so yet
+  // a run in the list may have ended since it was read: the list is to say so
   var ended = false;
+  // how the runs ended whose last line was read here, and what started them, by rid
+  var ends = {};
+  var whose = {};
   // the filter over all lines, while a run is open (which has its own)
   var typed = "";
   // the run the page's address asks for, while it is on its way
@@ -183,7 +186,9 @@
         } catch (_) {}
         if (r.ok && d && fits(d)) return d;
         var own = !r.ok && d && typeof d.error === "string" ? d.error : "";
-        throw new Error(own || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
+        var e = new Error(own || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
+        e.failed = r.status >= 500;
+        throw e;
       }, away);
     }, away);
   }
@@ -237,13 +242,14 @@
 
   // the log's time (2026-12-21T22:37:50Z) as the desk writes it: "23:37"
   // today, "21 Dec 23:37" on any other day, "19 Nov 2025 18:20" on one of
-  // another year more than 180 days away; a line's with its seconds
-  function when(iso, seconds) {
+  // another year more than 180 days away; a line's with its seconds, and one
+  // in a line's words with its day always (they are not written again at midnight)
+  function when(iso, seconds, dated) {
     var ms = Date.parse(iso);
     if (!iso || isNaN(ms)) return iso || "";
     var now = Date.now();
     var away = Math.abs(dayOf(now) - dayOf(ms));
-    if (!away) return clock(ms, seconds);
+    if (!away && !dated) return clock(ms, seconds);
     var d = local(ms);
     var year = d.getUTCFullYear();
     return [d.getUTCDate(), months[d.getUTCMonth()]].concat(away > 180 && year !== local(now).getUTCFullYear() ? year : [], clock(ms, seconds)).join(TIE);
@@ -271,6 +277,189 @@
     return !!end && end !== "answered" && end !== "Stopped.";
   }
 
+  // a run's label: that of a schedule's, a goal's or a trigger's own run by
+  // the name the desk has for it ("Schedule: morning"; the log has "task
+  // morning"). A message that begins with such a word stays as it is.
+  var RUNS_OF = { task: ["schedule:", "Schedule: "], goal: ["goal:", "Goal: "], poll: ["trigger:", "Trigger: "] };
+  function named(label, by) {
+    var m = /^(task|goal|poll) (.+)$/.exec(label);
+    var of = m && RUNS_OF[m[1]];
+    return of && by === of[0] + m[2] ? of[1] + m[2] : text(label);
+  }
+
+  // What a kind of line is about, where its events don't say it themselves,
+  // and the field that has its number.
+  var NOUN = { agent: "Agent", alert: "Alert", app: "App", brief: "Brief", env: "Environment", inbox: "Item", job: "Job", memory: "Memory", task: "Schedule", trigger: "Trigger", workflow: "Workflow" };
+  var NUMBER = { alert: "alert", inbox: "item", job: "job" };
+  // An event in other words than the log's: after the noun, or with a capital instead of both.
+  var SAYS = {
+    "alert open": "opened",
+    "app desk code not written": "Sign-in code for the desk not written",
+    "app desk code written": "Sign-in code for the desk written",
+    "app desk entered": "Signed in to the desk",
+    "app read": "read data",
+    "app refused": "request refused",
+    "chat reply shape": "Reply's shape",
+    "config ending": "Harness stopping",
+    "config reload": "Configuration reloaded",
+    "config start": "Harness started",
+    "config stop": "Harness stopped",
+    "files snapshot": "Snapshot",
+    "inbox not read": "Inbox not read",
+    "inbox not written": "Inbox not written",
+    "inbox open": "opened",
+    "inbox remind": "Reminder of what waits",
+    "job input-required": "needs input",
+    "memory add": "added",
+    "memory correct": "corrected",
+    "memory forget": "forgotten",
+    "memory known": "known already",
+    "memory lesson": "Lesson added",
+    "model ": "Model call",
+    "send refused": "Not sent",
+    "send sent": "Sent",
+    "task start": "started",
+    "trigger start": "started",
+    "workflow end": "ended",
+    "workflow start": "started",
+  };
+  // what a line is about: the first of these it has
+  var ABOUT = ["title", "name", "text", "skill", "command", "key", "signal", "preset", "server", "instance"];
+  // the log's own fields, and those the row's second line says
+  var ASIDE = { seq: 1, time: 1, kind: 1, event: 1, prev: 1, rid: 1, parent: 1, run: 1, by: 1, started_by: 1, sha256: 1 };
+  // fields that are sentences
+  var SENTENCE = { title: 1, text: 1, why: 1, detail: 1, note: 1 };
+
+  function spaced(k) {
+    return k.replace(/_/g, " ").trim();
+  }
+
+  // a field's value in words
+  function words(v) {
+    if (typeof v === "boolean") return v ? "yes" : "no";
+    if (Array.isArray(v)) return v.map(words).filter(Boolean).join(", ");
+    if (v && typeof v === "object" && v.bytes == null)
+      return Object.keys(v)
+        .map(function (k) {
+          return spaced(k) + ": " + words(v[k]);
+        })
+        .join(", ");
+    return typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?(\.\d+)?Z$/.test(v) ? when(v, false, true) : text(v);
+  }
+
+  // A line of an event: what happened and to what ("Schedule done: check",
+  // "Item 3 answered: Call Anna"), then all else the log has of it, by the
+  // log's names. Each part goes to `add`; the names in them come back.
+  function told(l, add) {
+    var event = String((l.kind === "job" && l.event == null ? l.state : l.event) || "");
+    var id = l.kind + " " + event;
+    var left = {};
+    Object.keys(l).forEach(function (k) {
+      // (a message's number is the messenger's, of no use to a reader)
+      if (!ASIDE[k] && l[k] != null && l[k] !== "" && !(k === "message" && typeof l[k] === "number")) left[k] = l[k];
+    });
+    function value(k) {
+      var v = left[k];
+      // (some lines have a time as its seconds)
+      if (typeof v === "number" && v > 1e9 && /(^|_)(at|until)$/.test(k)) v = new Date(v * 1000).toISOString();
+      return v == null ? "" : words(v);
+    }
+    function take(k) {
+      var said = value(k);
+      delete left[k];
+      return said;
+    }
+    // only what is so, of a line that lists what is not as well
+    function drop(k) {
+      if (!left[k]) delete left[k];
+    }
+    if (l.kind === "job" && l.event == null) delete left.state;
+    if (left.agent === "main") delete left.agent;
+    drop("is_error");
+    var number = NUMBER[l.kind] ? take(NUMBER[l.kind]) : "";
+    var noun = NOUN[l.kind] || "";
+    var says = SAYS[id] || event;
+    // (an event that has the noun in it, or is a goal's, says it all)
+    var whole = !noun || /^[A-Z]/.test(says) || new RegExp("\\b" + noun + "s?\\b", "i").test(says) || (l.kind === "task" && /^goal /.test(says));
+    var head = whole ? cap(says || l.kind) + (number ? SEP + noun.toLowerCase() + TIE + number : "") : [noun, number, says].filter(Boolean).join(" ");
+    head = head.replace(/^(iMessage|MCP|WhatsApp)\b/i, function (w) {
+      return { imessage: "iMessage", mcp: "MCP", whatsapp: "WhatsApp" }[w.toLowerCase()];
+    });
+    var of = "";
+    var sentence = false;
+    var rest = [];
+    var names = [];
+    function place(name) {
+      var title = text(titles[name] || name);
+      names.push(title);
+      return title;
+    }
+    if (id === "chat command") of = [take("command"), take("args")].filter(Boolean).join(" ");
+    else if (id === "config change undone") of = [take("what"), take("name")].filter(Boolean).join(" ");
+    else if (id === "files snapshot") of = take("folder").replace(/^\/$/, "the workspace");
+    else if (id === "config quiet" && left.on != null) {
+      head = left.on ? "Quiet hours on" : "Quiet hours off";
+      delete left.on;
+      of = take("hours");
+    } else if (id === "chat reply shape") {
+      of = left.words === 1 ? "1 word" : (left.words || 0) + " words";
+      delete left.words;
+      Object.keys(left).forEach(function (k) {
+        if (left[k] === true) rest.push(spaced(k));
+        if (typeof left[k] === "boolean") delete left[k];
+      });
+    } else if (id === "chat stop") {
+      Object.keys(left).forEach(drop);
+      if (!Object.keys(left).length) of = "nothing was running";
+    } else if (/^(chat|config) (context|conversation) /.test(id) && typeof left.name === "string") of = place(take("name"));
+    else if (l.kind === "model") {
+      of = take(left.model != null ? "model" : "provider");
+      if (left.provider != null) rest.push(take("provider"));
+      if (left.result === "ok") delete left.result;
+      else if (left.result != null) rest.push("failed: " + take("result"));
+      if (left.detail != null) rest.push(take("detail"));
+      if (left.input_tokens != null || left.output_tokens != null) rest.push("tokens: " + (left.input_tokens || 0) + " in, " + (left.output_tokens || 0) + " out");
+      delete left.input_tokens;
+      delete left.output_tokens;
+      drop("cache_read");
+      drop("cache_write");
+    } else if (l.kind === "send") {
+      // (what stood in front of it, "[check]")
+      if (left.tag != null) head += ": " + take("tag");
+      of = take("text");
+      sentence = true;
+      // (how a message was cut and handed over says nothing of it)
+      left = { why: left.why, files: left.files, to: left.to === "main" ? null : left.to };
+    } else {
+      if (l.kind === "inbox") {
+        // (its key where the answer's own words are not in the log)
+        if (left.answer == null) left.answer = left.key;
+        delete left.key;
+        if (left.answer != null) delete left.bytes;
+      }
+      ABOUT.some(function (k) {
+        if (left[k] == null) return false;
+        sentence = !!SENTENCE[k];
+        // (an older log's title of a write ends with the colon before its text)
+        of = k === "title" ? take(k).replace(/:\s*$/, "") : take(k);
+        return true;
+      });
+      if (id === "app read" && left.read === of) delete left.read;
+    }
+    add(head + (of ? (l.kind === "send" && l.tag ? " " : ": ") + of : ""), sentence);
+    rest.forEach(function (s) {
+      add(s, false);
+    });
+    Object.keys(left).forEach(function (k) {
+      if (left[k] == null) return;
+      if (k === "conversation") {
+        if (left[k] !== "main") add("in " + place(left[k]), false);
+      } else add((k === "is_error" ? "error" : spaced(k)) + ": " + value(k), !!SENTENCE[k]);
+    });
+    // (its last full stop may have gone with what came after it)
+    return names.concat(of.split("\n"), of.replace(/\.\s*$/, "").split("\n"));
+  }
+
   // What a log line's row says: its first line (what happened) and its
   // second (when, its kind, its run, who started it). The filter looks at
   // these words, as the log has them and as they are read, so whatever can
@@ -286,16 +475,24 @@
       what.push(s);
       sentence = words;
     }
-    ["event", "tool", "decision", "why", "name", "arg", "output", "text"].forEach(function (k) {
-      if (l[k] != null && l[k] !== "") add(k === "event" || k === "tool" || k === "text" ? text(l[k]) : k + ": " + text(l[k]), k === "why" || k === "text");
-    });
-    // a run's last line: its answer, or why it ended without one
-    if (l.ended_by) add("ended: " + text(l.ended_by), true);
-    else if (l.answer != null) add("answered" + (l.answer === "" ? "" : ": " + text(l.answer)), true);
-    if (l.steps != null) add(l.steps + TIE + (l.steps === 1 ? "step" : "steps"), false);
-    var meta = [when(l.time, true), cap(l.kind), l.rid ? "Run" + TIE + l.rid : "", text(l.run), l.by ? "started by " + starter(l.by) : ""].filter(Boolean);
-    var d = { l: l, what: what.join(SEP) || cap(l.kind), meta: meta.join(SEP), names: [text(l.run)] };
-    var hay = d.what + " " + d.meta;
+    var of;
+    if (l.event || /^(brief|job|model|recovered)$/.test(l.kind)) of = told(l, add);
+    else {
+      ["tool", "decision", "why", "name", "arg", "output", "text"].forEach(function (k) {
+        if (l[k] != null && l[k] !== "") add(k === "tool" || k === "text" ? text(l[k]) : k + ": " + text(l[k]), k === "why" || k === "text");
+      });
+      // a run's last line: its answer, or why it ended without one
+      if (l.ended_by) add("ended: " + text(l.ended_by), true);
+      else if (l.answer != null) add("answered" + (l.answer === "" ? "" : ": " + text(l.answer)), true);
+      if (l.cut) add("cut at the model's output limit", false);
+      if (l.steps != null) add(l.steps + TIE + (l.steps === 1 ? "step" : "steps"), false);
+    }
+    var label = named(l.run, l.by || whose[l.rid]);
+    // (a schedule's own run that was started by hand names both)
+    var by = l.started_by || l.by;
+    var meta = [when(l.time, true), l.kind === "task" ? NOUN.task : cap(l.kind), l.rid ? "Run" + TIE + l.rid : "", label, by ? (l.rid ? "started by " : "by ") + starter(by) : ""].filter(Boolean);
+    var d = { l: l, what: what.join(SEP) || cap(l.kind), of: of, meta: meta.join(SEP), names: [label] };
+    var hay = [d.what, d.meta, l.kind, l.event || "", l.state || "", text(l.run)].join(" ");
     var read = plain(hay);
     d.hay = (read === hay ? hay : hay + " " + read).toLowerCase();
     return d;
@@ -331,7 +528,7 @@
     if (!b.hidden) win.scrollBy(0, b.getBoundingClientRect().top - top);
     head.scrollIntoView({ block: "nearest" });
     if (!b.hidden) b.scrollIntoView({ block: "nearest" });
-    if (win.scrollY !== y) movedAt = Date.now();
+    if (win.scrollY !== y) hold(true);
   }
 
   // "Show all" under a row's long text, and "Show less" once it is whole
@@ -396,7 +593,7 @@
       .reverse()
       .map(function (d) {
         var l = d.l;
-        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) ? "bad" : null), what: say(el("div", "what"), d.what, l.arg == null && l.output == null ? "" : "code"), meta: say(el("div", "meta"), d.meta, "label", d.names), more: null };
+        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) ? "bad" : null), what: say(el("div", "what"), d.what, l.arg == null && l.output == null ? "" : "code", d.of), meta: say(el("div", "meta"), d.meta, "label", d.names), more: null };
         m.li.append(m.what, m.meta);
         lines.append(m.li);
         return m;
@@ -476,8 +673,23 @@
         });
     }
     var was = at ? at.getBoundingClientRect().top : 0;
+    var stood = places();
     change();
     if (at) win.scrollBy(0, at.getBoundingClientRect().top - was);
+    moved(stood);
+  }
+  // Where the runs and the page's buttons stand in the window, and the hold
+  // where one of them stands elsewhere by now.
+  function places() {
+    if (!win) return [];
+    return [verify, back].concat(Array.prototype.slice.call(runs.querySelectorAll("button")), Array.prototype.slice.call(lines.querySelectorAll(".more"))).map(function (b) {
+      return b.getBoundingClientRect().top;
+    });
+  }
+  function moved(stood) {
+    if (places().some(function (top, i) {
+      return Math.abs(top - stood[i]) > 1;
+    })) hold(true);
   }
 
   // a run that takes long to read is said (after the desk's 300 ms)
@@ -528,12 +740,13 @@
   }
 
   // the runs that started since the list was read are offered, never put in it under the hand
+  // (one older than the newest in it is not in it only because it holds no more: it is not new)
   function offer(got) {
     (got || []).forEach(function (l) {
-      if (runsRead && l.rid != null && l.seq === l.rid && since.indexOf(l.rid) < 0 && !(runList[0] && l.rid <= runList[0].rid)) since.push(l.rid);
+      if (runsRead && l.rid != null && l.seq === l.rid && since.indexOf(l.rid) < 0) since.push(l.rid);
     });
     since = since.filter(function (rid) {
-      return !listed(rid);
+      return !(runList[0] && rid <= runList[0].rid);
     });
     runsFresh.textContent = since.length === 1 ? "1 new run" : since.length + " new runs";
     runsFresh.hidden = since.length === 0;
@@ -593,11 +806,37 @@
   function early(e) {
     return e.detail > 1 || Date.now() - drawnAt < HOLD;
   }
-  // The other buttons wait only where the page itself was moved (reveal).
+  // The other buttons wait only where the page itself was moved.
   var movedAt = -HOLD;
   function stray(e) {
     return e.detail > 1 || Date.now() - movedAt < HOLD;
   }
+  // The half second counts from the first frame that shows the rows, and has
+  // no end until then (Infinity): in a hidden window, or before a frame that
+  // comes late, it would run out with nothing of them seen. `page`: the page
+  // itself was moved, the other buttons with it.
+  var toShow = false;
+  function hold(page) {
+    drawnAt = Infinity;
+    if (page) movedAt = Infinity;
+    whenShown();
+  }
+  function whenShown() {
+    if (toShow) return;
+    toShow = true;
+    requestAnimationFrame(function () {
+      var now = Date.now();
+      toShow = false;
+      if (drawnAt === Infinity) drawnAt = now;
+      if (movedAt === Infinity) movedAt = now;
+    });
+  }
+  // (a window hidden before the half second is over: it counts anew when the
+  // window is seen again)
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) return;
+    if (Date.now() - drawnAt < HOLD) hold(Date.now() - movedAt < HOLD);
+  });
   // (nor does it take the focus from where the first one left it: a press on a
   // run, or the second one of a double click that began on one. Any other, in
   // the filter's field or on the page's text, is the reader's own.)
@@ -615,7 +854,7 @@
     if (!win || !e.matches(":focus-visible")) return;
     var y = win.scrollY;
     e.scrollIntoView({ block: "nearest" });
-    if (win.scrollY !== y) drawnAt = movedAt = Date.now();
+    if (win.scrollY !== y) hold(true);
   }
   // Enter held down is one press
   document.addEventListener("keydown", function (e) {
@@ -664,26 +903,49 @@
     return m;
   }
 
-  // A run in the list that ended says so by itself, in its own row; the runs
-  // that started since wait, as the lines do. The row being read stays where
-  // it is should another grow by a line.
+  // A run's own last line says how it ended (a last line has the run's steps):
+  // the list as read may not say it yet, and never does of a run that is older
+  // by then than the newest it holds.
+  // Its first line has what started it, the lines after it only its label.
+  function learn(got) {
+    got.forEach(function (l) {
+      if (l.rid != null && l.seq === l.rid) whose[l.rid] = l.by;
+      if (l.kind === "turn" && l.rid != null && l.steps != null) ends[l.rid] = { end: l.ended_by || "answered", steps: l.steps, running: false };
+    });
+  }
+  function over(list) {
+    return list.map(function (r) {
+      if (r.by != null) whose[r.rid] = r.by;
+      return r.end || !ends[r.rid] ? r : Object.assign({}, r, ends[r.rid]);
+    });
+  }
+
+  // A run in the list that ended, or was cut off, says so by itself, in its
+  // own row; the runs that started since wait, as the lines do. The row being
+  // read stays where it is should another grow by a line. `now`: runs as they
+  // are; one that has an end keeps it.
+  function turned(now) {
+    var at = win && (runs.querySelector("button:hover") || runs.querySelector("button:focus") || (title.getBoundingClientRect().top < win.innerHeight ? title : null));
+    var top = at ? at.getBoundingClientRect().top : 0;
+    var stood = places();
+    now.forEach(function (n) {
+      var r = listed(n.rid);
+      if (!r || r.end || (!n.end && !n.running === !r.running)) return;
+      r.end = n.end;
+      r.steps = n.steps;
+      r.running = n.running;
+      var b = button(r.rid);
+      if (b) b.querySelector(".meta").replaceWith(facts(r));
+    });
+    mark();
+    if (at) win.scrollBy(0, at.getBoundingClientRect().top - top);
+    moved(stood);
+  }
   function endings() {
     get("api/log/runs?limit=" + RUNS, withRuns)
       .then(function (d) {
         ended = false;
-        var at = win && (runs.querySelector("button:hover") || runs.querySelector("button:focus") || (title.getBoundingClientRect().top < win.innerHeight ? title : null));
-        var top = at ? at.getBoundingClientRect().top : 0;
-        (d.runs || []).forEach(function (now) {
-          var r = listed(now.rid);
-          if (!r || r.end || !now.end) return;
-          r.end = now.end;
-          r.steps = now.steps;
-          r.running = now.running;
-          var b = button(r.rid);
-          if (b) b.querySelector(".meta").replaceWith(facts(r));
-        });
-        mark();
-        if (at) win.scrollBy(0, at.getBoundingClientRect().top - top);
+        turned(over(d.runs));
       })
       .catch(function () {
         // (asked again with the next lines)
@@ -711,7 +973,7 @@
       var b = el("button", "open");
       b.type = "button";
       b.setAttribute("data-run", String(r.rid));
-      b.append(bidi.name(put(el("span", "name"), text(r.label) || "Run " + r.rid)));
+      b.append(bidi.name(put(el("span", "name"), named(r.label, r.by) || "Run " + r.rid)));
       b.append(facts(r));
       b.addEventListener("click", function (e) {
         if (!early(e)) openRun(r.rid, "press");
@@ -726,15 +988,12 @@
     var rows = some.map(function (r) {
       return r.rid;
     }).join(" ");
-    if (rows !== rowsWere) drawnAt = Date.now();
+    if (rows !== rowsWere) hold(false);
     rowsWere = rows;
     mark();
     var again = at == null ? null : button(at);
     if (again) again.focus({ preventScroll: true });
-    if (keep && win) {
-      var moved = title.getBoundingClientRect().top - under;
-      if (moved) win.scrollBy(0, moved);
-    }
+    if (keep && win) win.scrollBy(0, title.getBoundingClientRect().top - under);
   }
 
   // `wanted`: the reader pressed "N new runs"; the list's top stays where it is
@@ -752,7 +1011,7 @@
         });
         var opens = runsRead ? 0 : asksFor();
         opening = opens;
-        runList = d.runs || [];
+        runList = over(d.runs || []);
         runsRead = true;
         // (at the first answer nothing is under the list yet: the lines are asked for after it)
         drawRuns(begun && !wanted);
@@ -801,30 +1060,64 @@
     }
   }
 
+  // The place in the page is kept with its address in the frame's history, as
+  // in Files: a page that is come back to from another one is loaded anew, and
+  // the browser puts back only what was drawn before the load was over.
+  var entry = win && win.history && win.history.state;
+  var left = entry && typeof entry.y === "number" ? entry.y : null;
+  var keeping = 0;
+  // the first drawing is whole: back to where the reader was
+  function putBack() {
+    var y = left;
+    left = null;
+    if (y === null) return false;
+    var was = win.scrollY;
+    win.scrollTo(0, y);
+    if (win.scrollY !== was) hold(true);
+    return true;
+  }
+  if (win)
+    win.addEventListener("scroll", function () {
+      clearTimeout(keeping);
+      keeping = setTimeout(function () {
+        if (!loaded || asksFor() !== (run ? run.rid : 0)) return;
+        try {
+          win.history.replaceState({ y: win.scrollY }, "");
+        } catch (_) {}
+      }, 200);
+    });
+
   // A run opened from further down the list than the window is high: its
-  // title and lines come into view, and the focus with them.
-  function reveal() {
+  // title and lines come into view, and the focus with them (one that opened
+  // by itself, `later`, takes it from nothing that has it).
+  function reveal(later) {
     if (!win) return;
     if (title.getBoundingClientRect().top >= 0 && lines.getBoundingClientRect().top + 44 <= win.innerHeight) return;
     win.scrollBy(0, title.parentNode.getBoundingClientRect().top - 12);
-    drawnAt = movedAt = Date.now();
+    hold(true);
+    if (later && document.activeElement && document.activeElement !== document.body) return;
     if (document.hasFocus()) title.focus({ preventScroll: true });
   }
 
-  // `how`: "press" (a row), "back" (Back or Forward), "load" (the page's first)
-  function openRun(rid, how) {
-    var mine = ++asked;
+  // `how`: "press" (a row), "back" (Back or Forward), "load" (the page's first).
+  // `again`: asked for before, under this number, and not got.
+  function openRun(rid, how, again) {
+    var mine = again || ++asked;
     var slow = setTimeout(function () {
-      if (mine === asked) busy(true);
+      if (mine === asked && !again) busy(true);
     }, 300);
-    trouble.run = "";
-    tell();
+    if (!again) {
+      trouble.run = "";
+      tell();
+    }
     get("api/log/session/" + rid, withLines)
       .then(function (d) {
         if (mine !== asked) return;
         clearTimeout(slow);
         clocks(d);
         var got = d.lines || [];
+        learn(got);
+        turned(over(runList));
         var members = {};
         members[rid] = true;
         got.forEach(function (l) {
@@ -836,10 +1129,14 @@
         // it follows while it runs: its lines written from now on wait behind "N new lines"
         run = { rid: rid, lines: got, late: [], members: members, last: d.last || 0 };
         opening = 0;
-        // (why the lines were not read goes from the line over them to the page's foot)
-        if (!loaded) tell();
+        // (why it did not open before goes; why the lines were not read goes from the line over them to the page's foot)
+        trouble.run = "";
+        tell();
+        if (again) hold(true);
         // (a run older than the list has its label from its first line)
-        var label = text((listed(rid) || { label: got[0] && got[0].run }).label);
+        var first = got[0] || {};
+        var of = listed(rid) || { label: first.run, by: first.by };
+        var label = named(of.label, of.by);
         say(title, "Run " + rid + (label ? ": " + label : ""), "label", [label]);
         back.hidden = false;
         if (how === "press") step("#run-" + rid);
@@ -849,17 +1146,25 @@
         mark();
         draw();
         busy(false);
-        reveal();
+        if (how !== "load" || again) left = null;
+        if (!putBack()) reveal(!!again);
       })
       .catch(function (e) {
         if (mine !== asked) return;
         clearTimeout(slow);
         opening = 0;
         busy(false);
-        // what is shown stays as it is
-        unopenedGone = !!e.gone;
-        trouble.run = because("Not opened", e.message);
+        // What is shown stays as it is. The run the address names is asked for
+        // until harness answers, or the reader goes elsewhere; a row is there
+        // to be pressed again.
+        var on = how !== "press" && (e.gone || e.failed) && asksFor() === rid;
+        unopenedGone = !!e.gone && !on;
+        trouble.run = because("Not opened", e.message) + (on ? " Trying again…" : "");
         tell();
+        if (on)
+          setTimeout(function () {
+            if (mine === asked) openRun(rid, how, mine);
+          }, 3000);
       });
   }
 
@@ -871,6 +1176,8 @@
       .then(function (d) {
         var got = d.lines || [];
         last = d.last || last;
+        // (harness was away: it may have been started again, and a run it was at cut off)
+        if (misses && runsRead) ended = true;
         misses = 0;
         answers();
         trouble.lines = "";
@@ -879,6 +1186,7 @@
         unopenedGone = false;
         tell();
         clocks(d);
+        learn(got);
         redate();
         offer(got);
         if (uncheckedGone) {
@@ -890,7 +1198,10 @@
           live = got;
           older = got.length > 0 && got[0].seq > 1;
           loaded = true;
-          if (!run) draw();
+          if (!run) {
+            draw();
+            if (!asksFor()) putBack();
+          }
         } else if (got.length) {
           // written since the page was drawn: they wait; the runs' list is asked for again with them
           late = late.concat(got);
@@ -900,11 +1211,8 @@
             });
           runsStale = true;
           news();
-          got.forEach(function (l) {
-            // (a run's last line has its steps)
-            if (l.steps != null && listed(l.rid) && !listed(l.rid).end) ended = true;
-          });
         }
+        turned(over(runList));
         if (ended) endings();
         setTimeout(follow, 200);
       })
@@ -953,7 +1261,10 @@
     // to the list's top, where the newest are; the focus to the list
     if (win) {
       var gap = lines.getBoundingClientRect().top - fresh.parentNode.getBoundingClientRect().bottom;
-      if (gap < 0) win.scrollBy(0, gap);
+      if (gap < 0) {
+        win.scrollBy(0, gap);
+        hold(true);
+      }
     }
     lines.focus({ preventScroll: true });
   });

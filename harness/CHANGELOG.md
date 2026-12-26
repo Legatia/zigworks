@@ -461,6 +461,32 @@ under `harness-vVERSION`.
   harness says after the answer comes below it.
 - Lately is hidden while it is empty, and the note under "Deny" says what a
   deny does.
+- In the Log every line says what it is about: an item by its number, title
+  and answer, a model call by its model, a command as you typed it, a message
+  with the "[check]" in front of it. Many said only their kind.
+- A schedule has one name in the Log, "Schedule: check", in the list of runs,
+  over the open run and in its lines; so have goals and triggers. The filter
+  finds a line by these words and by the log's own.
+- "130 new runs" in the Log goes once the newest runs are shown. With more
+  than 100 of them it stayed, whatever you pressed.
+- A run that ended, or was cut off when harness stopped, no longer says
+  "Running" in a Log that was left open.
+- Back or Forward to a run while harness isn't answering opens it by itself
+  once harness is back.
+- Files and the Log stand where you left them when you come back from another
+  page. In Files, Back to a folder whose file is gone puts the focus on the
+  row in its place; it was on "Workspace", out of view.
+- Files reads the open folder or file again when you come back to it, and
+  every 20 seconds while you see it. What you read stays in its place.
+- In the Log and in Files a list drawn in a hidden window takes no press at
+  the moment the window is back: its half second counts from the first frame
+  you see.
+- An app opened on the desk says "Signed out. Open the desk from the Gweyn
+  Harness app." when its session is over. It said that its link was from an
+  earlier start, though no link had opened it.
+- The page "Apps" fits its header again when you change the browser's text
+  spacing, and an open list over an app never gives the page scroll bars.
+- In the Log no dividing line stands under "No line matches."
 
 ### Times
 

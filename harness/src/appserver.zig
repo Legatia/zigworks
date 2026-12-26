@@ -2033,9 +2033,9 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     const inbox_js = @embedFile("apps/inbox/app.js");
     for ([_][]const u8{ log_js, inbox_js, shell_js }) |js| try expectHas(js, hidden);
     // the Log: what a line says, its second row, a run's name in the list and over its lines
-    try expectHas(log_js, "say(el(\"div\", \"what\"), d.what, l.arg == null && l.output == null ? \"\" : \"code\")");
+    try expectHas(log_js, "say(el(\"div\", \"what\"), d.what, l.arg == null && l.output == null ? \"\" : \"code\", d.of)");
     try expectHas(log_js, "say(el(\"div\", \"meta\"), d.meta, \"label\", d.names)");
-    try expectHas(log_js, "put(el(\"span\", \"name\"), text(r.label) || \"Run \" + r.rid)");
+    try expectHas(log_js, "put(el(\"span\", \"name\"), named(r.label, r.by) || \"Run \" + r.rid)");
     try expectHas(log_js, "say(title, \"Run \" + rid + (label ? \": \" + label : \"\"), \"label\", [label]);");
     // an item's words carry the codes already: every one of them is marked
     for ([_][]const u8{ inbox_js, shell_js }) |js| {
@@ -2399,21 +2399,32 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(log_js, "if (document.hasFocus()) title.focus(");
     try expectHas(log_js, "if (!early(e)) openRun(r.rid, \"press\");");
     // the half second is of other rows than before; what is no row waits only where the page was moved
-    try expectHas(log_js, "if (rows !== rowsWere) drawnAt = Date.now();");
+    try expectHas(log_js, "if (rows !== rowsWere) hold(false);");
+    // it counts from the first frame that shows them (a hidden window draws none), and anew where the window was hidden
+    // before it was over
+    for ([_][]const u8{ log_js, files_js }) |js| {
+        try expectHas(js, "function hold(page) {\n    drawnAt = Infinity;\n    if (page) movedAt = Infinity;\n    whenShown();\n  }");
+        try expectHas(js, "    requestAnimationFrame(function () {\n      var now = Date.now();\n      toShow = false;\n      if (drawnAt === Infinity) drawnAt = now;\n      if (movedAt === Infinity) movedAt = now;\n    });");
+        try expectHas(js, "if (!document.hidden) return;\n    if (Date.now() - drawnAt < HOLD) hold(Date.now() - movedAt < HOLD);");
+        try t.expect(std.mem.indexOf(u8, js, "At = Date.now()") == null);
+    }
     // (a press on the filter or the page's text is never the list's)
     try expectHas(log_js, "if ((on || began) && Date.now() - drawnAt < HOLD) e.preventDefault();");
     try expectHas(files_js, "var on = entries.contains(e.target);\n    if (e.detail < 2) began = !!e.target.closest(\"button\");\n    else on = on || began;\n    if (on && Date.now() - drawnAt < HOLD) e.preventDefault();");
     for ([_][]const u8{ log_js, files_js }) |js| try expectHas(js, "return e.detail > 1 || Date.now() - movedAt < HOLD;");
     try expectHas(files_js, "if (!stray(e)) open(path, \"press\");");
-    try expectHas(files_js, "if (win.scrollY !== stood) movedAt = Date.now();");
+    try expectHas(files_js, "if (win.scrollY !== stood) hold(true);");
     // the focus they move themselves scrolls the page only where it shows its ring, and that holds the rows
     for ([_][]const u8{ log_js, files_js }) |js| {
         try expectHas(js, "    e.focus({ preventScroll: true });");
         try expectHas(js, "!e.matches(\":focus-visible\")) return;");
-        try expectHas(js, "if (win.scrollY !== y) drawnAt = movedAt = Date.now();");
     }
+    for ([_][]const u8{ log_js, files_js }) |js| try expectHas(js, "e.scrollIntoView({ block: \"nearest\" });\n    if (win.scrollY !== y) hold(true);");
     try expectHas(log_js, "    go(b || filter);");
-    try expectHas(files_js, "if (target && document.hasFocus()) go(target, known || target === mark);");
+    try expectHas(files_js, "if (!document.hasFocus()) return;");
+    // what is open is read again, but not a path that is refused: each such call is a line of the log
+    try expectHas(files_js, "if (here === null || waits || barred || rereads === asked || document.hidden) return;");
+    try expectHas(files_js, "setInterval(reread, 20000);");
     // runs that started since are offered, and the open run's row is among those shown
     try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
     try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid) || r.rid === opening;");
@@ -4582,7 +4593,7 @@ test "the_other_pages_read_an_answer_in_one_place_too" {
     // said: never "no items", nor a line of the log that was changed
     const js = [_]struct { []const u8, []const u8, []const u8 }{
         .{ @embedFile("apps/inbox/app.js"), "    if (r.ok && d && objects(d.items)) return d;", "        }, away);\n      }, away)" },
-        .{ @embedFile("apps/files/app.js"), "    if (r.ok && shows(d)) return d;", "        }, away);\n      }, away)" },
+        .{ @embedFile("apps/files/app.js"), "    if (r.ok && shows(d)) return d;", "      }, away);\n    }, away);" },
         .{ @embedFile("apps/log/app.js"), "        if (r.ok && d && fits(d)) return d;", "      }, away);\n    }, away);" },
         .{ @embedFile("apps/common/shell.js"), "      if (r.ok && d && fits(d)) return d;", "    }, unanswered);" },
         .{ deskFile("float.js").?, "  if (r.ok && fits(body, ANSWERS[path.split(\"?\")[0]])) return body;", "    text = await r.text();\n  } catch (_) {\n    throw new BrokeOff(AWAY);" },
