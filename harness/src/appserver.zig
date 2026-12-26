@@ -2445,7 +2445,7 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     // Back or Forward to what the page shows lets go of a run asked for meanwhile, and so does the reader who goes elsewhere
     try expectHas(log_js, "  function forget() {\n    asked += 1;\n    opening = 0;\n    trouble.run = \"\";\n    tell();\n    busy(false);\n  }");
     try t.expectEqual(3, std.mem.count(u8, log_js, "forget()"));
-    try expectHas(log_js, "filter.addEventListener(\"input\", function () {\n    letGo();");
+    try expectHas(log_js, "filter.addEventListener(\"input\", function () {\n    elsewhere(); // (words may come without a key: pasted from a menu, dictated)\n    letGo();");
     try expectHas(log_js, "    if (!on) letGo();\n    openRun(rid, on ? \"back\" : \"press\");");
     // the page put back to where it was left holds what moved with it
     try expectHas(log_js, "    if (win.scrollY !== y) hold(true);\n    return true;");

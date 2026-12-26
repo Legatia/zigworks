@@ -1419,8 +1419,7 @@
     lines.focus({ preventScroll: true });
   });
   filter.addEventListener("input", function () {
-    // (words may come without a key: pasted from a menu, dictated)
-    elsewhere();
+    elsewhere(); // (words may come without a key: pasted from a menu, dictated)
     letGo();
     take();
     draw();
