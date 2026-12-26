@@ -23763,10 +23763,12 @@ pub const Core = struct {
             for (cards) |x| if (std.mem.eql(u8, x.name, cv.name)) {
                 lately = x.lately;
                 const f = Topics.facts(c, a, x.name, x.subject, x.title, x.lately) catch break;
-                line = card_mod.overviewLine(a, f) catch "";
+                line = (card_mod.overviewLine(a, f) catch "") orelse card_mod.nothing_new;
                 if (next.len == 0 and f.next.len > 0) next = card_mod.item(a, f.next[0]) catch "";
             };
             const news = c.deskNewsAt(a, cv.name, lately) > c.deskSeenOf(cv.name);
+            // (with nothing next the mark for news stands alone)
+            if (news and std.mem.eql(u8, line, card_mod.nothing_new)) line = "";
             try out.appendSlice(a, "{\"name\":");
             try util.jsonString(&out, a, cv.name);
             try out.appendSlice(a, ",\"title\":");
@@ -51330,7 +51332,8 @@ const Topics = struct {
     }
 
     /// `/overview`, in main: a line per topic of the owner's chat, its
-    /// title a link, then what waits or comes next, or nothing new.
+    /// title a link, then what waits or comes next, else when the last
+    /// message came that the owner hasn't seen, else nothing new.
     fn overview(c: *Core, a: std.mem.Allocator, conv: []const u8) ![]const u8 {
         if (!std.mem.eql(u8, conv, "main")) return "Use /overview in main: it lists the topics.";
         const Row = struct { name: []const u8, subject: []const u8, title: []const u8, agent: []const u8, lately: []const conversations.Entry.Late };
@@ -51350,7 +51353,12 @@ const Topics = struct {
             if (i > 0) try out.text(a, "\n");
             try out.topic(c, a, r.name);
             try out.text(a, ": ");
-            try out.text(a, try card_mod.overviewLine(a, f));
+            // (what came since the owner looked is never called nothing new)
+            const at = c.deskNewsAt(a, r.name, r.lately);
+            try out.text(a, try card_mod.overviewLine(a, f) orelse if (at > c.deskSeenOf(r.name))
+                try std.fmt.allocPrint(a, "last message {s}.", .{try away_mod.whenText(a, at, c.now(), c.zone())})
+            else
+                card_mod.nothing_new);
             if (!std.mem.eql(u8, r.agent, "main")) try out.text(a, try std.fmt.allocPrint(a, " Answered by {s}.", .{r.agent}));
         }
         _ = try c.sendLinked(conv, out, false);
@@ -56126,6 +56134,27 @@ test "an_approval_beside_a_question_in_words_takes_the_desks_message_as_before" 
     _ = try waitDesk(&f, "history", "conv=main", "Not said.");
     try expectHas(try f.e.request(2), "no, leave it");
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "{\"v\":1,\"id\":2,");
+}
+
+test "nothing_new_is_never_said_beside_news" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    f.core.setBot("harness_test_bot", true);
+    try butlerTopics(&f);
+    try addTopic(&f, "house-search", 5012);
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"name\":\"house-search\",\"title\":\"house-search\",\"topic\":true,\"private\":false,\"news\":false,\"line\":\"nothing new.\"");
+    f.core.sayIn("house-search", "Two flats came in.");
+    // the mark stands alone where nothing is next
+    try expectHas(try waitDesk(&f, "state", "", "\"news\":true"), "\"name\":\"house-search\",\"title\":\"house-search\",\"topic\":true,\"private\":false,\"news\":true,\"line\":\"\"");
+    try f.core.handleText("/overview");
+    try f.rec.waitIn("main", "\nhouse-search: last message ");
+    try t.expectEqual(0, f.rec.count("house-search: nothing new."));
+    // read
+    _ = deskCall(&f, .POST, "seen", "", "{\"conv\":\"house-search\"}");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"name\":\"house-search\",\"title\":\"house-search\",\"topic\":true,\"private\":false,\"news\":false,\"line\":\"nothing new.\"");
+    try f.core.handleText("/overview");
+    try f.rec.waitIn("main", "\nhouse-search: nothing new.");
 }
 
 /// The id of the desk's last message in `conv` with buttons (5 s).

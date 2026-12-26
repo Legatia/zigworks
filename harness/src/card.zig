@@ -59,23 +59,28 @@ fn endsAsked(s: []const u8) bool {
     return s.len > 0 and (s[s.len - 1] == '?' or s[s.len - 1] == '!');
 }
 
-/// `/overview`'s line for a topic, after its title (a link, which core
-/// puts in front): what waits on the owner's answer, else their task, else
-/// what comes next, else "nothing new".
-pub fn overviewLine(a: std.mem.Allocator, f: Facts) ![]const u8 {
+/// What a topic's line in `/overview` and on the desk says after its
+/// title: what waits on the owner's answer, else their task, else what
+/// comes next; null: nothing of these. (The caller knows whether there is
+/// news, so only it can say `nothing_new`.)
+pub fn overviewLine(a: std.mem.Allocator, f: Facts) !?[]const u8 {
     if (f.pending.len > 0 or f.tasks.len > 0) {
         const n = f.pending.len + f.tasks.len;
         const first = if (f.pending.len > 0) try item(a, f.pending[0]) else try item(a, f.tasks[0].text);
         const what = if (f.pending.len > 0) "waiting on you" else try std.fmt.allocPrint(a, "your task in Case {d}", .{f.tasks[0].case});
         const more = if (n > 1) try std.fmt.allocPrint(a, " (and {d} more)", .{n - 1}) else "";
-        return std.fmt.allocPrint(a, "{s}: {s}{s}{s}", .{ what, first, if (more.len == 0 and !endsAsked(first)) "." else "", more });
+        return try std.fmt.allocPrint(a, "{s}: {s}{s}{s}", .{ what, first, if (more.len == 0 and !endsAsked(first)) "." else "", more });
     }
     if (f.next.len > 0) {
         const first = try item(a, f.next[0]);
-        return std.fmt.allocPrint(a, "next: {s}{s}", .{ first, if (endsAsked(first)) "" else "." });
+        return try std.fmt.allocPrint(a, "next: {s}{s}", .{ first, if (endsAsked(first)) "" else "." });
     }
-    return a.dupe(u8, "nothing new.");
+    return null;
 }
+
+/// The line of a topic with nothing next and nothing posted since the
+/// owner looked.
+pub const nothing_new = "nothing new.";
 
 /// A summary's line for a topic, before its title as a link (core adds
 /// " (TITLE)"): the title, then its news.
@@ -89,7 +94,7 @@ pub fn summaryLine(a: std.mem.Allocator, title: []const u8, news: []const u8) ![
 /// there, else what comes next; null: nothing.
 pub fn newsOf(a: std.mem.Allocator, f: Facts) !?[]const u8 {
     if (f.pending.len > 0) {
-        if (f.tasks.len > 0) return try overviewLine(a, f);
+        if (f.tasks.len > 0) return overviewLine(a, f);
         const first = try item(a, f.pending[0]);
         if (f.pending.len == 1) return try std.fmt.allocPrint(a, "waiting on you: {s}", .{first});
         return try std.fmt.allocPrint(a, "{d} waiting on you, first: {s}", .{ f.pending.len, first });
@@ -121,9 +126,9 @@ test "a_card_has_its_parts_and_none" {
     const got = try text(a, .{ .title = "Mail and diary", .next = &.{ &long, "Dentist\nat 10:30" } });
     try t.expect(std.mem.indexOf(u8, got, "x…; Dentist at 10:30.") != null);
     // the overview: pending first, else next, else nothing new
-    try t.expectEqualStrings("waiting on you: Order milk from Frisco? (and 1 more)", try overviewLine(a, .{ .title = "Errands", .pending = &.{ "Order milk from Frisco?", "Renew the passport" } }));
-    try t.expectEqualStrings("next: boiler service due 2 December.", try overviewLine(a, .{ .title = "House", .next = &.{"boiler service due 2 December."} }));
-    try t.expectEqualStrings("nothing new.", try overviewLine(a, .{ .title = "Travel", .lately = &.{"Gate B12"} }));
+    try t.expectEqualStrings("waiting on you: Order milk from Frisco? (and 1 more)", (try overviewLine(a, .{ .title = "Errands", .pending = &.{ "Order milk from Frisco?", "Renew the passport" } })).?);
+    try t.expectEqualStrings("next: boiler service due 2 December.", (try overviewLine(a, .{ .title = "House", .next = &.{"boiler service due 2 December."} })).?);
+    try t.expect(try overviewLine(a, .{ .title = "Travel", .lately = &.{"Gate B12"} }) == null);
 }
 
 test "a_card_keeps_a_question_and_a_task_apart" {
@@ -136,9 +141,9 @@ test "a_card_keeps_a_question_and_a_task_apart" {
     // on the card both stand under Pending, the questions first
     try t.expectEqualStrings("Errands\nPending: Order milk from Frisco?; Case 3: Post the router, due 2027-01-12.\nNext: none.\nLately: none.", try text(a, .{ .title = "Errands", .pending = &.{milk}, .tasks = &.{post} }));
     // the overview, and the desk's line of a conversation
-    try t.expectEqualStrings("your task in Case 3: Post the router, due 2027-01-12.", try overviewLine(a, .{ .title = "Errands", .tasks = &.{post} }));
-    try t.expectEqualStrings("your task in Case 4: Sign the form (and 1 more)", try overviewLine(a, .{ .title = "Errands", .tasks = &.{ sign, post } }));
-    try t.expectEqualStrings("waiting on you: Order milk from Frisco? (and 2 more)", try overviewLine(a, .{ .title = "Errands", .pending = &.{milk}, .tasks = &.{ post, sign } }));
+    try t.expectEqualStrings("your task in Case 3: Post the router, due 2027-01-12.", (try overviewLine(a, .{ .title = "Errands", .tasks = &.{post} })).?);
+    try t.expectEqualStrings("your task in Case 4: Sign the form (and 1 more)", (try overviewLine(a, .{ .title = "Errands", .tasks = &.{ sign, post } })).?);
+    try t.expectEqualStrings("waiting on you: Order milk from Frisco? (and 2 more)", (try overviewLine(a, .{ .title = "Errands", .pending = &.{milk}, .tasks = &.{ post, sign } })).?);
     // the summaries
     try t.expectEqualStrings("waiting on you: Order milk from Frisco?", (try newsOf(a, .{ .title = "Errands", .pending = &.{milk} })).?);
     try t.expectEqualStrings("2 waiting on you, first: Order milk from Frisco?", (try newsOf(a, .{ .title = "Errands", .pending = &.{ milk, "Eggs too?" } })).?);

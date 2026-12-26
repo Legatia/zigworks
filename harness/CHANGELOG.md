@@ -99,6 +99,9 @@ under `harness-vVERSION`.
   question that asks for a secret is answered on its card only.
 - A message sent on the desk while a run waits for your answer says so:
   "Queued until you answer “Which colour?”; /stop cancels the current turn."
+- A conversation with news and nothing next says "New since you looked" on
+  the desk and "last message 10:07." in `/overview`. Both said "nothing
+  new." beside it.
 - After a restart the desk's chat says how to undo a run ("Changed 1 file in
   notes/. /undo 4186"), while it can still be undone. Its Undo button was
   gone without a word. In the log a post has the number of files its run
