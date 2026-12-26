@@ -642,9 +642,9 @@ pub const Client = struct {
             error.RateLimited => try std.fmt.allocPrint(a, "The model is rate limited{s}; try again later.", .{at}),
             error.NoKey => try std.fmt.allocPrint(a, "Model calls are refused: no {s} key is stored (harness secret add {s}).", .{ c.provider, c.key_name }),
             error.NoUrl => if (omni)
-                "Model calls are refused: no omnigate url is set ([model] url in config.ini, then /reload)."
+                "Model calls are refused: no omnigate address is set. Set it with harness config set model.url URL. The provider is chosen in Settings, System."
             else
-                try std.fmt.allocPrint(a, "Model calls are refused: no {s} url is set ([provider {s}] url in config.ini, then /reload).", .{ c.provider, c.provider }),
+                try std.fmt.allocPrint(a, "Model calls are refused: no {s} address is set. Set it with harness config set provider {s}.url URL. The provider is chosen in Settings, System.", .{ c.provider, c.provider }),
             error.KeyRefused => try std.fmt.allocPrint(a, "Model calls are refused: {s} refused the key stored as {s}{s}{s}{s}; store the right key with harness secret add {s}.", .{
                 c.provider, c.key_name, if (msg.len > 0) " (" else "", msg, if (msg.len > 0) ")" else "", c.key_name,
             }),
@@ -1615,6 +1615,10 @@ test "no_url_or_no_key_refuses_the_call_without_sending_it" {
     var no_url = try Client.init(t.allocator, t.io, "", "og-test-key", "claude-test", 100);
     defer no_url.deinit();
     try t.expectError(error.NoUrl, no_url.send(a, "", msgs, &.{}));
+    // in the words of the notice at start: where it is set
+    try t.expectEqualStrings("Model calls are refused: no omnigate address is set. Set it with harness config set model.url URL. The provider is chosen in Settings, System.", try no_url.failure(a, error.NoUrl));
+    no_url.provider = "groq";
+    try t.expectEqualStrings("Model calls are refused: no groq address is set. Set it with harness config set provider groq.url URL. The provider is chosen in Settings, System.", try no_url.failure(a, error.NoUrl));
     // no key stored: the request would go out with an empty key
     var no_key = try Client.init(t.allocator, t.io, try e.url(), "", "claude-test", 100);
     defer no_key.deinit();

@@ -477,7 +477,8 @@ sections `[workflow:NAME]`), labelled `workflow NAME#N/STEP`.
 - **Commands.** `/workflows` lists each workflow, who may start it, who
   saved it, its instances and what they wait on, and starts in line;
   `/workflow NAME` shows the file and harness's reading; `/workflow
-  NAME#N` an instance and its journal; `/workflow start NAME [text]`;
+  NAME#N` an instance and its journal; `/workflow start NAME [text]`
+  (`run` for `start` does the same);
   `/workflow stop NAME#N|NAME`; `/workflow resume NAME#N` (a paused or
   failed instance runs its step again); `/workflow rm NAME` (stops its
   instances; the file's last text is kept in

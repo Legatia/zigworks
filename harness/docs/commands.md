@@ -33,6 +33,9 @@ check|rm NAME`, `/quiet [on|off|HH:MM-HH:MM]`, `/say here TEXT`, `/dryrun on|off
 act on the conversation they are sent in; `/stop` and `/dryrun` on
 everything. Household members have `/help`, `/list`
 and `/join CODE`; any other command of theirs is answered with a no.
+A command's word may have capitals (`/Help`). `/goals`, `/tasks`,
+`/triggers` and `/workflows` with something after them do what `/goal`,
+`/task`, `/trigger` and `/workflow` do.
 
 CLI: `init [--butler] [--provider NAME]`, `config set|get`, `secret add|rm|list`, `login add|list|rm`, `pair`, `run`, `chat`, `acp`, `brief [NAME]`,
 `task run NAME`, `trigger list|test|run|add`, `goal list|run`, `workflow list|check|start|stop`,

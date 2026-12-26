@@ -192,6 +192,15 @@ under `harness-vVERSION`.
   while a run goes on, in one sentence: "Bedtime 23:30 is written; it applies
   after /reload, when nothing is running." The answer took 20 seconds, and
   `/bedtime` alone said only that it is off.
+- `/Help` is `/help`: a command's word may have capitals. `/goals run NAME`,
+  `/workflows run NAME`, `/tasks rm NAME` and `/triggers pause NAME` do what
+  `/goal`, `/workflow`, `/task` and `/trigger` do; they showed the list.
+- `/tasks` says "every 6 h", as `/triggers` does, and a case "1 event".
+- `/setup home` sent twice asks once: the first question is withdrawn. The
+  answer to the butler's manner says that `/persona` shows `persona.md`; it
+  sent the whole file.
+- A message with no address for the model says how it is set, and that the
+  provider is chosen in Settings, System, as the notice at start does.
 - The log's lines about an item have its title and the answer ("allowed
   once"), where they had its number, and a model call's has the model's name
   beside the provider's.

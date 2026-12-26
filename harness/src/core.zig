@@ -3133,12 +3133,14 @@ pub const Core = struct {
         c.topics_on = topics_on;
     }
 
-    /// A command's word without the `@BOTNAME` Telegram may add.
-    fn commandWord(c: *const Core, word: []const u8) []const u8 {
-        const at = std.mem.indexOfScalar(u8, word, '@') orelse return word;
+    /// A command's word without the `@BOTNAME` Telegram may add, in small
+    /// letters: a keyboard that writes "/Help" means /help.
+    fn commandWord(c: *const Core, a: std.mem.Allocator, word: []const u8) []const u8 {
+        if (!std.mem.startsWith(u8, word, "/")) return word;
+        const at = std.mem.indexOfScalar(u8, word, '@') orelse word.len;
         const bot = c.bot_name_buf[0..c.bot_name_len];
-        if (bot.len == 0 or std.ascii.eqlIgnoreCase(word[at + 1 ..], bot)) return word[0..at];
-        return word;
+        const own = at == word.len or bot.len == 0 or std.ascii.eqlIgnoreCase(word[at + 1 ..], bot);
+        return std.ascii.allocLowerString(a, if (own) word[0..at] else word) catch word;
     }
 
     /// Said to the owner once a channel is attached (now, when one is).
@@ -3385,7 +3387,7 @@ pub const Core = struct {
         defer arena.deinit();
         const a = arena.allocator();
         var words = std.mem.tokenizeAny(u8, std.mem.trim(u8, m.text, " \t\r\n"), " \t");
-        const cmd = c.commandWord(words.next() orelse "");
+        const cmd = c.commandWord(a, words.next() orelse "");
         const op = words.next() orelse "";
         const name = std.mem.trim(u8, words.rest(), " \t");
         if (!std.mem.eql(u8, cmd, "/conversation") or !std.mem.eql(u8, op, "add")) {
@@ -3562,7 +3564,7 @@ pub const Core = struct {
         var words = std.mem.tokenizeAny(u8, text, " \t\r\n");
         const first = words.next() orelse return false;
         // forwarded: someone else's words, never a command
-        const cmd = if (m.forwarded) "-" else c.commandWord(first);
+        const cmd = if (m.forwarded) "-" else c.commandWord(a, first);
         const arg = std.mem.trim(u8, words.rest(), " \t\r\n");
         const name: ?[]const u8 = blk: {
             c.members.mutex.lockUncancelable(c.io);
@@ -16886,7 +16888,8 @@ pub const Core = struct {
         const word = rest[0..sp];
         const arg = std.mem.trim(u8, rest[sp..], " \t");
         const eql = std.mem.eql;
-        if (eql(u8, word, "start")) {
+        // (as /goal and /trigger say it; "run" alone may be a workflow's name)
+        if (eql(u8, word, "start") or (eql(u8, word, "run") and arg.len > 0)) {
             if (arg.len == 0) return usage;
             const nsp = std.mem.indexOfAny(u8, arg, " \t\r\n") orelse arg.len;
             const name = arg[0..nsp];
@@ -19215,7 +19218,8 @@ pub const Core = struct {
         if (url.len == 0) url = std.mem.trim(u8, c.readOr(a, url_path), " \t\r\n");
         if (url.len == 0) url = (try butler.parseHome(a, c.readOr(a, try c.dataPath(a, "home.ini")))).url;
         if (url.len == 0) {
-            // asked: the address comes as a reply
+            // asked, once: the address comes as a reply
+            c.withdrawSetupItems(a, "setup address");
             _ = try c.addItem(.{ .kind = "setup", .run = "setup address", .conversation = conv, .title = "What is your Home Assistant's address?", .body = "What is your Home Assistant's address? Reply with it, like http://homeassistant.local:8123 (or mqtt://HOST:1883 for Zigbee2MQTT).\nIts token goes in a terminal where harness runs: harness secret add ha. Never send the token here.", .text = .answer, .expires = c.now() + 86400 });
             return "";
         }
@@ -19852,7 +19856,7 @@ pub const Core = struct {
     /// `commandIn`; `via`: where the owner sent it, for an item it answers.
     fn commandFrom(c: *Core, a: std.mem.Allocator, conv: []const u8, text: []const u8, via: inbox_mod.Via) ![]const u8 {
         var words = std.mem.tokenizeAny(u8, text, " \t");
-        const cmd = c.commandWord(words.next() orelse return "");
+        const cmd = c.commandWord(a, words.next() orelse return "");
         const rest = std.mem.trim(u8, words.rest(), " \t");
         // a token pasted into /setup is not kept, in the log either
         // nor a medication's name (Meds)
@@ -20069,21 +20073,23 @@ pub const Core = struct {
                 .failed => "Could not start the brief.",
             };
         }
+        // (the list's word with something after it means the one's: /task run X)
+        if (eql(u8, cmd, "/tasks") and rest.len > 0) return c.taskCommand(a, rest);
         if (eql(u8, cmd, "/tasks")) {
             var out: std.ArrayList(u8) = .empty;
             c.settings_mutex.lockUncancelable(c.io);
             defer c.settings_mutex.unlock(c.io);
             for (c.tasks) |tk| {
-                if (tk.every_minutes) |e| try out.print(a, "{s}: every {d}m", .{ tk.name, e }) else try out.print(a, "{s}: at {d:0>2}:{d:0>2}", .{ tk.name, tk.at_minutes.? / 60, tk.at_minutes.? % 60 });
+                if (tk.every_minutes) |e| try out.print(a, "{s}: every {s}", .{ tk.name, try triggers.fmtDuration(a, e * 60) }) else try out.print(a, "{s}: at {d:0>2}:{d:0>2}", .{ tk.name, tk.at_minutes.? / 60, tk.at_minutes.? % 60 });
                 const what = if (tk.say.len > 0) tk.say else if (tk.start.len > 0) try std.fmt.allocPrint(a, "starts workflow {s}", .{tk.start}) else tk.do;
                 try out.print(a, "{s}\n  {s}\n", .{ if (c.isPaused(tk.name)) " (paused)" else "", util.cut(what, 200) });
             }
             return if (out.items.len > 0) out.items else "No scheduled tasks. Add one with /task add NAME | every 15m | instruction";
         }
         if (eql(u8, cmd, "/task")) return c.taskCommand(a, rest);
-        if (eql(u8, cmd, "/triggers")) return c.triggersText(a);
+        if (eql(u8, cmd, "/triggers")) return if (rest.len == 0) c.triggersText(a) else c.triggerCommand(a, rest);
         if (eql(u8, cmd, "/trigger")) return c.triggerCommand(a, rest);
-        if (eql(u8, cmd, "/workflows")) return c.workflowsText(a);
+        if (eql(u8, cmd, "/workflows")) return if (rest.len == 0) c.workflowsText(a) else c.workflowCommand(a, rest, via);
         if (eql(u8, cmd, "/jobs")) return c.jobsText(a, null);
         if (eql(u8, cmd, "/job")) return c.jobCommand(a, rest);
         if (eql(u8, cmd, "/race")) return c.raceCommand(a, rest, via);
@@ -20111,7 +20117,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/changes")) return if (rest.len == 0) Changes.listCommand(c, a, conv) else c.changesCommand(a, rest);
         if (eql(u8, cmd, "/change")) return Changes.command(c, a, conv, rest);
         if (eql(u8, cmd, "/standing")) return Standing.command(c, a, conv);
-        if (eql(u8, cmd, "/goals")) return Goals.listCommand(c, a, conv);
+        if (eql(u8, cmd, "/goals")) return if (rest.len == 0) Goals.listCommand(c, a, conv) else Goals.command(c, a, conv, rest);
         if (eql(u8, cmd, "/goal")) return Goals.command(c, a, conv, rest);
         if (eql(u8, cmd, "/restore")) return c.restoreCommand(a, rest);
         if (eql(u8, cmd, "/undo")) return c.undoCommand(a, conv, rest);
@@ -23648,7 +23654,7 @@ pub const Core = struct {
         if (!control) c.deskOwner(conv, text, "desk");
         c.desk_written.store(true, .release);
         // a live session is started at this computer: the desk's window is
-        if (std.mem.eql(u8, text, "/live") or std.mem.startsWith(u8, text, "/live ")) {
+        if (std.ascii.startsWithIgnoreCase(text, "/live") and (text.len == 5 or text[5] == ' ')) {
             try c.log.write(.chat, c.convPrivate(conv), .{ .event = "command", .command = "/live", .args = std.mem.trim(u8, text["/live".len..], " \t") });
             const reply = try c.liveCommand(a, conv, std.mem.trim(u8, text["/live".len..], " \t"), .window);
             if (reply.len > 0) c.sayIn(conv, reply);
@@ -24289,7 +24295,7 @@ pub const Core = struct {
             try c.log.write(.task, false, .{ .name = name, .event = "resumed" });
             return "Resumed.";
         }
-        return "Use /task add, /task rm NAME or /task resume NAME.";
+        return "Use /task add, /task rm NAME or /task resume NAME; /trigger run NAME runs one now.";
     }
 
     fn noTask(a: std.mem.Allocator, name: []const u8) ![]const u8 {
@@ -48266,8 +48272,8 @@ const Manner = struct {
     }
 
     /// The answer writes persona.md (`preset: butler`, the address; the
-    /// owner's words kept), shown first; main stays main.
-    fn answer(c: *Core, a: std.mem.Allocator, run: []const u8, conv: []const u8, key: []const u8, words: ?[]const u8) !Core.SetupDone {
+    /// owner's words kept) and says so; /persona shows it. main stays main.
+    fn answer(c: *Core, a: std.mem.Allocator, run: []const u8, _: []const u8, key: []const u8, words: ?[]const u8) !Core.SetupDone {
         const then: Core.Offer = if (std.mem.eql(u8, run, "manner")) .next else .none;
         if (std.mem.eql(u8, key, "later")) return .{ .offer = then };
         const address: ?[]const u8 = if (std.mem.eql(u8, key, "text")) blk: {
@@ -48279,8 +48285,6 @@ const Manner = struct {
         p.personality = "alfie";
         p.address = address orelse "";
         const text = try persona_mod.fileText(a, p);
-        // shown, then written
-        c.sayIn(conv, try std.fmt.allocPrint(a, "persona.md:\n\n{s}", .{text}));
         try util.writeReplace(c.io, c.paths.persona, text);
         c.loadPersona();
         util.writeReplace(c.io, try c.setupPath(a, "manner"), "asked\n") catch {};
@@ -48840,9 +48844,9 @@ test "setup_offers_the_evening_and_the_butler" {
     try f.rec.waitFor("Not done: that isn't a name I can use: reply with a name (like Alex), or tap Plainly.");
     try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, f.core.paths.persona, .{}));
     try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "Alex", .reply_to = msg });
-    try f.rec.waitFor("Very well, Alex. I answer as your butler from your next message; /persona assistant goes back.");
-    // shown, then written: persona.md, and main answers as main
-    try t.expect(f.rec.indexOf("persona.md:\n\n---\npersonality: alfie\naddress: Alex\n---\n") < f.rec.indexOf("Very well, Alex."));
+    try f.rec.waitFor("Very well, Alex. I answer as your butler from your next message; /persona shows it, /persona plain goes back.");
+    // written, and main answers as main; the file itself is not posted
+    try t.expectEqual(0, f.rec.count("persona.md:"));
     try t.expectEqualStrings("---\npersonality: alfie\naddress: Alex\n---\n", fileText(&f, f.core.paths.persona));
     try t.expect(!f.core.defs.has("butler"));
     var buf: [agents_name_max]u8 = undefined;
@@ -48861,7 +48865,7 @@ test "the_butler_preset_asks_how_to_address_you_once" {
     try t.expectEqualStrings("", try f.core.command(a, "/setup butler"));
     try f.rec.waitFor("BUTTONS I can answer you here as a butler");
     try f.press("plain");
-    try f.rec.waitFor("Very well. I answer as your butler from your next message; /persona assistant goes back.");
+    try f.rec.waitFor("Very well. I answer as your butler from your next message; /persona shows it, /persona plain goes back.");
     try t.expectEqualStrings("---\npersonality: alfie\n---\n", fileText(&f, f.core.paths.persona));
     try t.expect(!f.core.defs.has("butler"));
     // one question: nothing more is offered after it, nor again
@@ -56426,6 +56430,56 @@ test "a_refused_task_or_topic_says_what_is_wrong_in_the_words_typed" {
     try t.expectEqualStrings("Added to the morning brief: news", try f.core.command(a, "/topic add news | feed http://localhost:1/news"));
     try expectHas(fileText(&f, f.core.paths.triggers), "topic = news | http://localhost:1/news\n");
     try expectHas(try f.core.command(a, "/topic add news | localhost"), "“localhost” is neither a feed's address nor a search");
+}
+
+test "a_command_does_what_its_words_say" {
+    var f: Fix = undefined;
+    try f.init("", "", "[quotes]\nevery = 360m\ndo = Look\n\n[half]\nevery = 30m\ndo = Look\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try setGoals(&f, zig_goal);
+    try setWorkflow(&f, "nap", "workflow nap\nstep rest\nwait 1h\nstep tell\nsay rested\n");
+    // a command's word in any letters
+    try t.expectEqualStrings(Core.help_text, try f.core.command(a, "/Help"));
+    try expectHas(try f.core.command(a, "/WORKFLOW nap"), "Harness reads it as:");
+    // the list's word with something after it: what the one's word does
+    try t.expectEqualStrings("Started nap#1.", try f.core.command(a, "/workflows run nap"));
+    try t.expectEqualStrings("Started nap#2.", try f.core.command(a, "/workflow run nap"));
+    try expectHas(try f.core.command(a, "/goals run nobody"), "nobody");
+    try expectNot(try f.core.command(a, "/goals run nobody"), "Keep me current");
+    try expectHas(try f.core.command(a, "/goals bogus words here"), "Use /goals, /goal NAME");
+    try expectHas(try f.core.command(a, "/tasks rm nobody"), "There is no task “nobody”.");
+    try expectHas(try f.core.command(a, "/tasks run quotes"), "/trigger run NAME runs one now.");
+    try expectHas(try f.core.command(a, "/triggers pause nobody"), "nobody");
+    // a time between runs, as /triggers says it
+    const tasks = try f.core.command(a, "/tasks");
+    try expectHas(tasks, "quotes: every 6 h\n");
+    try expectHas(tasks, "half: every 30 min\n");
+    // one event, not "1 events"
+    try expectHas(try f.core.command(a, "/case new Lost parcel"), "Lost parcel");
+    try expectHas(try f.core.command(a, "/case 1"), "Record: 1 event (");
+}
+
+test "setup_home_twice_asks_once" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const open = struct {
+        fn count(c: *Core) usize {
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            var n: usize = 0;
+            for (c.inbox.items.items) |it| if (it.status == .open and std.mem.eql(u8, it.kind, "setup")) {
+                n += 1;
+            };
+            return n;
+        }
+    }.count;
+    _ = try f.core.command(a, "/setup home");
+    try t.expectEqual(1, open(f.core));
+    _ = try f.core.command(a, "/setup home");
+    try t.expectEqual(1, open(f.core));
 }
 
 /// The id of the desk's last message in `conv` with buttons (5 s).

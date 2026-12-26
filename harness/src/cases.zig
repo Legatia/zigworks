@@ -706,7 +706,7 @@ pub fn page(a: Allocator, c: Case, env: Env, io: ?Io) ![]const u8 {
     for (c.guests) |g| try o.print(a, "Company agent: {s} ({s}) at {s}; {s}.\n", .{ g.company, g.server, g.url, if (g.key.len > 0) try std.fmt.allocPrint(a, "its answers are checked against its key {s}", .{g.key[0..16]}) else "it publishes no key, so its answers are not checked" });
     if (c.notes.len > 0) try o.appendSlice(a, "Notes (this case only):\n");
     for (c.notes) |n| try o.print(a, "- {s}, {s}: {s}\n", .{ try stampText(a, env, n.at), env.who(n.by), n.text });
-    try o.print(a, "Record: {d} events (harness case {d} record writes it signed).\n", .{ c.events.len, c.id });
+    try o.print(a, "Record: {d} event{s} (harness case {d} record writes it signed).\n", .{ c.events.len, if (c.events.len == 1) "" else "s", c.id });
     if (c.state.final()) try o.print(a, "/case {d} rm removes it.", .{c.id}) else try o.print(a, "/case {d} close OUTCOME ends it; /case {d} cancel stops it.", .{ c.id, c.id });
     return o.items;
 }
@@ -2123,7 +2123,7 @@ pub fn verifyRecord(a: Allocator, io: Io, text_in: []const u8, given: ?[32]u8) !
     if (parsed == null or parsed.?.id != id) {
         ok = false;
         try o.appendSlice(a, "Case: FAILED: its case_text is not case it names.\n");
-    } else try o.print(a, "Case: {d}, {s}; {d} events, {d} documents.\n", .{ id, parsed.?.title, parsed.?.events.len, parsed.?.docs.len });
+    } else try o.print(a, "Case: {d}, {s}; {d} event{s}, {d} document{s}.\n", .{ id, parsed.?.title, parsed.?.events.len, if (parsed.?.events.len == 1) "" else "s", parsed.?.docs.len, if (parsed.?.docs.len == 1) "" else "s" });
     for (docs.items) |d| try o.print(a, "Document {s}: {s} when the record was issued.\n", .{ d[0], d[2] });
     for (rtexts.items, receipts.items) |rt, r| {
         const got = receipt.verify(a, io, rt, use, null) catch receipt.Checked{ .ok = false, .text = "" };

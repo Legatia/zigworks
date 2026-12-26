@@ -578,9 +578,9 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
 setup asks once: "I can answer you here as a butler: courteous, brief and
 discreet. How shall I address you? Reply with the name or title you like
 (Sam, Mr Nowak), or tap Plainly." [Plainly] [Not now]. Your answer
-shows `persona.md` (`personality: alfie` and the address; [Persona](agents.md#persona)),
-then writes it; `main` keeps answering, in its butler's manner, from your
-next message (`/persona plain` goes back). `main` gives no medical
+writes `persona.md` (`personality: alfie` and the address; [Persona](agents.md#persona));
+`/persona` shows it. `main` keeps answering, in its butler's manner, from
+your next message (`/persona plain` goes back). `main` gives no medical
 advice, whatever the persona.
 
 ## Birthdays
