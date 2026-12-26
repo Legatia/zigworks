@@ -441,8 +441,8 @@ reminder still comes at 00:15 when harness starts then.
   every time, whatever the rules.
 - **What is kept:** the workflow and its `triggers.ini` sections, each
   reminder's instance in `state/workflows/med-N/`, and its inbox item. The
-  log never names a medication: `/med`'s line keeps its first word ("add
-  (withheld)"), the `med` lines (kind `config`) carry a count, the workflow
+  log never names a medication: the line of `/med` or `/meds` keeps its
+  first word ("add (withheld)"), the `med` lines (kind `config`) carry a count, the workflow
   and its schedules are `med-N`, and `private yes` keeps the reminder's text
   out of the log and the journal (the inbox keeps it only while the
   reminder is open). A message of yours that names one is logged as any

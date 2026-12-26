@@ -17012,28 +17012,46 @@ pub const Core = struct {
         return out.items;
     }
 
+    /// `/workflow`'s words, read once for both: what the command does, and
+    /// what the log keeps of them (workflowLoggedArgs).
+    const WfWords = union(enum) {
+        usage,
+        start: struct { name: []const u8, text: []const u8 },
+        stop: []const u8,
+        again: []const u8,
+        rm: []const u8,
+        show: []const u8,
+
+        fn of(rest_in: []const u8) WfWords {
+            const rest = std.mem.trim(u8, rest_in, " \t\r\n");
+            const sp = std.mem.indexOfAny(u8, rest, " \t") orelse rest.len;
+            const word = rest[0..sp];
+            const arg = std.mem.trim(u8, rest[sp..], " \t");
+            const eql = std.mem.eql;
+            if (word.len == 0) return .usage;
+            // (as /goal and /trigger say it; "run" alone may be a workflow's name)
+            if (eql(u8, word, "start") or (eql(u8, word, "run") and arg.len > 0)) {
+                if (arg.len == 0) return .usage;
+                const nsp = std.mem.indexOfAny(u8, arg, " \t\r\n") orelse arg.len;
+                return .{ .start = .{ .name = arg[0..nsp], .text = std.mem.trim(u8, arg[nsp..], " \t\r\n") } };
+            }
+            if (eql(u8, word, "stop")) return if (arg.len == 0) .usage else .{ .stop = arg };
+            if (eql(u8, word, "resume")) return if (arg.len == 0) .usage else .{ .again = arg };
+            if (eql(u8, word, "rm")) return if (arg.len == 0) .usage else .{ .rm = arg };
+            return if (arg.len > 0) .usage else .{ .show = word };
+        }
+    };
+
     /// `/workflow start|stop|resume|rm …`, or `/workflow NAME[#N]`.
     fn workflowCommand(c: *Core, a: std.mem.Allocator, rest: []const u8, via: inbox_mod.Via) ![]const u8 {
-        const usage = "Use /workflow NAME or NAME#N, /workflow start NAME [text], /workflow stop NAME#N or NAME, /workflow resume NAME#N, /workflow rm NAME.";
-        if (rest.len == 0) return usage;
-        const sp = std.mem.indexOfAny(u8, rest, " \t") orelse rest.len;
-        const word = rest[0..sp];
-        const arg = std.mem.trim(u8, rest[sp..], " \t");
-        const eql = std.mem.eql;
-        // (as /goal and /trigger say it; "run" alone may be a workflow's name)
-        if (eql(u8, word, "start") or (eql(u8, word, "run") and arg.len > 0)) {
-            if (arg.len == 0) return usage;
-            const nsp = std.mem.indexOfAny(u8, arg, " \t\r\n") orelse arg.len;
-            const name = arg[0..nsp];
-            const text = std.mem.trim(u8, arg[nsp..], " \t\r\n");
-            return c.startText(a, name, try c.startInstance(a, name, .{ .at = c.now(), .by = "owner", .input = text }));
-        }
-        if (eql(u8, word, "stop")) return if (arg.len == 0) usage else c.stopInstances(a, arg, "owner");
-        if (eql(u8, word, "resume")) return if (arg.len == 0) usage else c.resumeInstance(a, arg, via);
-        if (eql(u8, word, "rm")) return if (arg.len == 0) usage else c.removeWorkflow(a, arg, "owner");
-        if (arg.len > 0) return usage;
-        if (std.mem.indexOfScalar(u8, word, '#') != null) return c.instanceShow(a, word);
-        return c.workflowShow(a, word);
+        return switch (WfWords.of(rest)) {
+            .usage => "Use /workflow NAME or NAME#N, /workflow start NAME [text], /workflow stop NAME#N or NAME, /workflow resume NAME#N, /workflow rm NAME.",
+            .start => |x| c.startText(a, x.name, try c.startInstance(a, x.name, .{ .at = c.now(), .by = "owner", .input = x.text })),
+            .stop => |x| c.stopInstances(a, x, "owner"),
+            .again => |x| c.resumeInstance(a, x, via),
+            .rm => |x| c.removeWorkflow(a, x, "owner"),
+            .show => |x| if (std.mem.indexOfScalar(u8, x, '#') != null) c.instanceShow(a, x) else c.workflowShow(a, x),
+        };
     }
 
     // ---- workflows: the tool's desk ----
@@ -19992,23 +20010,26 @@ pub const Core = struct {
         return c.commandFrom(a, "main", text, .terminal);
     }
 
-    /// `/workflow`'s words as the log keeps them: a start's text is left
-    /// out when the workflow has a `private yes` step (its text may hold
-    /// `{input}`).
+    /// `/workflow`'s words as the log keeps them, by what they do (WfWords):
+    /// a start's text is left out unless the workflow is known and has no
+    /// `private yes` step (its text may hold `{input}`), and so is what
+    /// follows a word where no more than a name belongs.
     fn workflowLoggedArgs(c: *Core, a: std.mem.Allocator, rest: []const u8) []const u8 {
-        var words = std.mem.tokenizeAny(u8, rest, " \t\r\n");
-        if (!std.mem.eql(u8, words.next() orelse "", "start")) return rest;
-        const name = words.next() orelse return rest;
-        if (std.mem.trim(u8, words.rest(), " \t\r\n").len == 0) return rest;
-        const private = blk: {
-            c.settings_mutex.lockUncancelable(c.io);
-            defer c.settings_mutex.unlock(c.io);
-            for (c.wf_defs) |w| if (std.mem.eql(u8, w.name, name)) {
-                for (w.steps) |s| if (s.private) break :blk true;
-            };
-            break :blk false;
+        const name = switch (WfWords.of(rest)) {
+            .start => |x| blk: {
+                if (x.text.len == 0) return rest;
+                c.settings_mutex.lockUncancelable(c.io);
+                defer c.settings_mutex.unlock(c.io);
+                for (c.wf_defs) |w| if (std.mem.eql(u8, w.name, x.name)) {
+                    for (w.steps) |s| if (s.private) break :blk x.name;
+                    return rest;
+                };
+                break :blk x.name;
+            },
+            .stop, .again, .rm => |x| if (std.mem.indexOfAny(u8, x, " \t\r\n") == null) return rest else return "(withheld)",
+            .show => return rest,
+            .usage => return if (std.mem.indexOfAny(u8, rest, " \t\r\n") == null) rest else "(withheld)",
         };
-        if (!private) return rest;
         return std.fmt.allocPrint(a, "start {s} (withheld)", .{name}) catch "start (withheld)";
     }
 
@@ -20024,7 +20045,7 @@ pub const Core = struct {
         const rest = std.mem.trim(u8, words.rest(), " \t");
         // a token pasted into /setup is not kept, in the log either
         // nor a medication's name (Meds)
-        const logged = if (std.mem.eql(u8, cmd, "/setup") and butler.anyTokenLike(rest)) "(withheld: it looks like a token)" else if (std.mem.eql(u8, cmd, "/med")) meds_mod.loggedArgs(rest) else if (std.mem.eql(u8, cmd, "/workflow")) c.workflowLoggedArgs(a, rest) else rest;
+        const logged = if (std.mem.eql(u8, cmd, "/setup") and butler.anyTokenLike(rest)) "(withheld: it looks like a token)" else if (std.mem.eql(u8, cmd, "/med") or std.mem.eql(u8, cmd, "/meds")) meds_mod.loggedArgs(rest) else if (std.mem.eql(u8, cmd, "/workflow") or std.mem.eql(u8, cmd, "/workflows")) c.workflowLoggedArgs(a, rest) else rest;
         try c.log.write(.chat, c.convPrivate(conv), .{ .event = "command", .command = cmd, .args = logged });
         const eql = std.mem.eql;
         if (eql(u8, cmd, "/help") or eql(u8, cmd, "/start")) return help_text;
@@ -37103,6 +37124,26 @@ test "a_private_reminder_keeps_its_text_out_of_the_log" {
     try expectHas(lt, "\"command\":\"/workflow\",\"args\":\"start pills (withheld)\"");
     // its value is done, never its text (the state keeps {input} itself)
     try t.expectEqualStrings("done", jv.str(jv.get(jv.parse(a, (try instState(&f, "pills#1")).values), "take")).?);
+    // every way to start it, and what only looks like one
+    for ([_][]const u8{ "/workflow run pills Take the green pill.", "/workflows run pills Take the green pill.", "/Workflows start pills Take the green pill." }) |cmd| {
+        const said = try f.core.command(a, cmd);
+        try expectHas(said, "pills#");
+    }
+    for ([_][]const u8{ "/workflow Start pills Take the green pill.", "/workflow pills Take the green pill.", "/workflow start pils Take the green pill.", "/workflow stop pills Take the green pill.", "/meds add green pill at 08:00" }) |cmd|
+        _ = try f.core.command(a, cmd);
+    const lt2 = try logText(&f);
+    if (std.mem.indexOf(u8, lt2, "green pill")) |at| {
+        std.debug.print("the log holds the private text:\n{s}\n", .{lt2[std.mem.lastIndexOfScalar(u8, lt2[0..at], '\n') orelse 0 .. std.mem.indexOfScalarPos(u8, lt2, at, '\n') orelse lt2.len]});
+        return error.TestUnexpectedResult;
+    }
+    try t.expectEqual(4, std.mem.count(u8, lt2, "\"args\":\"start pills (withheld)\""));
+    try expectHas(lt2, "\"args\":\"start pils (withheld)\"");
+    try expectHas(lt2, "\"command\":\"/meds\",\"args\":\"add (withheld)\"");
+    // names alone stay
+    _ = try f.core.command(a, "/workflow stop pills");
+    _ = try f.core.command(a, "/workflows pills");
+    try expectHas(try logText(&f), "\"args\":\"stop pills\"");
+    try expectHas(try logText(&f), "\"command\":\"/workflows\",\"args\":\"pills\"");
 }
 
 test "a_reminder_survives_a_restart_without_saying_anything_twice" {

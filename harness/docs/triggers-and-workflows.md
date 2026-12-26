@@ -372,7 +372,8 @@ otherwise), `goto STEP` and `end`.
   no alert: no "I'm on it", no escalation. `private yes` keeps its text
   out of the log (its gate and inbox lines hold a mark, its journal and
   step lines the value only; its instance's start line and the
-  `/workflow start` line leave out the start's text). Each showing and
+  line of the command that started it, however it was spelled, leave out
+  the start's text). Each showing and
   each member told is counted in the instance's state before it is
   sent, so a restart says nothing twice. Refused when read: `remind` in
   an `urgent yes` workflow; `button`, `again`, `tell`, `ring` or

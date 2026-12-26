@@ -254,6 +254,9 @@ under `harness-vVERSION`.
 - A mail sign-in's renewed token reaches mailmcp as soon as nothing runs.
   One renewed while a turn went on never did: mail stopped for up to an
   hour, and the next change made to a settings file by hand wasn't told.
+- The text a private workflow is started with stays out of the log however
+  the start is typed: `/workflow run`, `/workflows start` and `/workflows
+  run` left it there. So does the medicine in `/meds add`.
 - The floating window you close stays closed when harness can't save that;
   the desk says "Not changed" instead of nothing.
 - In the setup pages the reason beside a field goes once you change that
