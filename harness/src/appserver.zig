@@ -4166,7 +4166,7 @@ test "a_live_session_on_the_desk_covers_nothing_and_moves_nothing" {
     try expectHas(css, ":root[data-avatar=\"small\"] .card .state:has(+ .line1[hidden]) { max-width: none; }");
     // nor is it in the top bar, in the narrowest window
     const narrow = std.mem.indexOf(u8, css, "@media (max-width: 360px) {").?;
-    try expectHas(css[narrow..], "  .live, .top.live-on { column-gap: 4px; }");
+    try expectHas(css[narrow..], "  .live { column-gap: 8px; }\n  .top.live-on { column-gap: 4px; }");
     // one order there and in the card: until, paused, dry run; a narrow window has the last two in a row of their own
     try expectHas(html, "<span class=\"live-until\" id=\"liveUntil\"></span></span><span class=\"live-how\" hidden>");
     try expectHas(js, "[l.paused ? \"paused\" : \"\", l.dry ? \"dry run\" : \"\"]");

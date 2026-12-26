@@ -3257,12 +3257,17 @@ let carried = null;
 let sideAt = 0;
 const controls = (box) => [...box.querySelectorAll(".choices button, .choices input, .said .away")];
 const boxesOf = (list, it) => [...list.querySelectorAll(".item")].filter((x) => keyOf(x.it) === keyOf(it));
-// (the browser may have let go of a control that isn't drawn any more just
-// before the page hears of its new layout)
-let lastOn = null;
-let lostAt = 0;
-addEventListener("focusin", (e) => { lastOn = e.target; lostAt = Infinity; }, true);
-addEventListener("focusout", (e) => { lostAt = e.target.getClientRects().length ? 0 : performance.now(); }, true);
+// (the browser may let go of a control that the new layout doesn't draw
+// before the page hears of that layout, by as much as a slow frame: `lost`)
+const narrow = matchMedia("(max-width: 900px)");
+let wasNarrow = narrow.matches; // what the page has heard of
+let lost = null;
+addEventListener("focusin", () => { lost = null; }, true);
+addEventListener("focusout", (e) => { lost = narrow.matches !== wasNarrow && !e.target.getClientRects().length ? e.target : null; }, true);
+// (there and back within that frame: it never hears of it)
+addEventListener("resize", () => {
+  if (lost && document.activeElement === document.body && lost.getClientRects().length) carry(lost);
+});
 /** The page's new layout takes the focus to `to`: it is in view, the caret where it was in its words, and its row is held as one that moved. */
 function carry(to, caret) {
   const row = to.closest(".choices");
@@ -3272,9 +3277,11 @@ function carry(to, caret) {
   toSpot();
   if (row) holdMoved(row, S.drawn);
 }
-matchMedia("(max-width: 900px)").addEventListener("change", (e) => {
+narrow.addEventListener("change", (e) => {
   const on = document.activeElement;
-  const had = on && on !== document.body ? on : performance.now() - lostAt < 500 ? lastOn : null;
+  const had = on && on !== document.body ? on : lost;
+  wasNarrow = e.matches;
+  lost = null;
   const box = had && had.closest("#needs .item, #log .item");
   const nth = box ? controls(box).indexOf(had) : -1;
   const caret = nth >= 0 && had.matches("input") ? [had.selectionStart, had.selectionEnd, had.selectionDirection] : null;
