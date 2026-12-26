@@ -30939,7 +30939,7 @@ test "chat_turns_are_started_by_the_owner_and_tasks_by_their_schedule" {
         "\"run\":\"task disk\",\"by\":\"schedule:disk\",\"agent\":\"main\",\"text\":\"Check the disk.\"",
         // nobody can answer a run a schedule started
         "\"run\":\"task disk\",\"agent\":\"main\",\"tool\":\"shell\",\"decision\":\"deny\",\"why\":\"no one to ask in a scheduled run\"",
-        "\"run\":\"chat\",\"by\":\"owner\",\"agent\":\"main\",\"text\":\"hello\"",
+        "\"run\":\"chat\",\"by\":\"owner\",\"agent\":\"main\",\"via\":\"telegram\",\"text\":\"hello\"",
     }) |want| {
         if (std.mem.indexOf(u8, lt, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, lt });
         try t.expect(std.mem.indexOf(u8, lt, want) != null);
