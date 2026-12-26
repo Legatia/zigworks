@@ -102,8 +102,8 @@ under `harness-vVERSION`.
   nothing: words for a question that closed in the meantime, or sent as an
   approval opened, are back in the field ("Not sent: a question waits
   here. Read it first."). They were a message, or denied the approval unseen.
-  After "Not sent" a second Enter answers or denies only once the line has
-  said so for half a second.
+  For half a second after "Not sent", whatever the reason, and once harness
+  is there again after it was gone, a second Enter answers or denies nothing.
   After a lost reply the line says at once what the words, back in the
   field, still answer; with more written under them they are a message.
 - A message sent on the desk while a run waits for your answer says so:

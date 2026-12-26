@@ -979,6 +979,8 @@ function setLink(to, why) {
       offs(r.parentNode);
       if (to === "ok") hold(r, true);
     }
+    // (nor may an Enter in the message field land on what waits for words)
+    if (to === "ok") meantAnew(true);
   }
   // (that it isn't answering no longer holds, wherever it is said)
   if (to === "out" && was !== "out") {
@@ -3586,6 +3588,9 @@ function unsent(conv, text, why) {
     const d = putBack(text, f.value, fieldHead);
     fieldHead = d.head;
     const since = !!f.value;
+    // (they are back under a line that says what they do now: an Enter on its
+    // way isn't for that, whatever opened while they were gone)
+    meantAnew(true);
     setField(d.text);
     // the caret stays in what is being typed
     if (typing && since) f.setSelectionRange(...sel.map((n) => (n < d.at ? n : n + text.length + 1)));
@@ -4030,9 +4035,6 @@ async function sendMessage() {
     unsent(mine.conv, text, out ? "" : err.message);
     if (out) setLink("out");
     unmade = err.status === 409;
-    // (the words are back under a line that says what they do now: an Enter
-    // on its way to the refused ones isn't for that)
-    if (unmade) meantAnew(true);
   }
   // (still open by the facts read after it: it is answered as before. Refused:
   // something opened or closed that the page didn't know of)

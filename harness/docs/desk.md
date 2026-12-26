@@ -240,9 +240,11 @@ What is sent does what that line said, or nothing. When the question closed
 in the meantime, or an approval opened just before you sent, the words are
 back in the field with the reason: "Not sent: that question is closed.",
 "Not sent: another question waits too. Answer it on its card.", "Not sent: a
-question waits here. Read it first." From then the words answer or deny
-only once the line over the field has said so for half a second: a second
-Enter right after the refusal does neither. Words whose reply was lost, sent
+question waits here. Read it first." For half a second from then the words
+answer or deny nothing: a second Enter right after the refusal does neither.
+The same goes for words that are back for another reason (harness wasn't
+there, the page was loaded again), and once harness is there again after it
+was gone. Words whose reply was lost, sent
 again as they were, are still for the question they were for, and the line
 says so while nothing else waits beside it; with more written under them they
 are a message. An app or another
