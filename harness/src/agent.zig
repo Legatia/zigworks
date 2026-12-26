@@ -1346,6 +1346,9 @@ pub const Run = struct {
     rid: u64 = 0,
     /// The id of the run that delegated this one.
     parent_rid: ?u64 = null,
+    /// The log's line that had its message while it waited in line, for the
+    /// next first line; 0: none.
+    queued: u64 = 0,
     extra_instructions: []const u8 = "",
     /// How the agent talks (persona.zig's block): after the definition's
     /// body, before harness's own lines; "": none (helpers never get one).
@@ -1703,10 +1706,14 @@ pub const Run = struct {
             .started_by = if (first and r.by_hand) "owner" else null,
             .agent = if (first or kind == .gate or kind == .tool) r.who.agent else null,
             .parent = if (first) r.parent_rid else null,
+            .queued = if (first) r.queued else 0,
             .outside = sp.shown,
             .outside_more = sp.more,
         }, fields);
-        if (first) r.rid = seq;
+        if (first) {
+            r.rid = seq;
+            r.queued = 0;
+        }
         if (kind == .gate) r.last_gate = seq;
     }
 

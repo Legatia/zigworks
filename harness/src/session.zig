@@ -329,6 +329,46 @@ pub fn runsText(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
     return out.items;
 }
 
+/// The seqs of the lines in the log `text` whose words another line has: a
+/// message's while it waited in line (kind `chat`, event `queued`), which
+/// its turn's first line, or the line it was changed in, names. `coming`:
+/// also those of the messages that still wait, whose turn's line is to come.
+pub fn repeated(a: std.mem.Allocator, text: []const u8, coming: bool) ![]const u64 {
+    const eql = std.mem.eql;
+    var out: std.ArrayList(u64) = .empty;
+    var waits: std.ArrayList(u64) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| {
+        if (std.mem.indexOf(u8, l, "\"queued\"") == null and std.mem.indexOf(u8, l, "\"event\":\"start\"") == null) continue;
+        const v = jv.parse(a, l) orelse continue;
+        const kind = jv.str(jv.get(v, "kind")) orelse continue;
+        const ev = jv.str(jv.get(v, "event")) orelse "";
+        // harness started: what waited before never runs
+        if (eql(u8, kind, "config") and eql(u8, ev, "start")) waits.clearRetainingCapacity();
+        if (!eql(u8, kind, "turn") and !eql(u8, kind, "chat")) continue;
+        if (jv.int(jv.get(v, "queued"))) |n| {
+            const was: u64 = @intCast(@max(0, n));
+            if (std.mem.indexOfScalar(u64, waits.items, was)) |i| _ = waits.orderedRemove(i);
+            if (!eql(u8, ev, "dropped")) try out.append(a, was);
+        }
+        if (eql(u8, kind, "chat") and eql(u8, ev, "queued")) try waits.append(a, seqOf(l) orelse continue);
+    }
+    if (coming) try out.appendSlice(a, waits.items);
+    return out.items;
+}
+
+/// The log's last `n` lines, each as it is, without those `repeated` has
+/// (`harness log tail`).
+pub fn lastLines(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
+    const again = try repeated(a, text, false);
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    while (it.next()) |l| if (std.mem.indexOfScalar(u64, again, seqOf(l) orelse 0) == null) try lines.append(a, l);
+    var out: std.ArrayList(u8) = .empty;
+    for (lines.items[lines.items.len -| n ..]) |l| try out.print(a, "{s}\n", .{l});
+    return out.items;
+}
+
 /// The lines of run `rid` and of the helpers it delegated, as they are.
 pub fn raw(a: std.mem.Allocator, text: []const u8, rid: u64) ![]const u8 {
     const lines = try parse(a, text);

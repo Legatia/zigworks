@@ -177,7 +177,9 @@ after a restart its history starts empty and the desk says so. A message
 that harness never answered, because it stopped or was ended, has a line
 under it after the restart: "Not answered: harness stopped.", or "Not
 answered: harness stopped before you answered." where a question was open.
-What you stopped yourself has none. An open
+A message that still waited in line is there too, with the first line under
+it; only a voice note that waited is not, since it has no words yet. What
+you stopped yourself has no such line. An open
 page keeps up to 200 while you read further up; where older ones are left
 out it says "Earlier messages aren't shown." The
 microphone ("Record a message") shows when `[voice]` is set: what you say

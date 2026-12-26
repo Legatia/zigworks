@@ -153,7 +153,12 @@ pub const Log = struct {
     /// `to`, `event`, `instance`, `step`) are stored as their size and
     /// keyed hash only.
     pub fn write(l: *Log, kind: Kind, private: bool, fields: anytype) !void {
-        _ = try l.writeLine(kind, private, null, fields);
+        _ = try l.writeSeq(kind, private, fields);
+    }
+
+    /// `write`; returns the line's seq, for a later line to name it.
+    pub fn writeSeq(l: *Log, kind: Kind, private: bool, fields: anytype) !u64 {
+        return l.writeLine(kind, private, null, fields);
     }
 
     /// Appends one line of a run: `rid`, its `conversation` when `tag` has
@@ -197,6 +202,7 @@ pub const Log = struct {
                 try value(&line, gpa, "agent", a, ctx);
             }
             if (tg.parent) |p| try line.print(gpa, ",\"parent\":{d}", .{p});
+            if (tg.queued != 0) try line.print(gpa, ",\"queued\":{d}", .{tg.queued});
         }
         inline for (info.field_names) |name| {
             try line.print(gpa, ",\"{s}\":", .{name});
@@ -238,6 +244,9 @@ pub const Tag = struct {
     agent: ?[]const u8 = null,
     /// The id of the run that delegated this one (its first line).
     parent: ?u64 = null,
+    /// The line (kind `chat`, event `queued`) that had its message while it
+    /// waited in line (its first line); 0: it did not wait.
+    queued: u64 = 0,
     /// The conversation the run reports to (every line; gap 4).
     conversation: ?[]const u8 = null,
     /// A gate line's outside text: up to three sources its conversation

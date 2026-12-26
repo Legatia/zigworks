@@ -3384,10 +3384,7 @@ fn logCmd(app: *App, args: []const []const u8) !Exit {
             complain("can't read {s}: {s}", .{ p.log, @errorName(e) });
             return .failed;
         };
-        var lines: std.ArrayList([]const u8) = .empty;
-        var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
-        while (it.next()) |l| try lines.append(app.arena, l);
-        for (lines.items[lines.items.len -| n ..]) |l| try outPrint(app.io, "{s}\n", .{l});
+        try outAll(app.io, try session.lastLines(app.arena, text, n));
         return .ok;
     }
     if (args.len >= 1 and eql(args[0], "runs")) {

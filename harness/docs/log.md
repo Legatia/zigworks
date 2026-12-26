@@ -13,6 +13,12 @@ parent's), its definition, `agent` (`main`, `helper` or another), and for a
 helper `parent`, the rid of the run that delegated it; gate and tool
 lines carry `agent` too, a `shell` call that names `dir` carries it on
 both, and tool lines carry the output's whole size, `bytes`.
+A message that waits in line has a line of kind `chat` of its own,
+`queued` (`conversation`, `text`; none in a private conversation): the
+first line of its turn has its words again and names that line's `seq` as
+`queued`, as does the line it is changed in, and `dropped`, written when
+you stop it first. `harness log tail` and the Log app then show the later
+line only; the file keeps both.
 A post is a line of kind `send`: `to`, `event` (`sent`, `refused`,
 `held`, `kept`, `failed`), `bytes`, `tag` (what stands in front of the
 text, "[check]"), `text`, `files`, `buttons`, `final`, `implicit`,

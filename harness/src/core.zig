@@ -895,6 +895,8 @@ const Queued = struct {
     /// A prompt of the owner's editor (acpserve.zig): told when its turn
     /// is over or dropped.
     acp: ?*acpserve.Wait = null,
+    /// The log's line that has it while it waits (`traceQueued`); 0: none.
+    traced: u64 = 0,
 
     fn deinit(q: Queued, gpa: std.mem.Allocator) void {
         if (q.acp) |w| w.finish();
@@ -5235,6 +5237,7 @@ pub const Core = struct {
                         const new = try c.gpa.dupe(u8, text);
                         c.gpa.free(q.text);
                         q.text = new;
+                        if (q.traced != 0 and !private) c.traceQueued(q);
                         how = .changed;
                         break;
                     };
@@ -5466,12 +5469,12 @@ pub const Core = struct {
         const text = heard orelse return;
         if (flag.load(.acquire)) return;
         // someone else's voice the owner forwarded: their words, a turn
-        if (forwarded) return c.chatTurnWith(conv, agent_name, text, voice_context, true, said_private, false, null, false);
+        if (forwarded) return c.chatTurnWith(conv, agent_name, text, voice_context, true, said_private, false, null, false, 0);
         // a phrase said aloud starts its workflow, as typed (Ruling 2)
         if (c.phraseStart(conv, text)) return;
         // and a plain command of a live session is done at once, as typed
         if (c.liveInstant(conv, text)) return;
-        c.chatTurnWith(conv, agent_name, text, voice_context, false, said_private, false, null, true);
+        c.chatTurnWith(conv, agent_name, text, voice_context, false, said_private, false, null, true, 0);
     }
 
     /// Fetches voice note `note` and transcribes it for `conv`: the
@@ -7971,7 +7974,7 @@ pub const Core = struct {
             if (c.popQueue()) |item| {
                 defer item.deinit(c.gpa);
                 defer c.turnDone(item.conv);
-                if (item.mail != null) c.mailTurn(item) else if (item.member) |name| c.memberTurn(item.conv, name, item.text, item.private, item.own) else if (item.voice) |note| c.voiceTurn(item.conv, item.agent, note, item.forwarded, item.private) else c.chatTurnWith(item.conv, item.agent, item.text, item.note, item.forwarded, item.private, item.job, item.acp, item.own);
+                if (item.mail != null) c.mailTurn(item) else if (item.member) |name| c.memberTurn(item.conv, name, item.text, item.private, item.own) else if (item.voice) |note| c.voiceTurn(item.conv, item.agent, note, item.forwarded, item.private) else c.chatTurnWith(item.conv, item.agent, item.text, item.note, item.forwarded, item.private, item.job, item.acp, item.own, item.traced);
                 continue;
             }
             c.idleWait();
@@ -7981,6 +7984,9 @@ pub const Core = struct {
     /// Puts `item` on the worker's queue and wakes the worker. True when it
     /// waits behind other work.
     fn enqueue(c: *Core, item: Queued) !bool {
+        // the desk's chat has it, as the owner typed it (looked up before
+        // the queue is locked)
+        const shown = item.member == null and item.mail == null and item.voice == null and item.acp == null and !item.job and !item.private and c.deskShows(item.conv);
         c.queue_mutex.lockUncancelable(c.io);
         defer c.queue_mutex.unlock(c.io);
         try c.queue.append(c.gpa, item);
@@ -7989,7 +7995,32 @@ pub const Core = struct {
         // waits when it can't start now (its conversation's turn runs, or
         // there is no room)
         const at = c.nextTakeable();
-        return at == null or at.? != c.queue.items.len - 1;
+        const last = c.queue.items.len - 1;
+        const waits = at == null or at.? != last;
+        if (waits and shown) c.traceQueued(&c.queue.items[last]);
+        return waits;
+    }
+
+    /// Under queue_mutex: message `q`, which waits, goes into the log as it
+    /// reads now, so the desk's chat has it after a stop (deskFill). Its
+    /// turn's first line names this one, and so does the next one here when
+    /// its text is changed.
+    fn traceQueued(c: *Core, q: *Queued) void {
+        const was = q.traced;
+        q.traced = (if (was == 0)
+            c.log.writeSeq(.chat, false, .{ .event = "queued", .conversation = q.conv, .text = q.text })
+        else
+            c.log.writeSeq(.chat, false, .{ .event = "queued", .conversation = q.conv, .queued = was, .text = q.text })) catch was;
+    }
+
+    /// Under queue_mutex: `q`, taken off the queue, never runs. The log says
+    /// so when the owner stopped it; what a stop of harness's own left is
+    /// not answered (deskFill).
+    fn dropQueued(c: *Core, q: Queued) void {
+        // an edit of its message comes after it
+        c.msg_turns.dropped(q.conv.ptr);
+        if (q.traced != 0 and !c.quitting.load(.acquire)) c.log.write(.chat, false, .{ .event = "dropped", .queued = q.traced }) catch {};
+        q.deinit(c.gpa);
     }
 
     /// The worker's sleep: until a message is queued, the servers are back
@@ -9567,7 +9598,7 @@ pub const Core = struct {
     /// block. Its posts carry `[NAME]` when another definition answers in
     /// that conversation (`/ask NAME`).
     fn chatTurnAs(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8) void {
-        c.chatTurnWith(conv, agent_name, text, note, false, false, false, null, false);
+        c.chatTurnWith(conv, agent_name, text, note, false, false, false, null, false, 0);
     }
 
     /// `chatTurnAs`; `forwarded`: the message is someone else's words the
@@ -9576,7 +9607,8 @@ pub const Core = struct {
     /// when the message came, so its turn is, whatever the switch says now.
     /// `editor`: an editor's prompt, whose stop flag the turn takes.
     /// `own_words`: what the owner typed or said to harness, nothing added.
-    fn chatTurnWith(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, forwarded: bool, said_private: bool, from_job: bool, editor: ?*acpserve.Wait, own_words: bool) void {
+    /// `queued`: the log's line it had while it waited in line (0: none).
+    fn chatTurnWith(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, forwarded: bool, said_private: bool, from_job: bool, editor: ?*acpserve.Wait, own_words: bool, queued: u64) void {
         if (editor) |w| w.started.store(true, .release);
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
@@ -9625,6 +9657,7 @@ pub const Core = struct {
         var run = c.runIn(if (def_client) |*dc| dc else usual, "chat", .{ .agent = def.name }, conv, flag);
         run.private = run.private or said_private;
         run.own_words = own_words;
+        run.queued = queued;
         run.made = &made;
         run.useDefinition(def);
         run.holds_place = true;
@@ -10887,11 +10920,7 @@ pub const Core = struct {
         {
             c.queue_mutex.lockUncancelable(c.io);
             defer c.queue_mutex.unlock(c.io);
-            for (c.queue.items) |q| {
-                // its message's turn will never run: an edit of it comes after
-                c.msg_turns.dropped(q.conv.ptr);
-                q.deinit(c.gpa);
-            }
+            for (c.queue.items) |q| c.dropQueued(q);
             dropped = c.queue.items.len;
             c.queue.clearRetainingCapacity();
         }
@@ -10934,8 +10963,7 @@ pub const Core = struct {
                     i += 1;
                     continue;
                 }
-                c.msg_turns.dropped(c.queue.items[i].conv.ptr);
-                c.queue.orderedRemove(i).deinit(c.gpa);
+                c.dropQueued(c.queue.orderedRemove(i));
                 dropped += 1;
             }
         }
@@ -21739,8 +21767,10 @@ pub const Core = struct {
     /// the log's lines in `text` after seq `after`, the newest `limit` of
     /// them, each as it is in the log (its `time` is UTC) but for its run's
     /// title and who started it (`session.titled`), and harness's zone to
-    /// show it in (`clockJson`).
+    /// show it in (`clockJson`). A message that waited in line comes with
+    /// its turn, not before it too (`session.repeated`).
     fn linesJson(c: *Core, a: std.mem.Allocator, text: []const u8, after: u64, limit: usize) ![]const u8 {
+        const again = try session.repeated(a, text, true);
         var picked: std.ArrayList([]const u8) = .empty;
         var last: u64 = after;
         var it = std.mem.splitScalar(u8, text, '\n');
@@ -21751,8 +21781,8 @@ pub const Core = struct {
             const comma = std.mem.indexOfScalarPos(u8, line, head.len, ',') orelse continue;
             const seq = std.fmt.parseInt(u64, line[head.len..comma], 10) catch continue;
             if (seq <= after) continue;
-            try picked.append(a, line);
             last = @max(last, seq);
+            if (std.mem.indexOfScalar(u64, again, seq) == null) try picked.append(a, line);
         }
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "{\"lines\":[");
@@ -22524,7 +22554,7 @@ pub const Core = struct {
         while (it.next()) |line| {
             if (line.len == 0) continue;
             going.lineOf(line);
-            const kind = for ([_]log_mod.Kind{ .turn, .send, .inbox, .config }) |k| {
+            const kind = for ([_]log_mod.Kind{ .turn, .send, .inbox, .config, .chat }) |k| {
                 var kb: [32]u8 = undefined;
                 if (std.mem.indexOf(u8, line, std.fmt.bufPrint(&kb, "\"kind\":\"{s}\"", .{@tagName(k)}) catch continue) != null) break k;
             } else continue;
@@ -22539,8 +22569,13 @@ pub const Core = struct {
                 continue;
             }
             const when = util.parseIso(jv.str(jv.get(v, "time")) orelse "") orelse continue;
+            if (kind == .chat) {
+                going.chat(v, ev, when);
+                continue;
+            }
             if (kind == .turn) {
                 if (jv.get(v, "steps") != null) going.end(v);
+                _ = going.begun(v);
                 // a helper's task is the model's words, though the run is
                 // by who its parent's is by
                 if (going.helper(v)) continue;
@@ -22571,6 +22606,8 @@ pub const Core = struct {
         c: *Core,
         a: std.mem.Allocator,
         list: std.ArrayList(Message) = .empty,
+        /// Those that still wait in line, by their line in the log.
+        waiting: std.ArrayList(Waiting) = .empty,
         /// Harness is ending: the runs that stop now didn't end by
         /// themselves or by the owner.
         ending: bool = false,
@@ -22585,6 +22622,8 @@ pub const Core = struct {
             /// The stop took one of them away unanswered.
             asked: bool = false,
         };
+
+        const Waiting = struct { seq: i64, conv: []const u8, text: []const u8, at: i64 };
 
         fn num(v: std.json.Value, key: []const u8) i64 {
             return jv.int(jv.get(v, key)) orelse 0;
@@ -22618,6 +22657,28 @@ pub const Core = struct {
             var m: Message = .{ .conv = conv, .at = when };
             m.rids.append(u.a, num(v, "rid")) catch return;
             u.list.append(u.a, m) catch {};
+        }
+
+        /// A waiting message's line, or that the owner stopped it: it stays
+        /// in the chat where it was sent.
+        fn chat(u: *Unanswered, v: std.json.Value, ev: []const u8, when: i64) void {
+            const was = u.begun(v);
+            if (std.mem.eql(u8, ev, "dropped")) if (was) |w| {
+                _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at }) catch {};
+            };
+            if (!std.mem.eql(u8, ev, "queued")) return;
+            const conv = jv.str(jv.get(v, "conversation")) orelse return;
+            const words = jv.str(jv.get(v, "text")) orelse return;
+            if (u.c.convPrivate(conv) or !u.c.deskShows(conv)) return;
+            u.waiting.append(u.a, .{ .seq = num(v, "seq"), .conv = conv, .text = words, .at = if (was) |w| w.at else when }) catch {};
+        }
+
+        /// The waiting message line `v` names (its turn began, or it was
+        /// changed or dropped): it waits no more.
+        fn begun(u: *Unanswered, v: std.json.Value) ?Waiting {
+            const seq = num(v, "queued");
+            for (u.waiting.items, 0..) |w, i| if (w.seq == seq) return u.waiting.orderedRemove(i);
+            return null;
         }
 
         /// A helper's first line names the run it works for: whether it is one.
@@ -22670,7 +22731,12 @@ pub const Core = struct {
                 .at = m.at,
                 .plain = true,
             }) catch {};
+            for (u.waiting.items) |w| {
+                _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at }) catch {};
+                _ = u.c.desk_history.add(w.conv, .{ .from = .harness, .text = "Not answered: harness stopped.", .at = w.at, .plain = true }) catch {};
+            }
             u.list.clearRetainingCapacity();
+            u.waiting.clearRetainingCapacity();
             u.ending = false;
         }
     };
@@ -54885,6 +54951,105 @@ test "desk_alone_a_helpers_task_is_no_message_after_the_restart" {
     try expectOrder(h, &.{ "\"text\":\"M2\"", stopped, "\"text\":\"M3\"", "\"text\":\"Not answered: harness stopped before you answered.\"" });
     try t.expect(std.mem.indexOf(u8, h, "find c") == null);
     try t.expectEqual(3, std.mem.count(u8, h, "\"text\":\"Not answered"));
+}
+
+test "desk_alone_a_message_waiting_in_line_is_kept_over_the_stop" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const stopped = "\"from\":\"harness\",\"text\":\"Not answered: harness stopped.\"";
+    const late = "{\"delay_ms\":4000," ++ (comptime model.textReply("Late."))[1..];
+    // two wait behind one at work; a stored value in one is masked
+    try f.e.script(1, late);
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    try waitAsked(&f, 1);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M2 search-key-123\"}");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M3\"}");
+    try reopenAlone(&f, null);
+    try t.expect(std.mem.indexOf(u8, try logText(&f), "search-key-123") == null);
+    var h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ "\"text\":\"M1\"", stopped, "\"from\":\"you\",\"text\":\"M2 [secret:", stopped, "\"from\":\"you\",\"text\":\"M3\"", stopped });
+    try t.expectEqual(3, std.mem.count(u8, h, "\"text\":\"Not answered"));
+    // the pages have what will never be answered, and the log is whole
+    try expectHas(appCall(&f, "log", .GET, "log", "", "").body, "\"text\":\"M3\"");
+    try t.expect((try log_mod.check(t.io, a, f.core.paths.log, null)).ok);
+    // killed: the log just ends
+    try f.core.startWorker();
+    try f.e.script(2, late);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M4\"}");
+    try waitAsked(&f, 2);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M5\"}");
+    try reopenAlone(&f, .{ .log = try logText(&f), .inbox = "" });
+    try reopenAlone(&f, null);
+    h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ "\"text\":\"M3\"", stopped, "\"text\":\"M4\"", stopped, "\"text\":\"M5\"", stopped });
+    try t.expectEqual(5, std.mem.count(u8, h, "\"text\":\"Not answered"));
+    // the owner's own stop: the message stays, with no line under it
+    try f.core.startWorker();
+    try f.e.script(3, late);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M6\"}");
+    try waitAsked(&f, 3);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M7\"}");
+    _ = f.core.stopAll();
+    try waitLog(&f, "\"ended_by\":\"Stopped.\"");
+    try reopenAlone(&f, null);
+    h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ "\"text\":\"M5\"", stopped, "\"text\":\"M6\"", "\"text\":\"M7\"" });
+    try t.expectEqual(5, std.mem.count(u8, h, "\"text\":\"Not answered"));
+    try expectHas(appCall(&f, "log", .GET, "log", "", "").body, "\"text\":\"M7\"");
+}
+
+test "desk_alone_a_message_that_waited_stands_once" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.script(1, "{\"delay_ms\":1500," ++ (comptime model.textReply("First."))[1..]);
+    try f.e.script(2, model.textReply("Second."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    try waitAsked(&f, 1);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M2\"}");
+    // its turn's line is to come: a page that is open has it from there
+    const m2 = "\"text\":\"M2\"";
+    try expectHas(try logText(&f), "\"event\":\"queued\",\"conversation\":\"main\",\"text\":\"M2\"");
+    try t.expect(std.mem.indexOf(u8, appCall(&f, "log", .GET, "log", "", "").body, m2) == null);
+    try expectHas(try session.lastLines(a, try logText(&f), 5), m2);
+    _ = try waitDesk(&f, "history", "conv=main", "Second.");
+    try waitLog(&f, "\"text\":\"Second.\"");
+    for (0..2) |_| {
+        const log = try logText(&f);
+        try t.expectEqual(2, std.mem.count(u8, log, m2));
+        try t.expectEqual(1, std.mem.count(u8, appCall(&f, "log", .GET, "log", "", "").body, m2));
+        try t.expectEqual(1, std.mem.count(u8, try session.lastLines(a, log, 1000), m2));
+        const h = try deskHistory(&f, "main");
+        try t.expectEqual(1, std.mem.count(u8, h, m2));
+        try t.expectEqual(0, std.mem.count(u8, h, "Not answered"));
+        try t.expect((try log_mod.check(t.io, a, f.core.paths.log, null)).ok);
+        try reopenAlone(&f, null);
+    }
+}
+
+test "a_waiting_message_changed_or_said_in_private_is_kept_as_its_turn_would_be" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try addTopic(&f, "diary", 5013);
+    const now = f.core.now();
+    // (no worker: the first is next, the second waits)
+    for ([_]struct { i64, []const u8 }{ .{ 1, "M1" }, .{ 2, "find flats" } }) |m|
+        try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = m[1], .message_id = m[0], .date = now });
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "find houses", .message_id = 2, .edited = true, .date = now });
+    try f.core.handleTextIn("diary", "/private on");
+    try f.core.handleTextIn("diary", "dear diary");
+    try f.core.handleTextIn("diary", "nobody reads this");
+    try t.expect(std.mem.indexOf(u8, try logText(&f), "nobody") == null);
+    try reopenAlone(&f, null);
+    const h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ "\"text\":\"find houses\"", "\"text\":\"Not answered: harness stopped.\"" });
+    try t.expect(std.mem.indexOf(u8, h, "find flats") == null);
 }
 
 /// Waits for the model's `n`th request.

@@ -75,7 +75,8 @@ under `harness-vVERSION`.
 - A message harness never answered, because it stopped or was ended, says so
   under it in the desk's chat after the restart: "Not answered: harness
   stopped.", or "Not answered: harness stopped before you answered." where a
-  question was open. It stood there without a word.
+  question was open. It stood there without a word. A message that still
+  waited in line stays in the chat too, with the same line; it was gone.
 - A helper's task no longer stands in the desk's chat as your message after a
   restart.
 - Quiet hours like 07:00-07:00 are refused with "The two times are the
