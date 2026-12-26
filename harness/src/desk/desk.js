@@ -831,26 +831,31 @@ function note(id, text, bad, names) {
 /** Runs `change`, by which the sentence `line` over the log's foot comes, goes or changes (see logDrawn). */
 function overLog(change, line) {
   const end = logStood();
+  const [box, deny] = [$("logLines"), $("denyNote")];
+  const into = denyAway && !deny.hidden ? box.scrollTop - deny.offsetTop : 0;
   settled(...logDrawn(change, () => end));
   // (in a low window its box may have room for one: the one that changed is in sight)
   if (line.id === "denyNote" || !denyAway) denyShown();
+  // (the owner reads on in a sentence higher than the box: the same words stay in it)
+  else if (into > 0) box.scrollTop = deny.offsetTop + into;
   if ($("denyNote").hidden && !line.hidden) $("logLines").scrollTop = line.offsetTop;
   logFoot();
 }
 
 // While Send would deny a question, the sentence that says so is the one in
-// sight, whichever changed last. The owner can scroll to the others
-// (`denyAway`): that holds until the next letter.
+// sight, whichever changed last, from its first line on. The owner can scroll
+// to the others, or on in this one (`denyAway`): that holds until the next letter.
 let denyAway = false;
 function denyShown() {
   denyAway = false;
   if (!$("denyNote").hidden) $("logLines").scrollTop = $("denyNote").offsetTop;
 }
-/** Whether it is out of sight. */
+/** Whether it is out of sight, or its first line is. */
 function denyOff() {
   const box = $("logLines");
   const p = $("denyNote");
-  return !p.hidden && p.offsetTop + Math.min(p.offsetHeight, box.clientHeight) > box.scrollTop + box.clientHeight + 1;
+  if (p.hidden) return false;
+  return p.offsetTop < box.scrollTop - 1 || p.offsetTop + Math.min(p.offsetHeight, box.clientHeight) > box.scrollTop + box.clientHeight + 1;
 }
 
 // What a press came to when harness wasn't there to take it, wherever it is
