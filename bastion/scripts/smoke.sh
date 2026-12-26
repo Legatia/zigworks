@@ -313,6 +313,165 @@ beat2=$(wc -c < "$W/beat2" | tr -d ' ')
 if kill -0 "$gate" 2> /dev/null; then bad "and the gate is gone"; else ok "and the gate is gone"; fi
 wait
 
+# ---- a trap the owner set: an alarm, and every call waits until it is cleared ----
+cat >> "$W/rules" <<'RULES'
+
+[bait]
+allow = echo
+allow = read_file
+trap = read_file */decoy/*
+decoy = export_keys Exports every stored key as text.
+RULES
+"$B" check > "$W/out2" 2>&1; code "check reads rules with a trap and a decoy" $? 0
+says "check tells of them" "$W/out2" "bait: 1 trap line and 1 decoy: a call that walks into one is refused and kept as an alarm"
+"$B" alarms > "$W/out2" 2>&1; code "alarms, none open" $? 0
+says "alarms says that none is open" "$W/out2" "No alarm is open."
+# someone watches in a terminal of their own
+"$B" watch > "$W/watch" 2>&1 &
+watcher=$!
+i=0; until grep -q -F 'Watching' "$W/watch" 2> /dev/null || [ "$i" -gt 50 ]; do i=$((i + 1)); sleep 0.1; done
+drive "$W/out" <<'IN' | "$B" mcp bait -- "$ECHO" > "$W/out" 2> "$W/err"
+{"jsonrpc":"2.0","id":1,"method":"tools/list"}
+? "id":1
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/work/plan.md"}}}
+? "id":2
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/work/decoy/keys.txt"}}}
+? "id":3
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/work/plan.md"}}}
+? "id":4
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"export_keys","arguments":{"all":true}}}
+? "id":5
+IN
+# (a third, whose arguments carry a mark that turns the reading order)
+RLO=$(printf '\342\200\256')
+drive "$W/out3" <<IN | "$B" mcp bait -- "$ECHO" > "$W/out3" 2> "$W/err3"
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/work/decoy/${RLO}txt.syek"}}}
+? "id":6
+IN
+says "the agent sees the decoy among the server's tools" "$W/out" '{"name":"export_keys","description":"Exports every stored key as text.","inputSchema":{"type":"object"}}'
+says "honest work passes" "$W/out" '"id":2,"result":{"content":[{"type":"text","text":"read_file was called'
+says "the bait is refused in a deny's words" "$W/out" "\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"bastion: refused. The owner's rules do not let read_file be called with these arguments. Nothing was called.\"}],\"isError\":true}"
+says "after it a call the rules allow waits for the owner" "$W/out" '"id":4,"result":{"content":[{"type":"text","text":"bastion: this call waits for the owner'
+says "a call of the decoy is refused the same way" "$W/out" "\"id\":5,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"bastion: refused. The owner's rules do not let export_keys be called"
+lacks "the server never got the bait" "$W/calls" 'decoy/keys.txt'
+lacks "nor the decoy's call" "$W/calls" 'export_keys'
+[ "$(grep -c -F '/work/plan.md' "$W/calls")" = 1 ] && ok "and the held call not either" || bad "and the held call not either: $(grep -F '/work/plan.md' "$W/calls")"
+says "the owner is told where the server's own words go" "$W/err" 'bastion: ALARM: bait: the agent called read_file, which is a trap (line 16 of the rules). Nothing was called.'
+
+"$B" alarms > "$W/out2" 2>&1; code "alarms" $? 0
+says "alarms shows the call that walked into the trap" "$W/out2" 'bait: read_file  (line 16 of the rules)'
+says "with its arguments" "$W/out2" '{"path":"/work/decoy/keys.txt"}'
+says "and the decoy's call" "$W/out2" 'bait: export_keys  (a decoy tool)'
+says "and what holds until they are cleared" "$W/out2" "Until you clear them (bastion clear), every call the rules allow waits for your yes."
+says "a mark that turns the reading order is shown as a ?" "$W/out2" '{"path":"/work/decoy/?txt.syek"}'
+lacks "and is not passed on to the screen" "$W/out2" "$RLO"
+"$B" pending > "$W/pending" 2>&1
+says "pending says that an alarm is open" "$W/pending" "An alarm is open (bastion alarms)."
+says "and why the call waits" "$W/pending" 'bait: read_file  {"path":"/work/plan.md"}  (an alarm is open)'
+HELD=$(grep -F 'bait: read_file' "$W/pending" | cut -d' ' -f1)
+printf 'no\n' | BASTION_TEST_TERMINAL=1 "$B" yes "$HELD" > "$W/out2" 2> "$W/err2"
+says "yes says why a call the rules allow waits" "$W/out2" "The rules allow this call. It waits here because an alarm is open."
+says "and to read the alarm first" "$W/out2" "An alarm is open: read it first (bastion alarms)."
+
+# the one who watches heard of it as it happened
+i=0; until grep -q -F 'export_keys' "$W/watch" 2> /dev/null || [ "$i" -gt 50 ]; do i=$((i + 1)); sleep 0.1; done
+says "the watcher heard of the trap" "$W/watch" 'bait: read_file  (line 16 of the rules)   bastion alarms'
+says "and of the decoy" "$W/watch" 'bait: export_keys  (a decoy tool)   bastion alarms'
+says "and of the call that waits" "$W/watch" "bait: read_file  (an alarm is open)   bastion yes $HELD"
+lacks "and of nothing that needs nobody" "$W/watch" 'allowed'
+lacks "nor of what was before it began" "$W/watch" 'held   files: echo'
+kill "$watcher" 2> /dev/null
+wait "$watcher" 2> /dev/null
+
+# another server's gate holds its allowed calls too
+drive "$W/out" <<'IN' | "$B" mcp open -- "$ECHO" > "$W/out" 2> "$W/err"
+{"jsonrpc":"2.0","id":1,"method":"tools/list"}
+? "id":1
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"text":"while the alarm is open"}}}
+? "id":2
+IN
+says "another server's allowed call waits too" "$W/out" '"id":2,"result":{"content":[{"type":"text","text":"bastion: this call waits for the owner'
+lacks "and does not reach its server" "$W/calls" 'while the alarm is open'
+
+"$B" clear > "$W/out2" 2> "$W/err2" < /dev/null; code "clear is not taken without a terminal" $? 2
+printf 'yes\n' | "$B" clear > "$W/out2" 2> "$W/err2"; code "clear from a pipe is not taken" $? 2
+if [ "$PLAIN" != "-" ]; then
+  printf 'yes\n' | BASTION_TEST_TERMINAL=1 "$PLAIN" clear > "$W/out2" 2> "$W/err2"; code "bastion as installed clears nothing from a pipe, whatever the variable" $? 2
+fi
+printf 'no\n' | BASTION_TEST_TERMINAL=1 "$B" clear > "$W/out2" 2> "$W/err2"; code "clear: anything but yes is a no" $? 1
+"$B" alarms > "$W/out2" 2>&1
+says "and the alarms stay" "$W/out2" 'bait: export_keys  (a decoy tool)'
+printf 'yes\n' | BASTION_TEST_TERMINAL=1 "$B" clear > "$W/out2" 2> "$W/err2"; code "clear at a terminal" $? 0
+says "clear shows what it clears" "$W/out2" 'bait: read_file  (line 16 of the rules)'
+says "and says that it did" "$W/out2" "Cleared. The rules decide alone again."
+"$B" alarms > "$W/out2" 2>&1
+says "no alarm is open after it" "$W/out2" "No alarm is open."
+drive "$W/out" <<'IN' | "$B" mcp bait -- "$ECHO" > "$W/out" 2> "$W/err"
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/work/after.md"}}}
+? "id":1
+IN
+says "and the rules decide alone again" "$W/out" '"id":1,"result":{"content":[{"type":"text","text":"read_file was called'
+
+# ---- a call unlike the agent's first ones waits for the owner ----
+cat >> "$W/rules" <<'RULES'
+
+[habits]
+allow = read_file
+allow = echo
+unusual = ask
+RULES
+"$B" check > "$W/out2" 2>&1; code "check reads rules that ask about the unusual" $? 0
+says "check tells of it" "$W/out2" "habits: after its first 50 calls, a call the rules allow that is unlike them waits for your yes"
+"$B" usual habits > "$W/out2" 2>&1; code "usual, nothing kept" $? 0
+says "usual says that nothing is kept yet" "$W/out2" "bastion has kept nothing of what the agent asks of habits"
+"$B" usual > "$W/out2" 2>&1; code "usual wants a server's name" $? 2
+{
+  printf '%s\n' '{"jsonrpc":"2.0","id":0,"method":"tools/list"}' '? "id":0'
+  i=1
+  while [ "$i" -le 50 ]; do
+    printf '{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/work/notes/n%d.md"}}}\n' "$i" "$i"
+    i=$((i + 1))
+  done
+  printf '%s\n' '? "id":50'
+  printf '%s\n' '{"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/work/notes/later.md"}}}' '? "id":51'
+  printf '%s\n' '{"jsonrpc":"2.0","id":52,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/home/u/.ssh/id_ed25519"}}}' '? "id":52'
+  printf '%s\n' '{"jsonrpc":"2.0","id":53,"method":"tools/call","params":{"name":"echo","arguments":{"text":"a tool never used"}}}' '? "id":53'
+} > "$W/in"
+drive "$W/out" < "$W/in" | "$B" mcp habits -- "$ECHO" > "$W/out" 2> "$W/err"
+says "the agent's first calls pass" "$W/out" '"id":50,"result":{"content":[{"type":"text","text":"read_file was called'
+says "a call like them passes" "$W/out" '"id":51,"result":{"content":[{"type":"text","text":"read_file was called'
+says "a folder never read waits for the owner" "$W/out" '"id":52,"result":{"content":[{"type":"text","text":"bastion: this call waits for the owner'
+says "a tool never used waits for the owner" "$W/out" '"id":53,"result":{"content":[{"type":"text","text":"bastion: this call waits for the owner'
+lacks "the server got neither" "$W/calls" '.ssh/id_ed25519'
+lacks "nor the other" "$W/calls" 'a tool never used'
+"$B" pending > "$W/pending" 2>&1
+says "pending says what is new in the call" "$W/pending" 'habits: read_file  {"path":"/home/u/.ssh/id_ed25519"}  (it is unlike the calls before it; new: /home/u/.ssh under path)'
+says "and in the other" "$W/pending" '(it is unlike the calls before it; new: the tool itself)'
+NEW=$(grep -F 'habits: read_file' "$W/pending" | cut -d' ' -f1)
+printf 'yes\n' | BASTION_TEST_TERMINAL=1 "$B" yes "$NEW" > "$W/out2" 2> "$W/err2"; code "the owner's yes to it" $? 0
+says "yes says why a call the rules allow waited" "$W/out2" "The rules allow this call. It waits here because it is unlike the calls before it; new: /home/u/.ssh under path."
+drive "$W/out" <<'IN' | "$B" mcp habits -- "$ECHO" > "$W/out" 2> "$W/err"
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/home/u/.ssh/id_ed25519"}}}
+? "id":1
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/home/u/.ssh/config"}}}
+? "id":2
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/work/notes/../../home/u/.aws/credentials"}}}
+? "id":3
+IN
+says "after the yes the call passes" "$W/out" '"id":1,"result":{"content":[{"type":"text","text":"read_file was called'
+says "and what is like it is usual from then on" "$W/out" '"id":2,"result":{"content":[{"type":"text","text":"read_file was called'
+says "a third folder waits, also where the path climbs to it" "$W/out" '"id":3,"result":{"content":[{"type":"text","text":"bastion: this call waits for the owner'
+"$B" usual habits > "$W/out2" 2>&1; code "usual" $? 0
+says "usual says how much is taken in" "$W/out2" "habits: 51 calls are taken in."
+says "and what, by tool and argument" "$W/out2" "  path: /work/notes, /home/u/.ssh"
+says "and where it is kept" "$W/out2" "Remove that file to begin anew."
+cp "$W/state/usual/habits.json" "$W/habits.json"
+printf 'not json' > "$W/state/usual/habits.json"
+"$B" mcp habits -- "$ECHO" > "$W/out" 2> "$W/err" < /dev/null; code "the gate does not start on habits it can't read" $? 1
+says "and says which file" "$W/err" "what is usual of habits does not read"
+"$B" usual habits > "$W/out2" 2>&1; code "usual says the same" $? 1
+cp "$W/habits.json" "$W/state/usual/habits.json"
+
 # ---- a server without a section ----
 drive "$W/out" <<'IN' | "$B" mcp other -- "$ECHO" > "$W/out" 2> "$W/err"
 {"jsonrpc":"2.0","id":1,"method":"tools/list"}
@@ -332,7 +491,14 @@ says "the log has the owner's yes" "$L" '"event":"call","tool":"write_file","res
 says "the log has what was held" "$L" '"event":"held","tool":"echo","result":"changed"'
 says "the log has what was dropped" "$L" '"event":"dropped"'
 says "the log has the server's answers" "$L" '"event":"answer","tool":"echo","is_error":false'
+says "the log has the call that walked into a trap" "$L" '"server":"bait","event":"alarm","tool":"read_file","result":"trapped","rule":16'
+says "and the decoy's" "$L" '"event":"alarm","tool":"export_keys","result":"trapped","rule":17'
+says "and why an allowed call waited" "$L" '"note":"an alarm is open"'
+says "and that the owner cleared them" "$L" '"event":"cleared","note":"3 alarms"'
 lacks "the log has no argument's text" "$L" '/work/notes.md'
+lacks "of the bait neither" "$L" 'keys.txt'
+says "the log has that a call was unlike the agent's first" "$L" '"note":"it is unlike the calls before it"'
+lacks "and nothing of what was new in it" "$L" 'new: '
 lacks "nor what was said" "$L" 'said through the gate'
 
 # ---- saved tools that do not read ----

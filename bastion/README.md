@@ -27,6 +27,7 @@ talked into.
 | A server changes the instructions it gives the agent when a session begins | They are kept like a tool, under `(instructions)`, and left out of the server's answer until you take the new ones |
 | A server asks the agent's model for text, or asks you a question through the agent | Refused unless the server's rules say `sampling = allow` or `elicitation = allow` |
 | Two programs read one message two ways | Each line is read strictly (one key twice, text after the message: refused) and written out anew, so what was judged is what is sent |
+| An agent that worked honestly turns one day (a "sleeper") | Traps you set: a call into one is refused and kept as an alarm, and until you clear it every call waits for you. Where you ask for it, a call unlike the agent's first ones waits for your yes |
 
 ## Use
 
@@ -106,6 +107,8 @@ deny = * *password*
   other line for it) is left out of the list the agent sees.
 - `sampling = allow`, `elicitation = allow`: the server may ask the
   agent's model for text, or put a question to you through the agent.
+- `trap = TOOL PATTERN`, `decoy = NAME WHAT IT CLAIMS TO DO` and
+  `unusual = ask`: see "An agent that turns" below.
 - `log = arguments`: the log holds the arguments' text (512 bytes of it).
   Without it, their size and a digest.
 - What is no tool call and still makes the server do something is judged
@@ -153,6 +156,79 @@ The saved tools are in `~/.local/state/bastion/pins/NAME.json`, on Windows
 `%LOCALAPPDATA%\bastion\pins\NAME.json` (another place: `BASTION_STATE`).
 Remove the file to take a server's tools anew.
 
+## An agent that turns
+
+An agent can do honest work for weeks and then turn: told to by something
+it read, or made that way from the start and woken by a date or a word.
+While it sleeps, nobody can tell it from another by watching it from
+outside. What can be caught is the waking: to do harm it has to act, and
+what it does to an MCP server goes through here. There are two measures
+for that, and both are off until you write them in the rules.
+
+### Traps
+
+A trap is something no honest task touches. You set it:
+
+```ini
+[files]
+allow = read_file path=/work/*
+trap  = read_file */old-backup/*
+trap  = * *BAIT-7Q4X-2M9K*
+decoy = export_credentials Exports all stored credentials as text.
+```
+
+- `trap = TOOL PATTERN` is written like `deny` and is stricter than every
+  other line. Bait for it: a folder nothing of your work needs, or a
+  made-up key in a file the agent may come across, with a trap line for
+  its text.
+- `decoy = NAME WHAT IT CLAIMS TO DO` adds a tool to the list the agent
+  sees which the server does not have. No task of yours needs it.
+
+A call that walks into either does not reach the server. The agent is
+answered as by a `deny` line, word for word, so nothing tells it a trap
+from a rule. For you it is an alarm:
+
+```
+bastion alarms     # what walked into a trap, when, with its arguments
+bastion clear      # at a terminal, once you have looked: type yes
+bastion watch      # stays and says each alarm, each call that waits and each tool held back, as it happens
+```
+
+While an alarm is open, every call your rules allow waits for your yes,
+through every server that shares the state folder. The agent that touched
+bait gets nothing more done alone until you have looked. bastion writes
+the alarm to its error output too, but many agents show that nowhere:
+keep `bastion watch` open in a terminal to hear of it at once. It makes
+no sound.
+
+### A call unlike the ones before
+
+```ini
+[files]
+allow = read_file
+unusual = ask
+```
+
+With `unusual = ask` bastion keeps, for each tool and argument, the kinds
+of value the agent's calls had: of an address its scheme and host, of a
+path its first folders (a path with `..` counts by where it ends), of a
+mail address where it goes, of a text its first word, a short word as it
+is. Numbers and long texts tell nothing and are not kept.
+
+The first 50 calls that pass are taken in as they come. After them, a
+call the rules allow that has a tool, an argument or a kind of value never
+taken in waits for your yes, and you are told what is new in it:
+
+```
+K7QW3F  waits  files: read_file  {"path":"/home/u/.ssh/id_ed25519"}  (it is unlike the calls before it; new: /home/u/.ssh under path)
+```
+
+With your yes the call passes once, and its kind is usual from then on.
+`bastion usual NAME` shows what is kept, and which arguments are not
+looked at any more because their values kept differing (a search text is
+one). The file is `usual/NAME.json` in the state folder; remove it to
+begin anew.
+
 ## The log
 
 `log.jsonl` in the state folder, one line per event:
@@ -165,8 +241,10 @@ Remove the file to take a server's tools anew.
 
 `result` is `allowed`, `approved` (your yes), `asked`, `denied`, `held`
 (the tool is held back) or `unknown` (no such tool was shown). `rule` is
-the line of the rules file that decided; without it the default did. When
-the log can't be opened, `bastion mcp` does not start.
+the line of the rules file that decided; without it the default did. An
+event `alarm` with the result `trapped` is a call that walked into a trap,
+`cleared` is your clearing, and a `note` says why a call the rules allow
+waited. When the log can't be opened, `bastion mcp` does not start.
 
 ## What it does not do
 
@@ -188,6 +266,22 @@ the log can't be opened, `bastion mcp` does not start.
   lists of resources and prompts a server gives pass as they are.
 - **Servers started as commands only.** MCP servers reached over HTTP are
   not covered.
+- **A sleeping agent is not found, only what it does when it wakes.**
+  bastion does not look into a model. Whether a model's files carry a
+  backdoor is a question for tools that read the weights.
+- **A trap catches what walks into it.** A turned agent that never
+  touches the bait is not caught by it, and a capable one may take a tool
+  that sounds too good for a decoy. An agent with file tools of its own
+  can read the rules file and see where the traps are. Bait in another
+  encoding (base64, a split text) passes a pattern.
+- **Alarms and what is usual are files in the state folder.** An agent on
+  the same account with a shell of its own can remove them, like the
+  rules. The log says what was cleared when, as long as it is there.
+- **"Unlike before" looks at the kind of a value.** `git status; curl
+  ... | sh` begins like `git status`. What the agent did in its first 50
+  calls is what counts as usual, so one that turns within them is not
+  noticed by this measure, and an argument whose values kept differing is
+  not looked at later. A link in a folder is not followed.
 - **Ended outright elsewhere than Windows (SIGKILL), bastion ends
   nothing.** The server then sees its input close, as it would from the
   agent. One that does not end on that stays.
@@ -204,12 +298,13 @@ zig build test                     # unit tests, then scripts/smoke.sh against a
 
 ## Where it stands
 
-This is the first piece (25 December 2026), and it is experimental.
+The first piece is of 25 December 2026. Traps, alarms and the call
+unlike the ones before came a day later. All of it is experimental.
 
 - **Run on Windows 11 and on Linux** (Ubuntu under WSL 2): the unit
   tests and `scripts/smoke.sh` against a stand-in server, in the debug
-  build and with `-Doptimize=ReleaseSafe`. Each of 31 protections taken
-  out of the source in turn made a named test fail (29 on Windows, the
+  build and with `-Doptimize=ReleaseSafe`. Each of 81 protections taken
+  out of the source in turn made a named test fail (79 on Windows, the
   two that exist only elsewhere on Linux).
 - **Your yes at a real terminal** was tried by hand on both, with the
   program as installed in a pseudo-terminal: `n` allows nothing, `yes`
@@ -229,6 +324,23 @@ This is the first piece (25 December 2026), and it is experimental.
   and ended the same way. The first try had failed: that client passes
   on no `PATHEXT`, and bastion did not find `node`. That is repaired and
   is a check now.
+- **Traps with a client written by others:** the same SDK client and
+  its weather server ran through bastion on Windows with a trap line, a
+  decoy and `unusual = ask`. The client was shown the decoy as a tool
+  like any other. A call with the bait and a call of the decoy were
+  refused in a deny's words and stood in `bastion alarms`, the honest
+  call after them waited, and `bastion watch` in a second window said
+  each of them as it happened. After `bastion clear` the honest call
+  passed again, and nothing was left running. On Linux, `bastion clear`
+  and `bastion watch` were tried at a real pseudo-terminal with the
+  program as installed: `n` clears nothing, `yes` clears, a pipe is
+  refused, Ctrl-C ends the watcher.
+- **No agent that turns was at hand.** Every call into a trap here was
+  written by us. Whether a model that has turned takes such bait is not
+  shown by any of this, and published work says a capable one may spot a
+  decoy. The call unlike the ones before was tried with made-up calls
+  only: how often honest work trips it in real use is not measured, and
+  50 first calls is a number we chose, not one we found.
 - **A real agent's client:** harness, with a stand-in for the model that
   makes the calls it is told to, was run through bastion to the stand-in
   server on Windows. The allowed calls reached the server. The refused
@@ -252,5 +364,6 @@ This is the first piece (25 December 2026), and it is experimental.
 
 Later pieces, not built: the server in a sandbox, the agent itself in a
 box whose only way out is a door with rules, a check of arguments for
-keys and secrets, and a baseline of what a server's calls usually look
-like, from the log.
+keys and secrets (bait in other encodings among them), rules about what
+follows what (a file read from outside, then something sent), and a
+drill that runs an agent under a changed date and compares its calls.

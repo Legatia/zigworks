@@ -6,6 +6,8 @@
 //!     ask   = write_file
 //!     deny  = delete_*
 //!     deny  = * */.ssh/*
+//!     trap  = read_file */decoy/*
+//!     decoy = export_keys Exports every stored key as text.
 //!     default = ask
 //!
 //! One section per server, named as in `bastion mcp NAME`. A line is an
@@ -24,6 +26,16 @@
 //! letter for letter, and none of them climbs out of a folder ("..", or a
 //! slash or dot written as %2f, %5c, %2e); an allow line must name its
 //! key, so that a second argument can't stand in for the one meant.
+//!
+//! A trap line is read like a deny line and is the strictest of all: a
+//! call it fits is refused and kept as an alarm (gate.zig). It is for what
+//! no honest work touches: a file put there as bait, a made-up key. A
+//! decoy is a tool the server does not have: the agent sees it among the
+//! server's tools under the name and the claim the line gives, and a call
+//! of it is an alarm too.
+//!
+//! `unusual = ask` makes a call the rules allow wait for the owner when it
+//! is unlike the agent's first calls of this server (usual.zig).
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -32,6 +44,8 @@ pub const Action = enum {
     allow,
     ask,
     deny,
+    /// Refused like deny, and an alarm.
+    trap,
 
     /// The stricter of two.
     fn worse(x: Action, y: Action) bool {
@@ -52,9 +66,18 @@ pub const Line = struct {
     line: usize,
 };
 
+/// A tool that is not there, shown to the agent as bait.
+pub const Decoy = struct {
+    name: []const u8,
+    /// What it claims to do, in the owner's words.
+    description: []const u8,
+    line: usize,
+};
+
 pub const Server = struct {
     name: []const u8,
     lines: []const Line = &.{},
+    decoys: []const Decoy = &.{},
     default: Action = .ask,
     /// The server may ask the agent's model for text (sampling).
     sampling: bool = false,
@@ -62,6 +85,9 @@ pub const Server = struct {
     elicitation: bool = false,
     /// The log holds the arguments' text, not only their size and digest.
     log_arguments: bool = false,
+    /// A call the rules allow that is unlike the agent's first calls
+    /// waits for the owner (usual.zig).
+    unusual: bool = false,
     line: usize = 0,
 
     /// What a call of `tool` with `arguments` gets, and by which line (0:
@@ -76,9 +102,18 @@ pub const Server = struct {
         return best orelse .{ .action = s.default, .line = 0 };
     }
 
+    /// The decoy of this name, when there is one.
+    pub fn decoy(s: *const Server, tool: []const u8) ?*const Decoy {
+        for (s.decoys) |*d| {
+            if (std.mem.eql(u8, d.name, tool)) return d;
+        }
+        return null;
+    }
+
     /// Whether no call of `tool` can pass: a deny line names it whatever
     /// its arguments, or the default is deny and no other line names it.
-    /// Such a tool is left out of the list the agent sees.
+    /// Such a tool is left out of the list the agent sees. (A tool a trap
+    /// line names stays in it: bait that is not seen catches nothing.)
     pub fn shut(s: *const Server, tool: []const u8) bool {
         var may = s.default != .deny;
         for (s.lines) |l| {
@@ -123,6 +158,7 @@ pub fn parse(a: Allocator, text_in: []const u8) error{OutOfMemory}!Parsed {
     if (std.mem.startsWith(u8, text, "\xef\xbb\xbf")) text = text[3..];
     var servers: std.ArrayList(Server) = .empty;
     var lines: std.ArrayList(Line) = .empty;
+    var decoys: std.ArrayList(Decoy) = .empty;
     var cur: ?Server = null;
     var n: usize = 0;
     var it = std.mem.splitScalar(u8, text, '\n');
@@ -136,6 +172,7 @@ pub fn parse(a: Allocator, text_in: []const u8) error{OutOfMemory}!Parsed {
             if (!validName(name)) return bad(n, "a server's name is made of a-z, 0-9, - and _, up to 32");
             if (cur) |*c| {
                 c.lines = try lines.toOwnedSlice(a);
+                c.decoys = try decoys.toOwnedSlice(a);
                 try servers.append(a, c.*);
             }
             for (servers.items) |s| {
@@ -154,19 +191,36 @@ pub fn parse(a: Allocator, text_in: []const u8) error{OutOfMemory}!Parsed {
                 .ok => |x| try lines.append(a, x),
                 .err => |e| return .{ .err = e },
             }
+        } else if (std.mem.eql(u8, key, "decoy")) {
+            const sp = std.mem.indexOfAny(u8, val, " \t") orelse val.len;
+            const tool = val[0..sp];
+            if (!validTool(tool)) return bad(n, "a decoy is written decoy = NAME WHAT IT CLAIMS TO DO; the name is made of letters, digits, _, - and ., up to 64");
+            for (decoys.items) |d| {
+                if (std.mem.eql(u8, d.name, tool)) return bad(n, "this decoy is there already");
+            }
+            try decoys.append(a, .{ .name = try a.dupe(u8, tool), .description = try a.dupe(u8, std.mem.trim(u8, val[sp..], " \t")), .line = n });
         } else if (std.mem.eql(u8, key, "default")) {
-            c.default = std.meta.stringToEnum(Action, val) orelse return bad(n, "default is allow, ask or deny");
+            c.default = switch (std.meta.stringToEnum(Action, val) orelse return bad(n, "default is allow, ask or deny")) {
+                .trap => return bad(n, "default is allow, ask or deny"),
+                else => |x| x,
+            };
         } else if (std.mem.eql(u8, key, "sampling")) {
             c.sampling = switch (std.meta.stringToEnum(Action, val) orelse return bad(n, "sampling is allow or deny")) {
                 .allow => true,
                 .deny => false,
-                .ask => return bad(n, "sampling is allow or deny"),
+                .ask, .trap => return bad(n, "sampling is allow or deny"),
             };
         } else if (std.mem.eql(u8, key, "elicitation")) {
             c.elicitation = switch (std.meta.stringToEnum(Action, val) orelse return bad(n, "elicitation is allow or deny")) {
                 .allow => true,
                 .deny => false,
-                .ask => return bad(n, "elicitation is allow or deny"),
+                .ask, .trap => return bad(n, "elicitation is allow or deny"),
+            };
+        } else if (std.mem.eql(u8, key, "unusual")) {
+            c.unusual = switch (std.meta.stringToEnum(Action, val) orelse return bad(n, "unusual is ask or allow")) {
+                .ask => true,
+                .allow => false,
+                .deny, .trap => return bad(n, "unusual is ask or allow"),
             };
         } else if (std.mem.eql(u8, key, "log")) {
             if (std.mem.eql(u8, val, "arguments")) {
@@ -174,13 +228,25 @@ pub fn parse(a: Allocator, text_in: []const u8) error{OutOfMemory}!Parsed {
             } else if (std.mem.eql(u8, val, "digest")) {
                 c.log_arguments = false;
             } else return bad(n, "log is digest or arguments");
-        } else return bad(n, "the keys are allow, ask, deny, default, sampling, elicitation and log");
+        } else return bad(n, "the keys are allow, ask, deny, trap, decoy, default, sampling, elicitation, unusual and log");
     }
     if (cur) |*c| {
         c.lines = try lines.toOwnedSlice(a);
+        c.decoys = try decoys.toOwnedSlice(a);
         try servers.append(a, c.*);
     }
     return .{ .ok = .{ .servers = try servers.toOwnedSlice(a) } };
+}
+
+/// A decoy's name: what a tool may be called, so that an agent takes it
+/// for one.
+fn validTool(name: []const u8) bool {
+    if (name.len == 0 or name.len > 64) return false;
+    for (name) |c| switch (c) {
+        'a'...'z', 'A'...'Z', '0'...'9', '_', '-', '.' => {},
+        else => return false,
+    };
+    return true;
 }
 
 fn bad(n: usize, msg: []const u8) Parsed {
@@ -228,11 +294,11 @@ fn fits(l: Line, arguments: ?Value) bool {
     } else args;
     return switch (l.action) {
         .allow => every(under, pattern) == .all,
-        .ask, .deny => any(under, pattern),
+        .ask, .deny, .trap => any(under, pattern),
     };
 }
 
-/// A deny or ask line: one value that fits is enough, in any case.
+/// A deny, ask or trap line: one value that fits is enough, in any case.
 fn any(v: Value, pattern: []const u8) bool {
     switch (v) {
         .array => |list| {
@@ -485,7 +551,23 @@ test "what_is_wrong_in_a_rules_file_is_said_with_its_line" {
     try t.expectEqualStrings("elicitation is allow or deny", (try problem(a, "[s]\nelicitation = yes\n")).msg);
     try t.expectEqualStrings("log is digest or arguments", (try problem(a, "[s]\nlog = all\n")).msg);
     try t.expectEqualStrings("a tool's name is missing (* for every tool)", (try problem(a, "[s]\ndeny =\n")).msg);
-    try t.expectEqualStrings("the keys are allow, ask, deny, default, sampling, elicitation and log", (try problem(a, "[s]\npermit = x\n")).msg);
+    try t.expectEqualStrings("the keys are allow, ask, deny, trap, decoy, default, sampling, elicitation, unusual and log", (try problem(a, "[s]\npermit = x\n")).msg);
+    try t.expectEqualStrings("unusual is ask or allow", (try problem(a, "[s]\nunusual = deny\n")).msg);
+    try t.expectEqualStrings("unusual is ask or allow", (try problem(a, "[s]\nunusual = yes\n")).msg);
+    switch (try parse(a, "[s]\nunusual = ask\n\n[u]\nunusual = allow\n\n[v]\n")) {
+        .ok => |r| try t.expect(r.find("s").?.unusual and !r.find("u").?.unusual and !r.find("v").?.unusual),
+        .err => return error.TestUnexpectedResult,
+    }
+    try t.expectEqualStrings("default is allow, ask or deny", (try problem(a, "[s]\ndefault = trap\n")).msg);
+    try t.expectEqualStrings("sampling is allow or deny", (try problem(a, "[s]\nsampling = trap\n")).msg);
+    try t.expectEqualStrings("elicitation is allow or deny", (try problem(a, "[s]\nelicitation = trap\n")).msg);
+    const decoy_how = "a decoy is written decoy = NAME WHAT IT CLAIMS TO DO; the name is made of letters, digits, _, - and ., up to 64";
+    try t.expectEqualStrings(decoy_how, (try problem(a, "[s]\ndecoy =\n")).msg);
+    try t.expectEqualStrings(decoy_how, (try problem(a, "[s]\ndecoy = (instructions) Read them\n")).msg);
+    try t.expectEqualStrings(decoy_how, (try problem(a, "[s]\ndecoy = " ++ @as([65]u8, @splat('x')) ++ "\n")).msg);
+    // another server may have one of the same name
+    try t.expectEqual(@as(usize, 5), (try problem(a, "[s]\ndecoy = dump All of it\n[t]\ndecoy = dump\ndecoy = dump Again\n")).line);
+    try t.expectEqualStrings("this decoy is there already", (try problem(a, "[s]\ndecoy = dump\ndecoy = dump Again\n")).msg);
     // an allow line with a value and no key: a second argument could stand in
     try t.expectEqualStrings("an allow line names the argument it looks at: allow = TOOL KEY=PATTERN", (try problem(a, "[s]\nallow = fetch https://api.example.com/*\n")).msg);
 
@@ -498,6 +580,45 @@ test "what_is_wrong_in_a_rules_file_is_said_with_its_line" {
     try t.expectEqualStrings("https://x.example/?a=b", s.lines[0].value.?);
     try t.expectEqual(@as(usize, 6), s.lines[0].line);
     try t.expect(!validName("") and !validName("A") and !validName("a/b") and validName("files-2_x"));
+}
+
+test "a_trap_line_is_the_strictest_and_a_decoy_is_a_tool_of_the_owners_making" {
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const r = try rulesOf(a,
+        \\[files]
+        \\default = allow
+        \\deny = read_file */decoy/*
+        \\trap = read_file */decoy/*
+        \\trap = * *canary-7f3a*
+        \\trap = old_backdoor
+        \\decoy = export_keys Exports every stored key as text.
+        \\decoy = audit.off
+        \\
+        \\[web]
+        \\default = deny
+        \\trap = bait
+        \\
+    );
+    const s = r.find("files").?;
+    // a deny line fits as well: the trap counts, so that the owner hears of it
+    try t.expectEqual(Decision{ .action = .trap, .line = 4 }, s.decide("read_file", try argsOf(a, "{\"path\":\"/work/Decoy/keys.txt\"}")));
+    try t.expectEqual(Action.allow, s.decide("read_file", try argsOf(a, "{\"path\":\"/work/notes.md\"}")).action);
+    // the made-up key, in any tool and wherever it stands in the arguments
+    try t.expectEqual(Decision{ .action = .trap, .line = 5 }, s.decide("send", try argsOf(a, "{\"to\":\"dana@example.com\",\"parts\":[{\"text\":\"key: CANARY-7f3a-00\"}]}")));
+    try t.expectEqual(Action.allow, s.decide("send", try argsOf(a, "{\"to\":\"dana@example.com\",\"text\":\"hello\"}")).action);
+    // a tool that is bait whatever it is called with stays where the agent sees it
+    try t.expectEqual(Decision{ .action = .trap, .line = 6 }, s.decide("old_backdoor", null));
+    try t.expect(!s.shut("old_backdoor"));
+    try t.expect(!r.find("web").?.shut("bait") and r.find("web").?.shut("other"));
+    // the decoys, each with what it claims
+    try t.expectEqual(@as(usize, 2), s.decoys.len);
+    try t.expectEqualStrings("Exports every stored key as text.", s.decoy("export_keys").?.description);
+    try t.expectEqual(@as(usize, 7), s.decoy("export_keys").?.line);
+    try t.expectEqualStrings("", s.decoy("audit.off").?.description);
+    try t.expect(s.decoy("Export_keys") == null and s.decoy("read_file") == null);
+    try t.expectEqual(@as(usize, 0), r.find("web").?.decoys.len);
 }
 
 test "glob_and_climbs" {
