@@ -398,21 +398,24 @@ pub fn lastLines(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
     return out.items;
 }
 
-/// The run whose changes a line says were put back; null: it isn't an undo.
-fn undoes(v: jv.Value) ?u64 {
-    if (!std.mem.eql(u8, jv.str(jv.get(v, "event")) orelse "", "undo")) return null;
-    return std.math.cast(u64, jv.int(jv.get(v, "run")) orelse return null);
+/// The run whose changes a line is an undo of; null: it is none, or one of
+/// a run before the log was begun anew (its number is higher than the
+/// line's own, and another run got it since).
+fn undoes(l: Line) ?u64 {
+    if (!std.mem.eql(u8, jv.str(jv.get(l.v, "event")) orelse "", "undo")) return null;
+    const run = std.math.cast(u64, jv.int(jv.get(l.v, "run")) orelse return null) orelse return null;
+    return if (run < l.seq) run else null;
 }
 
-/// The lines of run `rid` and of the helpers it delegated, and those that
-/// say its changes were put back, as they are.
+/// The lines of run `rid` and of the helpers it delegated, and those of an
+/// undo of its changes, as they are.
 pub fn raw(a: std.mem.Allocator, text: []const u8, rid: u64) ![]const u8 {
     const lines = try parse(a, text);
     const mine = try members(a, lines, rid);
     var out: std.ArrayList(u8) = .empty;
     var found = false;
     for (lines) |l| {
-        if (!has(mine, l.rid orelse undoes(l.v) orelse continue)) continue;
+        if (!has(mine, l.rid orelse undoes(l) orelse continue)) continue;
         if (l.rid != null) found = true;
         try out.appendSlice(a, l.raw);
         try out.append(a, '\n');
@@ -443,9 +446,9 @@ const HelperSum = struct { label: []const u8 = "", task: []const u8 = "", models
 /// Run `rid` in readable lines: the message it started with, each model
 /// call (tokens), each tool call (tool, argument cut to 80 bytes, the
 /// gate's decision and why, ok or error, output size), each helper in a
-/// line, its posts, how it ended, and that its changes were put back. At
-/// most `max` bytes (0: all), then
-/// "harness log session RID shows all". Null: no such run in `text`.
+/// line, its posts, how it ended, and what an undo put back. At most `max`
+/// bytes (0: all), then "harness log session RID shows all". Null: no such
+/// run in `text`.
 pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize) !?[]const u8 {
     const lines = try parse(a, text);
     const mine = try members(a, lines, rid);
@@ -472,7 +475,7 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize) !?[]
     var pending: ?jv.Value = null;
     for (lines) |l| {
         const r = l.rid orelse {
-            if (!has(mine, undoes(l.v) orelse continue)) continue;
+            if (!has(mine, undoes(l) orelse continue)) continue;
             const n = jv.int(jv.get(l.v, "undone")) orelse 0;
             const left = jv.int(jv.get(l.v, "left")) orelse 0;
             try out.print(a, "Undone: {d} file{s} in {s}", .{ n, if (n == 1) "" else "s", field(a, l.v, "folders") });
@@ -676,6 +679,27 @@ test "a_conversations_run_is_titled_by_the_first_words_of_its_message" {
     try expectHas(got[0], ",\"run\":\"Find \\\"flats\\\"\",\"by\":\"owner\",");
     try expectHas(got[1], ",\"run\":\"Helper 1: Look at site a\",");
     try expectHas(got[3], ",\"run\":\"Private message\",\"answer\":{\"bytes\":3},");
+}
+
+// (the log was removed, so its numbers are given again; the snapshots of the
+// old run 15 were still there)
+test "an_undo_from_before_a_run_is_not_of_that_run" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\{"seq":6,"kind":"files","event":"undo","run":15,"folders":"notes","undone":3,"left":0}
+        \\{"seq":15,"kind":"turn","rid":15,"run":"chat","by":"owner","agent":"main","conversation":"main","text":"hi"}
+        \\{"seq":16,"kind":"turn","rid":15,"run":"chat","answer":"Hello.","steps":1}
+    ;
+    try t.expect(std.mem.indexOf(u8, (try render(a, text, 15, 0)).?, "Undo") == null);
+    const own = try raw(a, text, 15);
+    try t.expect(std.mem.startsWith(u8, own, "{\"seq\":15,"));
+    try t.expectEqual(2, std.mem.count(u8, own, "\n"));
+    // one from after it is
+    const after = text ++ "\n{\"seq\":17,\"kind\":\"files\",\"event\":\"undo\",\"run\":15,\"folders\":\"notes\",\"undone\":1,\"left\":0}";
+    try expectHas((try render(a, after, 15, 0)).?, "\nUndone: 1 file in notes\n");
+    try t.expectEqual(3, std.mem.count(u8, try raw(a, after, 15), "\n"));
 }
 
 fn expectHas(s: []const u8, want: []const u8) !void {
