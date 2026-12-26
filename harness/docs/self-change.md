@@ -379,7 +379,7 @@ nothing else: no list, no other goal's notes. In a private conversation
 |---|---|
 | `list`, `show NAME` | allowed |
 | `note NAME TEXT`, `done NAME LINE` | allowed, also after outside text (the note is marked). Only the goal's own run and a run you started may write a goal's notes or end it; another goal's run, a schedule's, a trigger's or a workflow's is refused |
-| `add` with the whole section | harness reads it first (a line that does not read, a name in use, twenty goals already, an undefined definition, a last day already past: back to the agent, unasked). Then it is a setup call: asked every time with harness's reading, "The first run starts at once." when it does, and the section, no "Allow 24 h", no "Always"; where nobody watches, refused and listed as skipped. A `deny` rule stops it |
+| `add` with the whole section | harness reads it first (a line that does not read, a name in use, twenty goals already, an undefined definition, a last day already past: back to the agent, unasked). Then it is a setup call: asked every time with harness's reading, "The first run is due now." when it is, and the section, no "Allow 24 h", no "Always"; where nobody watches, refused and listed as skipped. A `deny` rule stops it |
 | `rm NAME`, `pause NAME` | asked (an `allow goal rm *` line of yours lifts that); where nobody watches, refused |
 
 A goal the agent added is marked in the file (`; added by agent:main
