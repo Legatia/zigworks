@@ -83,14 +83,15 @@ deleted), `undo` (run, folders, files put back, files left) and `prune`
 SHA-256 of the line before it; `harness log verify` finds the first line
 that was changed, removed or reordered, and also lines cut from the end,
 by the last line named in `state/status`; the Log app's "Verify the log"
-goes by the last line the running harness wrote. If the log no longer has
-the line named in `state/status` when harness starts, because its end was
-cut off or never reached the disk, the first line of that start is a
-`config` line `lines missing before this one` (`why`, `expected`: the hash
-of the line named), and harness says it in `main`: "Lines of the log are
-missing before line 813 (2026-12-04 09:30:12): it ended before the last line
-harness noted." Where that start has no chat (`harness memory list`), or the
-message doesn't get through, it is said later. A log that has grown past that
-line is as it should be. Stored secrets are masked in every
-field, what you type included. `harness receipt N` signs one tool call's
-lines so they can be handed to someone else ([Receipts](security-and-injection.md#receipts-harness-receipt)).
+goes by the last line the running harness wrote. Where part of the file is
+damaged so that no line ends in it, both name the line before that part.
+If the log no longer has the line named in `state/status` when harness
+starts, because its end was cut off or never reached the disk, the first
+line of that start is a `config` line `lines missing before this one`
+(`why`, `expected`: the hash of the line named), and harness says it in
+`main`: "Lines of the log are missing before line 813 (2026-12-04
+09:30:12): it ended before the last line harness noted." Where that start
+has no chat (`harness memory list`), or the message doesn't get through, it
+is said later. A log that has grown past that line is as it should be.
+Stored secrets are masked in every field, what you type included.
+`harness receipt N` signs one tool call's lines so they can be handed to someone else ([Receipts](security-and-injection.md#receipts-harness-receipt)).

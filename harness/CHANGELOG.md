@@ -579,7 +579,10 @@ under `harness-vVERSION`.
 - A message kept to be sent again is "Not sent yet" in the Log, with the number
   of its item, which failed ones have too. It said "Kept", without the item.
 - "Verify the log" names the line it found by its time too, "line 51 (08:23:36)",
-  and `line 51` in the Log's filter shows it, however old it is.
+  and `line 51` in the Log's filter shows it, however old it is. Where part of
+  the file is damaged so that no line ends in it, it names the line before:
+  "the log can't be read after line 51". It said "Not checked", and
+  `harness log verify` ended with an error.
 - Back from a run opened in a low window: the focus is on the row that was
   pressed. It was on the title of the run shown again, often out of view.
 - "Show all" over the runs, pressed by a key, puts the focus on the first run

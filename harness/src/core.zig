@@ -21743,7 +21743,8 @@ pub const Core = struct {
             const missing = v.broken_at == null and !v.has;
             var out: std.ArrayList(u8) = .empty;
             try out.print(a, "{{\"ok\":{},\"lines\":{d},\"broken_at\":{d},\"missing\":{},\"wrote\":{d}", .{ v.broken_at == null and !missing, v.lines, v.broken_at orelse 0, missing, end.seq });
-            if (v.broken_at) |n| if (try c.brokenLine(a, n)) |line| try out.print(a, ",\"line\":{s}", .{line});
+            // (where no line can be read, the one before it)
+            if (v.broken_at) |n| if (try c.brokenLine(a, if (v.unread) n - 1 else n)) |line| try out.print(a, "{s},\"line\":{s}", .{ if (v.unread) ",\"after\":true" else "", line });
             try out.append(a, '}');
             return .{ .body = try c.masks.scrubAlloc(a, out.items) };
         }
@@ -21806,6 +21807,7 @@ pub const Core = struct {
     /// The line in the log file's place `n` (from 1) as the pages get it;
     /// null when what stands there is none of the log's.
     fn brokenLine(c: *Core, a: std.mem.Allocator, n: u64) !?[]const u8 {
+        if (n == 0) return null;
         const text = Io.Dir.cwd().readFileAlloc(c.io, c.paths.log, a, .limited(256 << 20)) catch return null;
         var it = std.mem.splitScalar(u8, text, '\n');
         for (1..n) |_| _ = it.next() orelse return null;
@@ -40380,6 +40382,14 @@ test "the_log_apps_check_names_the_line_the_chain_breaks_at" {
     const cut = appCall(&f, "log", .GET, "log/verify", "", "").body;
     try expectHas(cut, try std.fmt.allocPrint(a, "\"broken_at\":{d},", .{at}));
     try t.expect(std.mem.indexOf(u8, cut, "\"line\"") == null);
+    // no line end for longer than a line can be: the line before it is named
+    const zeros = try a.alloc(u8, 300 * 1024);
+    @memset(zeros, 0);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = try std.mem.concat(a, u8, &.{ whole[0..from], zeros, whole[to..] }) });
+    const unread = appCall(&f, "log", .GET, "log/verify", "", "").body;
+    try expectHas(unread, try std.fmt.allocPrint(a, "\"broken_at\":{d},", .{at}));
+    const first = std.mem.lastIndexOfScalar(u8, whole[0 .. from - 1], '\n').? + 1;
+    try expectHas(unread, try std.fmt.allocPrint(a, ",\"after\":true,\"line\":{s}}}", .{whole[first .. from - 1]}));
 }
 
 test "app_answers_carry_harnesss_zone_and_the_conversations_titles" {

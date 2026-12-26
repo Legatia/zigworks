@@ -3593,6 +3593,9 @@ await check('log/app.js: the check names the line it found with its time, and "l
   eq(await check({ broken_at: 5 }), 'line 5, or one before it, was changed, removed or reordered.', 'its number alone:');
   p.type('line 4711');
   eq(p.el('state').textContent, 'No line matches.', 'gone with the check that named it:');
+  // what stands there can't be read as lines: the line before it, found by its number like the others
+  eq(/^the log can't be read after line 4711 \(19.Dec.*\d\d:\d\d:36\)\.$/.test(await check({ broken_at: 4712, after: true, line: old })), true, 'the line before: ' + says());
+  eq(shown().join('|') + ' ' + p.el('state').textContent, 'Workflow started: trips-3 1 line', 'and it is there:');
 });
 
 await check('log/app.js: with harness gone before anything was read it says so once, as Files does, and then what it reads', async () => {

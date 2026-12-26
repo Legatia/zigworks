@@ -143,11 +143,18 @@ pub const Log = struct {
         const buf = try l.gpa.alloc(u8, 256 * 1024);
         defer l.gpa.free(buf);
         var r = l.file.reader(l.io, buf);
-        while (try r.interface.takeDelimiter('\n')) |line| {
+        while (true) {
+            const line = (r.interface.takeDelimiter('\n') catch |e| switch (e) {
+                // no line is so long: damage, and none of it is the line
+                error.StreamTooLong => {
+                    _ = r.interface.discardDelimiterInclusive('\n') catch |x| return if (x == error.EndOfStream) false else x;
+                    continue;
+                },
+                else => return e,
+            }) orelse return false;
             const lh = hashLine(line);
             if (std.mem.eql(u8, &lh, h)) return true;
         }
-        return false;
     }
 
     /// The last line written: its number and its hash.
@@ -362,6 +369,9 @@ pub fn prevOf(line: []const u8) ?[]const u8 {
 pub const Verdict = struct {
     lines: u64,
     broken_at: ?u64,
+    /// What stands at `broken_at` can't be read as lines: no line ends in it
+    /// for longer than a line can be.
+    unread: bool = false,
     last: [64]u8,
     /// Whether the hash `verifyTo` looked for is a line's (or the start's,
     /// before the first line).
@@ -369,7 +379,8 @@ pub const Verdict = struct {
 };
 
 /// Checks the chain from the first line; `broken_at` is the first line (1-based)
-/// whose `prev` does not match the line before or whose seq is out of order.
+/// whose `prev` does not match the line before or whose seq is out of order,
+/// or the place of a stretch with no line end.
 pub fn verify(io: Io, path: []const u8) !Verdict {
     return verifyTo(io, path, null);
 }
@@ -394,7 +405,10 @@ pub fn verifyTo(io: Io, path: []const u8, expect: ?*const [64]u8) !Verdict {
     var n: u64 = 0;
     var read: u64 = 0;
     while (true) {
-        const raw = (try r.interface.takeDelimiter('\n')) orelse break;
+        const raw = (r.interface.takeDelimiter('\n') catch |e| switch (e) {
+            error.StreamTooLong => return .{ .lines = n + 1, .broken_at = n + 1, .unread = true, .last = prev, .has = has },
+            else => return e,
+        }) orelse break;
         read += raw.len + 1;
         if (unfinished and read > size) break;
         n += 1;
@@ -429,6 +443,10 @@ pub fn check(io: Io, arena: std.mem.Allocator, path: []const u8, expect: ?[64]u8
         else
             .{ .ok = true, .text = try std.fmt.allocPrint(arena, "No log yet at {s}: harness starts it when it first runs.", .{path}) },
         else => return e,
+    };
+    if (v.broken_at) |n| if (v.unread) return .{
+        .ok = false,
+        .text = try std.fmt.allocPrint(arena, "Broken {s} line {d} of {s}: what stands there can't be read as lines.", .{ if (n > 1) "after" else "at", @max(n - 1, 1), path }),
     };
     if (v.broken_at) |n| return .{ .ok = false, .text = try std.fmt.allocPrint(arena, "Broken at line {d} of {s}: that line, or one before it, was changed, removed or reordered.", .{ n, path }) };
     if (wrote and !v.has) return .{ .ok = false, .text = try std.fmt.allocPrint(arena, "Lines are missing from the end of {s}: its {d} lines chain, but the last line harness wrote (state/status names it) is not among them.", .{ path, v.lines }) };
@@ -845,4 +863,42 @@ test "a_log_that_only_grew_contains_the_old_end" {
     try t.expect(l2.offset > 4 * 1024 * 1024);
     try t.expect(try l2.contains(&mid));
     try t.expect(!try l2.contains(&other));
+}
+
+test "a_stretch_with_no_line_end_is_none_of_the_lines_and_the_check_names_the_line_before_it" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try tmpPath(&tmp, a);
+    var l = try Log.open(t.allocator, t.io, path);
+    for ([_][]const u8{ "a", "b" }) |x| try l.write(.chat, false, .{ .text = x });
+    const lost = l.lastHash();
+    try l.write(.chat, false, .{ .text = "c" });
+    const after = l.lastHash();
+    const long: [max_field]u8 = @splat('x');
+    for (0..2200) |_| try l.write(.chat, false, .{ .text = @as([]const u8, &long) });
+    l.close();
+    const whole = try Io.Dir.cwd().readFileAlloc(t.io, path, a, .unlimited);
+    const b = std.mem.lastIndexOfScalar(u8, whole[0..std.mem.indexOf(u8, whole, "\"text\":\"b\"").?], '\n').? + 1;
+    const c = std.mem.indexOfScalarPos(u8, whole, b, '\n').?;
+    const zeros = try a.alloc(u8, 700 * 1024);
+    @memset(zeros, 0);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = try std.mem.concat(a, u8, &.{ whole[0..b], zeros, whole[c..] }) });
+    var l2 = try Log.open(t.allocator, t.io, path);
+    try t.expect(l2.offset > 4 * 1024 * 1024 + zeros.len);
+    try t.expect(!try l2.contains(&lost));
+    try t.expect(try l2.contains(&after));
+    l2.close();
+    const v = try verify(t.io, path);
+    try t.expectEqual(2, v.broken_at);
+    try t.expect(v.unread);
+    const said = try check(t.io, a, path, null);
+    try t.expect(!said.ok);
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "Broken after line 1 of {s}: what stands there can't be read as lines.", .{path}), said.text);
+    // from the first line on
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = zeros });
+    try t.expectEqual(1, (try verify(t.io, path)).broken_at);
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "Broken at line 1 of {s}: what stands there can't be read as lines.", .{path}), (try check(t.io, a, path, null)).text);
 }

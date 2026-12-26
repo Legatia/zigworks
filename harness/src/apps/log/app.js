@@ -781,7 +781,10 @@
     // (the lines left have whole chains: what is gone was cut off their end)
     if (d.missing) verified.textContent = at + (d.lines === 0 ? "all " + d.wrote + " lines harness wrote are missing." : "lines are missing from the end of the log." + (d.lines < d.wrote ? " It has " + d.lines + (d.lines === 1 ? " line" : " lines") + ", harness wrote " + d.wrote + "." : ""));
     // (by its own number: in the place of a line that was removed stands the next one)
-    else if (!d.ok) verified.textContent = at + "line " + (d.line ? d.line.seq : d.broken_at) + (d.line && !isNaN(Date.parse(d.line.time)) ? " (" + when(d.line.time, true) + ")" : "") + ", or one before it, was changed, removed or reordered.";
+    else if (!d.ok) {
+      var named = "line " + (d.line ? d.line.seq : d.broken_at) + (d.line && !isNaN(Date.parse(d.line.time)) ? " (" + when(d.line.time, true) + ")" : "");
+      verified.textContent = at + (d.after ? "the log can't be read after " + named + "." : named + ", or one before it, was changed, removed or reordered.");
+    }
     else verified.textContent = at + (d.lines === 0 ? "the log has no lines yet." : d.lines === 1 ? "its 1 line is as harness wrote it." : "all " + d.lines + " lines are as harness wrote them.");
   }
 
