@@ -230,7 +230,8 @@ is open again.
   page they stand there again, not saved. A change harness refused
   is said at its setting; a
   sentence too long for the room there is cut, with "Show all". Until it
-  was in view for a second, with nothing over it, its tab is marked, and
+  was in view for a second, with nothing over it (what "Show all" holds
+  back isn't waited for), its tab is marked, and
   with Settings closed the line under the chat names one such change and
   how many more there are ("Not saved: … 1 more in Settings."); it follows
   as they are read or saved, until none is left. If harness was only

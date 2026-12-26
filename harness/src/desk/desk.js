@@ -4463,13 +4463,19 @@ function paneView() {
   return { top: Math.max(view.top, $("settings").querySelector(".tabs").getBoundingClientRect().bottom), bottom: view.bottom };
 }
 
-/** Whether nothing lies over the words of the line `p`: no bubble, no other dialog. Each line of them is asked for at its ends and its middle. */
+/**
+ * Whether nothing lies over the words of the line `p`: no bubble, no other
+ * dialog. Each line of them is asked for at its ends and its middle. Of a
+ * text that is cut ("Show all") those the box shows are: one with less than
+ * half its height in it is one the cut leaves out.
+ */
 function uncovered(p, view) {
   const words = document.createRange();
   words.selectNodeContents(p);
   const box = p.getBoundingClientRect();
   const own = p.closest(".setting, #chgList li") || p;
   for (const r of words.getClientRects()) {
+    if (Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top) < r.height / 2) continue;
     const [left, right] = [Math.max(r.left, box.left) + 2, Math.min(r.right, box.right) - 2];
     const y = (Math.max(r.top, box.top, view.top) + Math.min(r.bottom, box.bottom, view.bottom)) / 2;
     if (right < left || y < box.top || y > box.bottom || y < view.top || y > view.bottom) continue;
