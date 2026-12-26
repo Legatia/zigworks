@@ -2534,6 +2534,8 @@ pub const Core = struct {
         return c.busy.load(.acquire) or c.queue.items.len > 0 or c.bg_active.load(.acquire) > 0 or c.proxy_active.load(.acquire) > 0 or c.restarting.load(.acquire) or c.polling.load(.acquire) or c.diary.reading.load(.acquire) or c.errands.running.load(.acquire);
     }
 
+    const reload_busy = "Busy; send /reload again when nothing is running.";
+
     /// Re-reads the settings files; refused while anything runs.
     pub fn reload(c: *Core) ![]const u8 {
         // the desk's writes the files read below have in them
@@ -2572,6 +2574,12 @@ pub const Core = struct {
         var keys_arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer keys_arena.deinit();
         const keys: Keys = while (true) {
+            // (looked at again below, with both locks: a change the desk
+            // made comes here every few seconds until nothing runs)
+            c.queue_mutex.lockUncancelable(c.io);
+            const runs = c.somethingRuns();
+            c.queue_mutex.unlock(c.io);
+            if (runs) return reload_busy;
             const text = c.readOr(keys_arena.allocator(), c.paths.config);
             const added = c.keysAdded(keys_arena.allocator(), text);
             c.settings_mutex.lockUncancelable(c.io);
@@ -2585,7 +2593,7 @@ pub const Core = struct {
         defer if (settings_locked) c.settings_mutex.unlock(c.io);
         var queue_locked = true;
         defer if (queue_locked) c.queue_mutex.unlock(c.io);
-        if (c.somethingRuns()) return "Busy; send /reload again when nothing is running.";
+        if (c.somethingRuns()) return reload_busy;
         var fresh: std.heap.ArenaAllocator = .init(c.gpa);
         const saved_cfg = c.cfg;
         const saved_rules = c.rule_list;
@@ -32982,6 +32990,16 @@ test "a_reload_reads_no_key_while_it_holds_its_locks" {
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try t.expectEqual(0, look.held);
     try t.expectEqualStrings("key-added-since-five", f.core.providers.find("five").?.key);
+    // refused while something runs (a change made on the desk is tried every
+    // few seconds then): no read, so no question of the system's store
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.mem.concat(a, u8, &.{ four, "[provider six]\napi = openai\nurl = http://127.0.0.1:1\n" }) });
+    try st.put(t.io, "six", "key-added-since-six");
+    f.core.busy.store(true, .release);
+    try t.expectEqualStrings("Busy; send /reload again when nothing is running.", try f.core.reload());
+    try t.expectEqual(0, look.times("six"));
+    f.core.busy.store(false, .release);
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try t.expectEqualStrings("key-added-since-six", f.core.providers.find("six").?.key);
 }
 
 test "a_start_takes_the_secrets_just_read_and_a_question_takes_none_of_the_servers_time" {
@@ -36387,7 +36405,13 @@ test "goal_add_by_the_agent_is_asked_every_time_refused_where_nobody_watches_and
     try expectHas(try f.e.request(7), "not added: the section's line 3 has an error: every = 5m (every is at least 1h)");
     try t.expectEqual(2, f.rec.count("BUTTONS"));
     // taken back exactly: its section as it was added, and its notes
+    const before = f.core.desk_feed.last();
     try t.expectEqualStrings("Undone: goal zig is removed, with its notes. (Change 2 is the undo.)", try f.core.command(a, "/change undo 1"));
+    // the desk's list of changes is told, and hears nothing of a refusal
+    try expectHas(deskCall(&f, .GET, "events", try std.fmt.allocPrint(a, "after={d}&wait=0", .{before}), "").body, "\"type\":\"facts\"");
+    const undone = f.core.desk_feed.last();
+    try expectHas(try f.core.command(a, "/change undo 1"), "Change 1 was undone already");
+    try t.expect(std.mem.indexOf(u8, deskCall(&f, .GET, "events", try std.fmt.allocPrint(a, "after={d}&wait=0", .{undone}), "").body, "\"type\":\"facts\"") == null);
     try t.expectEqual(0, f.core.goal_list.len);
     try t.expect(std.mem.indexOf(u8, goalsFile(&f), "[zig]") == null);
     // nobody watching (a goal's own run): refused, and listed as skipped
@@ -52756,6 +52780,8 @@ const Changes = struct {
             else => unreachable,
         };
         if (!done.ok) return done;
+        // (the desk reads the list anew: once the record has the undo)
+        defer c.desk_feed.push("facts", "");
         c.log.write(.config, false, .{ .event = "change undone", .change = n, .what = @tagName(ch.kind), .name = ch.name, .via = via }) catch {};
         const line = changes_mod.add(c.io, a, c.paths.state, .{ .kind = ch.kind, .name = ch.name, .action = .undo, .of = n, .by = "owner", .how = .owner }) catch |e|
             return .{ .ok = true, .said = try std.fmt.allocPrint(a, "{s} The record of changes could not be written ({s}), so change {d} still looks as if it stood.", .{ done.said, @errorName(e), n }) };
@@ -57652,6 +57678,12 @@ test "a_password_an_agent_asked_for_is_given_to_it_and_kept_nowhere_else" {
         try expectHas(x, "What is the password of the router?");
         try expectHas(x, "the blue one");
     }
+    // nor in the conversation as it is kept over a restart
+    waitWorker(f.core);
+    const kept = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ f.core.paths.state, "contexts", "main.main.jsonl" }), a, .unlimited);
+    try expectNot(kept, "sesame");
+    try expectHas(kept, "\"content\":\"wrote: (withheld)\"");
+    try expectHas(kept, "\"content\":\"wrote: the blue one\"");
 }
 
 test "an_approval_beside_a_question_in_words_takes_the_desks_message" {

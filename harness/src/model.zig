@@ -44,6 +44,9 @@ pub const ToolResult = struct {
     /// the provider's own content where it takes them, else as their
     /// `fallback` text after `content`.
     media: []const Media = &.{},
+    /// What a conversation's file and a summary have in place of `content`:
+    /// a password the owner gave the agent stays in memory, for its turns.
+    kept: ?[]const u8 = null,
 
     /// The result as text alone: each file's fallback after the content.
     pub fn withoutMedia(r: ToolResult, arena: std.mem.Allocator) !ToolResult {
@@ -51,7 +54,7 @@ pub const ToolResult = struct {
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(arena, r.content);
         for (r.media) |m| try appendFallback(&out, arena, m);
-        return .{ .id = r.id, .content = out.items, .is_error = r.is_error };
+        return .{ .id = r.id, .content = out.items, .is_error = r.is_error, .kept = r.kept };
     }
 };
 

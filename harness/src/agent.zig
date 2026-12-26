@@ -992,7 +992,7 @@ pub const Conversation = struct {
                         try out.appendSlice(a, "{\"result\":");
                         try util.jsonString(out, a, x.id);
                         try out.print(a, ",\"is_error\":{s},\"content\":", .{if (x.is_error) "true" else "false"});
-                        try util.jsonString(out, a, try sc.scrubAlloc(a, x.content));
+                        try util.jsonString(out, a, try sc.scrubAlloc(a, x.kept orelse x.content));
                     },
                     .thinking => unreachable,
                 }
@@ -1231,7 +1231,7 @@ fn keep(tn: *Conversation.Turn, m: model.Message) !void {
         blocks[i] = switch (b) {
             .text => |s| .{ .text = try a.dupe(u8, s) },
             .tool_use => |u| .{ .tool_use = .{ .id = try a.dupe(u8, u.id), .name = try a.dupe(u8, u.name), .input_json = try a.dupe(u8, u.input_json) } },
-            .tool_result => |r| .{ .tool_result = .{ .id = try a.dupe(u8, r.id), .content = try a.dupe(u8, r.content), .is_error = r.is_error, .media = try keepMedia(a, r.media) } },
+            .tool_result => |r| .{ .tool_result = .{ .id = try a.dupe(u8, r.id), .content = try a.dupe(u8, r.content), .is_error = r.is_error, .media = try keepMedia(a, r.media), .kept = if (r.kept) |k| try a.dupe(u8, k) else null } },
             .thinking => |raw| .{ .thinking = try a.dupe(u8, raw) },
         };
         tn.bytes += switch (b) {
@@ -1294,7 +1294,7 @@ fn resultBlock(r: *const Run, a: std.mem.Allocator, tn: *const Conversation.Turn
             media = &.{};
         }
     }
-    return .{ .tool_result = .{ .id = id, .content = content, .is_error = out.is_error, .media = media } };
+    return .{ .tool_result = .{ .id = id, .content = content, .is_error = out.is_error, .media = media, .kept = out.kept } };
 }
 
 pub const Run = struct {
@@ -5678,10 +5678,11 @@ fn readsUnasked(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []c
 }
 
 fn callTool(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []const u8) !tools.Output {
-    const out = try callToolRaw(r, a, name, input_json);
+    var out = try callToolRaw(r, a, name, input_json);
     // the model's API refuses a request that is not UTF-8, and with it every
     // later one that carries this turn: a tool's bytes are made valid here
-    return .{ .text = try util.validUtf8(a, out.text), .is_error = out.is_error, .images = out.images, .media = out.media, .outside = out.outside };
+    out.text = try util.validUtf8(a, out.text);
+    return out;
 }
 
 fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []const u8) !tools.Output {
@@ -7268,7 +7269,6 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
     if (size > max_question) return .{ .text = try std.fmt.allocPrint(a, "refused: too long to ask the owner ({d} bytes; a question and its draft are at most {d})", .{ size, max_question }), .is_error = true };
     if (try decideAndAsk(r, a, .ask_owner, "ask_owner", question, "", r.now())) |why|
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
-    var secret = false;
     const out: tools.Output = out: {
         const asker = r.asker orelse break :out .{ .text = "no one to ask", .is_error = true };
         if (r.deadline_s > 0 and r.deadline_s * 1000 - util.nowMs(r.io) < 100) break :out .{ .text = "no time left in the turn to ask the owner", .is_error = true };
@@ -7293,10 +7293,11 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
         break :out switch (got.answer) {
             .answered => if (draft != null)
                 (if (eql(u8, got.key, "drop")) tools.Output{ .text = "dropped" } else if (got.text.len > 0) tools.Output{ .text = try std.fmt.allocPrint(a, "draft replaced by the owner: {s}", .{got.text}) } else tools.Output{ .text = "draft used as it is" })
-            else if (eql(u8, got.key, "text")) wrote: {
-                secret = got.secret;
-                break :wrote tools.Output{ .text = try std.fmt.allocPrint(a, "wrote: {s}", .{got.text}) };
-            } else tools.Output{ .text = try std.fmt.allocPrint(a, "chose: {s}", .{got.text}) },
+            else if (eql(u8, got.key, "text"))
+                // (a password: for this agent's turns alone, never written down)
+                tools.Output{ .text = try std.fmt.allocPrint(a, "wrote: {s}", .{got.text}), .kept = if (got.secret) "wrote: (withheld)" else null }
+            else
+                tools.Output{ .text = try std.fmt.allocPrint(a, "chose: {s}", .{got.text}) },
             .timeout => .{ .text = "no answer in time", .is_error = true },
             .unsent => .{ .text = "the question could not be sent to the owner", .is_error = true },
             .withdrawn => .{ .text = if (r.env.stop.load(.acquire)) "stopped by the owner" else "no one is left to answer", .is_error = true },
@@ -7305,7 +7306,7 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
             .deferred => .{ .text = "no answer now", .is_error = true },
         };
     };
-    try r.logRun(.tool, r.isPrivate(), .{ .tool = "ask_owner", .arg = question, .is_error = out.is_error, .output = if (secret) "wrote: (withheld)" else out.text, .bytes = out.text.len });
+    try r.logRun(.tool, r.isPrivate(), .{ .tool = "ask_owner", .arg = question, .is_error = out.is_error, .output = out.kept orelse out.text, .bytes = out.text.len });
     return out;
 }
 
@@ -9706,7 +9707,7 @@ fn turnText(a: std.mem.Allocator, tn: *const Conversation.Turn, hidden: bool) ![
                 try turn_text.print(a, "Agent: {s}\n", .{util.cut(x, 2000)})
             else
                 try turn_text.print(a, "(tool {s}: {s})\n", .{ u.name, util.cut(u.input_json, 300) }),
-            .tool_result => |x| try turn_text.print(a, "(result: {s})\n", .{util.cut(x.content, 500)}),
+            .tool_result => |x| try turn_text.print(a, "(result: {s})\n", .{util.cut(x.kept orelse x.content, 500)}),
             .thinking => {},
         }
     };
@@ -12009,6 +12010,21 @@ test "private_turns_are_left_out_of_summaries" {
     }
     try t.expect(f.conv.summary != null);
     try t.expect(std.mem.indexOf(u8, try f.e.request(7), "zebra-secret") == null);
+}
+
+test "an_asked_password_is_left_out_of_summaries" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tn: Conversation.Turn = .{ .arena = .init(t.allocator) };
+    defer tn.arena.deinit();
+    const words: model.Message = .{ .role = .user, .blocks = &.{
+        .{ .tool_result = .{ .id = "tu_1", .content = "wrote: open sesame", .kept = "wrote: (withheld)" } },
+        .{ .tool_result = .{ .id = "tu_2", .content = "wrote: the blue one" } },
+    } };
+    // (as a turn has it: copied)
+    try keep(&tn, words);
+    try t.expectEqualStrings("(result: wrote: (withheld))\n(result: wrote: the blue one)\n", try turnText(a, &tn, false));
 }
 
 test "system_prompt_is_the_same_across_turns" {

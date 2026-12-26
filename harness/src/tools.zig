@@ -132,6 +132,8 @@ pub const Output = struct {
     /// server (it failed, timed out or was stopped): what it does may
     /// have been done.
     unanswered: bool = false,
+    /// What is kept of the call in place of `text` (`model.ToolResult.kept`).
+    kept: ?[]const u8 = null,
 };
 
 /// What reads a command on this machine, said to the model: it can't tell

@@ -294,10 +294,13 @@ under `harness-vVERSION`.
   desk's "You, on the desk: …" in Telegram, where the conversation or the
   item is private or the item asks for a password or a code, and where the
   number is missing or no item has it.
-- A password or a code an agent asks you for goes to that agent alone: the
-  log and the Inbox say "(withheld)" for it, and `state/inbox` keeps only its
-  size. All had the words, and the Inbox app wrote "Answered: text" before
-  any answer in words.
+- A password or a code an agent asks you for is given to that agent and not
+  written down: the log, the Inbox, the conversation's file and summaries say
+  "(withheld)" for it, and `state/inbox` keeps only its size. All had the
+  words. So the agent asks again after a restart; and where it types the
+  password into a command, that command is logged as any other. The Inbox app
+  wrote "Answered: text" before any answer in words.
+- The desk's list of changes is read anew after `/change undo` too.
 - The floating window you close stays closed when harness can't save that;
   the desk says "Not changed" instead of nothing.
 - In the setup pages the reason beside a field goes once you change that

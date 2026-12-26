@@ -22,6 +22,9 @@ pub const reenter_every_ms = 5000;
 pub const page_ask_every_ms = 5000;
 /// `harness run` ending with a failure within this long is said.
 pub const early_exit_ms = 10_000;
+/// Said after a key was stored in place of another: /reload takes only a
+/// key harness didn't have at its start.
+const replaced_text = "The new key is used after a restart: Stop Gweyn Harness, then Start Gweyn Harness.";
 
 pub const State = enum { setup, down, connecting, in };
 
@@ -276,7 +279,7 @@ pub const Controller = struct {
             .key => |k| try c.onKey(k, &fx, a),
             .stored => |r| if (c.form) |*f| if (f.step == .store and r.gen == c.form_gen) {
                 if (r.ok) {
-                    try c.finish(now, &fx);
+                    try c.finish(now, true, &fx);
                 } else try c.failStep(r.text, "harness secret add failed.", &fx);
             },
             .loaded => |l| if (c.state == .in and (l.status == 401 or l.status == 403)) {
@@ -561,7 +564,7 @@ pub const Controller = struct {
         }
         f.said = try c.form_arena.allocator().dupe(u8, firstLine(out));
         if (f.key == .given) return c.runStep(.store, bin, fx, a);
-        try c.finish(now, fx);
+        try c.finish(now, false, fx);
     }
 
     fn onKey(c: *Controller, k: @FieldType(Event, "key"), fx: *Fx, a: std.mem.Allocator) !void {
@@ -591,16 +594,18 @@ pub const Controller = struct {
     }
 
     /// Every step done. While harness runs, `harness config set` said what
-    /// the change waits for (/reload, or a restart): that line, and the
-    /// desk again. Otherwise harness is started and entered.
-    fn finish(c: *Controller, now: i64, fx: *Fx) !void {
+    /// the change waits for (/reload, or a restart): that line, or the one
+    /// for a key just `stored` in place of another, and the desk again. Otherwise harness is started
+    /// and entered.
+    fn finish(c: *Controller, now: i64, stored: bool, fx: *Fx) !void {
         const said = c.form.?.said;
+        const replaced = stored and c.form.?.form.replace;
         if (c.form.?.mode == .first) try fx.add(.{ .mark = false });
         c.form = null;
         c.state = .down;
         c.reentering = false;
         if (std.mem.startsWith(u8, said, "harness is running")) {
-            try fx.add(.{ .alert = .{ .title = "Saved", .text = said } });
+            try fx.add(.{ .alert = .{ .title = "Saved", .text = if (replaced) replaced_text else said } });
             return c.checkNow(now, fx);
         }
         c.screen = null;
@@ -1633,7 +1638,8 @@ test "the_key_is_asked_again_only_when_chosen_or_new" {
             const st = storeOf(fx).?;
             try t.expectEqualStrings(if (case[0].provider == .anthropic) "anthropic" else "openai", st.argv[3]);
             const done = try r.ev(.{ .stored = .{ .gen = st.gen, .ok = true } });
-            try t.expectEqualStrings("harness is running: send /reload to use it.", alertOf(done).?.text);
+            // (/reload takes a key harness didn't have, not one in place of another)
+            try t.expectEqualStrings(if (case[0].replace) replaced_text else "harness is running: send /reload to use it.", alertOf(done).?.text);
             // "Provider and key…" never marks the folder unfinished
             try t.expect(markOf(done) == null);
         } else try t.expect(storeOf(fx) == null and alertOf(fx) != null);
