@@ -295,11 +295,59 @@ pub fn lineOk(s: []const u8) bool {
     return evening.addressOk(s);
 }
 
-/// A language's code: letters and `-`, 2 to 16 bytes ("en", "pt-BR").
+/// What an answer to a language that isn't one says.
+pub const not_a_language = "A language is its code, like en or pl.";
+
+/// Whether persona.md's `language` reads: letters and `-`, 2 to 16 bytes.
+/// Looser than `languageCode`: harness once saved "English", and that file
+/// is still the owner's.
 pub fn languageOk(s: []const u8) bool {
     if (s.len < 2 or s.len > 16) return false;
     for (s) |ch| if (!(std.ascii.isAlphabetic(ch) or ch == '-')) return false;
     return true;
+}
+
+/// The two-letter codes of ISO 639-1.
+const iso_639_1 =
+    "aa ab ae af ak am an ar as av ay az ba be bg bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ee el en " ++
+    "eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja " ++
+    "jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na nb " ++
+    "nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq " ++
+    "sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu";
+
+/// `s` as a language's code: a two-letter one of ISO 639-1 or three
+/// letters, then a script and a region if it has them, each in the case it
+/// is written in ("en", "pt-BR", "zh-Hant-TW"); null: it is none.
+pub fn languageCode(a: std.mem.Allocator, s: []const u8) !?[]const u8 {
+    const out = try a.dupe(u8, s);
+    var it = std.mem.splitScalar(u8, out, '-');
+    const lang = @constCast(it.first());
+    for (lang) |*ch| ch.* = std.ascii.toLower(ch.*);
+    const real = lang.len == 3 or (lang.len == 2 and blk: {
+        var known = std.mem.splitScalar(u8, iso_639_1, ' ');
+        while (known.next()) |k| if (std.mem.eql(u8, k, lang)) break :blk true;
+        break :blk false;
+    });
+    if (!real) return null;
+    for (lang) |ch| if (!std.ascii.isAlphabetic(ch)) return null;
+    var part = it.next() orelse return out;
+    if (part.len == 4) {
+        for (@constCast(part), 0..) |*ch, i| {
+            if (!std.ascii.isAlphabetic(ch.*)) return null;
+            ch.* = if (i == 0) std.ascii.toUpper(ch.*) else std.ascii.toLower(ch.*);
+        }
+        part = it.next() orelse return out;
+    }
+    if (it.next() != null) return null;
+    switch (part.len) {
+        2 => for (@constCast(part)) |*ch| {
+            if (!std.ascii.isAlphabetic(ch.*)) return null;
+            ch.* = std.ascii.toUpper(ch.*);
+        },
+        3 => for (part) |ch| if (!std.ascii.isDigit(ch)) return null,
+        else => return null,
+    }
+    return out;
 }
 
 /// What harness runs with, and why it fell back ("": it didn't).
@@ -508,6 +556,19 @@ pub fn showText(a: std.mem.Allocator, l: Loaded, all: []const u8) ![]const u8 {
 // ---- tests ----
 
 const t = std.testing;
+
+test "a_language_is_a_real_code_in_any_case" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][2][]const u8{
+        .{ "en", "en" }, .{ "PL", "pl" }, .{ "pt-br", "pt-BR" }, .{ "zh-hant-tw", "zh-Hant-TW" }, .{ "es-419", "es-419" }, .{ "HSB", "hsb" },
+    }) |x| try t.expectEqualStrings(x[1], (try languageCode(a, x[0])).?);
+    for ([_][]const u8{ "", "e", "xx", "English", "polski", "en-", "-en", "en-english", "e1", "en--GB", "en GB", "zh-Hant-TW-x-long" }) |x|
+        try t.expect((try languageCode(a, x)) == null);
+    // a file that has a name of a language from before still reads
+    try t.expectEqualStrings("English", (try parse(a, "---\nlanguage: English\n---\n")).language);
+}
 
 test "persona_a_file_reads_with_and_without_frontmatter" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);

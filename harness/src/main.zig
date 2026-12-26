@@ -505,17 +505,26 @@ fn startKey(ctx: ?*anyopaque, _: std.mem.Allocator, provider: []const u8, secret
 }
 
 /// What a command says at start of the providers `values` pick: each one
-/// without its key or its url (omnigate's in 0.3's words).
+/// without its key or its url, in the words Settings has for it, and the
+/// command that adds it.
 pub fn startNotes(a: std.mem.Allocator, set: *const model.Providers, values: []const []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for (try set.used(a, values)) |p| {
-        if (!p.hasKey()) try out.append(a, try std.fmt.allocPrint(a, "note: no {s} key stored under \"{s}\"; model calls will be refused. Run: harness secret add {s}", .{ p.name, p.key_name, p.key_name }));
+        if (!p.hasKey()) try out.append(a, try std.fmt.allocPrint(a, "note: No {s} key is stored: model calls are refused. Add it with harness secret add {s}.", .{ p.name, p.key_name }));
         if (p.url.len == 0) {
-            const where = if (std.mem.eql(u8, p.name, "omnigate")) "[model] url" else try std.fmt.allocPrint(a, "[provider {s}] url", .{p.name});
-            try out.append(a, try std.fmt.allocPrint(a, "note: no {s} url is set ({s} in config.ini); model calls will be refused", .{ p.name, where }));
+            const key = if (std.mem.eql(u8, p.name, "omnigate")) "model.url" else try std.fmt.allocPrint(a, "provider {s}.url", .{p.name});
+            try out.append(a, try std.fmt.allocPrint(a, "note: No {s} address is set: model calls are refused. Set it with harness config set {s} URL.", .{ p.name, key }));
         }
     }
     return out.items;
+}
+
+/// What start found, as the desk's chat says it: with where the provider
+/// is chosen when model calls are refused.
+pub fn deskNotes(a: std.mem.Allocator, notes: []const []const u8) ![]const u8 {
+    const all = try std.mem.join(a, "\n", notes);
+    if (std.mem.indexOf(u8, all, ": model calls are refused.") == null) return all;
+    return std.fmt.allocPrint(a, "{s}\nThe provider is chosen in Settings, System.", .{all});
 }
 
 /// The voice notes' service without its key, said at start; null when
@@ -523,7 +532,7 @@ pub fn startNotes(a: std.mem.Allocator, set: *const model.Providers, values: []c
 pub fn voiceStartNote(a: std.mem.Allocator, set: *const model.Providers, provider: []const u8) !?[]const u8 {
     const p = set.find(provider) orelse return null;
     if (p.hasKey()) return null;
-    return try std.fmt.allocPrint(a, "note: no {s} key stored under \"{s}\"; voice notes will be refused. Run: harness secret add {s}", .{ p.name, p.key_name, p.key_name });
+    return try std.fmt.allocPrint(a, "note: No {s} key is stored: voice notes are refused. Add it with harness secret add {s}.", .{ p.name, p.key_name });
 }
 
 pub fn main(init: std.process.Init) u8 {
@@ -1786,7 +1795,7 @@ fn runAlone(app: *App, c: *Core, wa: ?*whatsapp.Bridge, im: IMessageSide) !Exit 
     // reads when the desk app or a login started harness); once, not at
     // every start
     c.sayOnceAtStart(app.arena, said.start);
-    if (app.notes.items.len > 0) c.say(try std.mem.join(app.arena, "\n", app.notes.items));
+    if (app.notes.items.len > 0) c.say(try deskNotes(app.arena, app.notes.items));
     try c.startWorker();
     c.poller_on = true;
     const tick_thread = try std.Thread.spawn(.{}, ticker, .{c});
@@ -3375,10 +3384,7 @@ fn logCmd(app: *App, args: []const []const u8) !Exit {
             complain("can't read {s}: {s}", .{ p.log, @errorName(e) });
             return .failed;
         };
-        var lines: std.ArrayList([]const u8) = .empty;
-        var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
-        while (it.next()) |l| try lines.append(app.arena, l);
-        for (lines.items[lines.items.len -| n ..]) |l| try outPrint(app.io, "{s}\n", .{l});
+        try outAll(app.io, try session.lastLines(app.arena, text, n));
         return .ok;
     }
     if (args.len >= 1 and eql(args[0], "runs")) {
@@ -5060,9 +5066,9 @@ test "log_runs_and_log_session_read_runs_back" {
     const runs = try session.runsText(a, text, 20);
     for ([_][]const u8{
         try std.fmt.allocPrint(a, "{d}  ", .{rid}),
-        "  chat  by owner  in house-search  2 steps  answered\n",
-        "  chat/h1  by owner  in house-search  1 step  answered\n",
-        "  task check  by schedule:check  in main  20 steps  Step limit reached for this turn.\n",
+        "  “find flats”  by owner  in house-search  2 steps  answered\n",
+        "  Helper 1: look at site a  by owner  in house-search  1 step  answered\n",
+        "  Schedule: check  by schedule:check  in main  20 steps  Step limit reached for this turn.\n",
     }) |want| {
         if (std.mem.indexOf(u8, runs, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, runs });
         try t.expect(std.mem.indexOf(u8, runs, want) != null);
@@ -5472,14 +5478,28 @@ test "start_notes_name_each_provider_in_use_without_its_key" {
     const ds = try model.Providers.resolve(a, config.providerSettings(d), model.no_keys);
     const dn = try startNotes(a, &ds, &.{ d.model.model, d.model.worker_model, d.model.memory_model });
     try t.expectEqual(2, dn.len);
-    try t.expectEqualStrings("note: no omnigate key stored under \"omnigate\"; model calls will be refused. Run: harness secret add omnigate", dn[0]);
-    try t.expectEqualStrings("note: no omnigate url is set ([model] url in config.ini); model calls will be refused", dn[1]);
+    try t.expectEqualStrings("note: No omnigate key is stored: model calls are refused. Add it with harness secret add omnigate.", dn[0]);
+    try t.expectEqualStrings("note: No omnigate address is set: model calls are refused. Set it with harness config set model.url URL.", dn[1]);
     // everything on openrouter: only its key is said
     const o = try config.parse(a, "[model]\nprovider = openrouter\nmodel = openrouter:deepseek/deepseek-chat\n");
     const os = try model.Providers.resolve(a, config.providerSettings(o), model.no_keys);
     const on = try startNotes(a, &os, &.{ o.model.model, o.model.worker_model, o.model.memory_model });
     try t.expectEqual(1, on.len);
-    try t.expectEqualStrings("note: no openrouter key stored under \"openrouter\"; model calls will be refused. Run: harness secret add openrouter", on[0]);
+    try t.expectEqualStrings("note: No openrouter key is stored: model calls are refused. Add it with harness secret add openrouter.", on[0]);
+}
+
+test "the_desks_note_of_a_provider_says_where_another_is_chosen" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const o = try config.parse(a, "[model]\nmodel = mine:m\n[provider mine]\napi = openai\nurl = http://127.0.0.1:9\nkey = k1\n");
+    const os = try model.Providers.resolve(a, config.providerSettings(o), model.no_keys);
+    const on = try startNotes(a, &os, &.{o.model.model});
+    try t.expectEqual(1, on.len);
+    try t.expectEqualStrings("note: No mine key is stored: model calls are refused. Add it with harness secret add k1.", on[0]);
+    // said in the desk's chat with where Settings has the provider
+    try t.expectEqualStrings("No a key is stored: model calls are refused. Add it.\nThe provider is chosen in Settings, System.", try deskNotes(a, &.{"No a key is stored: model calls are refused. Add it."}));
+    try t.expectEqualStrings("mcp.ini: line 3", try deskNotes(a, &.{"mcp.ini: line 3"}));
 }
 
 test "start_notes_name_the_private_models_provider_without_its_key" {
@@ -5491,7 +5511,7 @@ test "start_notes_name_the_private_models_provider_without_its_key" {
     var buf: [4][]const u8 = undefined;
     const pn = try startNotes(a, &ps, config.modelValues(p, &buf));
     try t.expectEqual(2, pn.len);
-    try t.expectEqualStrings("note: no openrouter key stored under \"openrouter\"; model calls will be refused. Run: harness secret add openrouter", pn[1]);
+    try t.expectEqualStrings("note: No openrouter key is stored: model calls are refused. Add it with harness secret add openrouter.", pn[1]);
 }
 
 test "a_voice_service_without_its_key_is_named_at_start" {
@@ -5500,7 +5520,7 @@ test "a_voice_service_without_its_key_is_named_at_start" {
     const a = arena.allocator();
     const g = try config.parse(a, "[voice]\nprovider = groq\nmodel = whisper-large-v3-turbo\n[provider groq]\napi = openai\nurl = https://api.groq.com/openai/v1\n");
     const gs = try model.Providers.resolve(a, config.providerSettings(g), model.no_keys);
-    try t.expectEqualStrings("note: no groq key stored under \"groq\"; voice notes will be refused. Run: harness secret add groq", (try voiceStartNote(a, &gs, g.voice.provider)).?);
+    try t.expectEqualStrings("note: No groq key is stored: voice notes are refused. Add it with harness secret add groq.", (try voiceStartNote(a, &gs, g.voice.provider)).?);
     // a local server needs none; no [voice], nothing to say
     const l = try config.parse(a, "[voice]\nprovider = whisper\nmodel = m\n[provider whisper]\napi = openai\nurl = http://127.0.0.1:8090/v1\nauth = none\n");
     const ls = try model.Providers.resolve(a, config.providerSettings(l), model.no_keys);

@@ -80,7 +80,8 @@ uses the shipped one of that name, if there is one. An edit by hand applies at
 - `/persona`: the personality, name, address, your words' first lines, and the personalities there are.
 - `/persona alfie`, `/persona plain`, `/persona friend`, `/persona NAME` (one of yours): switch, your words kept.
 - `/persona name NAME`, `/persona address WORDS`, `/persona language CODE`
-  (`none` clears).
+  (`none` clears). A language is its code: two letters of ISO 639-1 or
+  three letters, in any case, a region after it if you like (`en`, `pt-BR`).
 - `/persona write`: reply to its message with your words; harness quotes
   them back with [Save] [Cancel]. A forwarded message is never taken.
 - `/persona reset`: your words dropped, the personality kept.

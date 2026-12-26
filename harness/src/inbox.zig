@@ -128,6 +128,10 @@ pub const Item = struct {
 
     // kept in the file only
 
+    /// The lines of the body on what "Allow 24 h" and "Always" would add
+    /// (`"adds"` only when set): a closed item is shown without them.
+    adds: ?[]const u8 = null,
+
     /// Random per item: a button answers only its own item.
     token: [16]u8,
     shown: std.ArrayList(Shown) = .empty,
@@ -205,6 +209,8 @@ pub const New = struct {
     urgent: bool = false,
     /// The copy of an app the question is about (`Item.review`).
     review: ?[]const u8 = null,
+    /// The body's lines on what its buttons would add (`Item.adds`).
+    adds: ?[]const u8 = null,
 };
 
 /// The items, and `state/inbox`. Callers hold `mutex` for every call but
@@ -353,6 +359,7 @@ pub const Box = struct {
         it.private = n.private;
         it.urgent = n.urgent;
         it.review = try dupeOpt(a, n.review);
+        it.adds = try dupeOpt(a, n.adds);
         try b.items.append(b.gpa, it);
         b.next += 1;
         return it;
@@ -414,6 +421,7 @@ pub const Box = struct {
         }
         it.title = "";
         it.body = "";
+        it.adds = null;
         it.draft = null;
         it.hidden = h;
     }
@@ -472,8 +480,9 @@ pub const To = enum { file, page, terminal };
 /// kept there only. Elsewhere it is for the owner to read: its title,
 /// body, draft and labels as `readable` writes them. A page gets the
 /// review of an app's save as `"review"` while the item is open, in place
-/// of the body's line about it (`withoutReview`), and a question's markers
-/// for apps in words (`inWords`).
+/// of the body's line about it (`withoutReview`), a closed question without
+/// what its buttons would have added (`withoutAdds`), and a question's
+/// markers for apps in words (`inWords`).
 pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, to: To) !void {
     var tb: [20]u8 = undefined;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -495,7 +504,7 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
     try out.appendSlice(gpa, ",\"title\":");
     try textOrMark(out, gpa, if (to == .file) it.title else try readable(a, if (to == .page) try inWords(a, it, it.title) else it.title), if (h) |x| x.title else null);
     try out.appendSlice(gpa, ",\"body\":");
-    try textOrMark(out, gpa, if (to == .file) it.body else try readable(a, if (to == .page) try inWords(a, it, try withoutReview(a, it)) else it.body), if (h) |x| x.body else null);
+    try textOrMark(out, gpa, if (to == .file) it.body else try readable(a, if (to == .page) try inWords(a, it, try pageBody(a, it)) else it.body), if (h) |x| x.body else null);
     try out.appendSlice(gpa, ",\"choices\":[");
     for (it.choices, 0..) |c, i| {
         if (i > 0) try out.append(gpa, ',');
@@ -518,6 +527,7 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
     if (it.urgent) try out.appendSlice(gpa, ",\"urgent\":true");
     if (it.review) |id| if (to == .file or (to == .page and it.status == .open)) try field(out, gpa, "review", id);
     if (to == .file) {
+        if (it.adds) |x| try field(out, gpa, "adds", x);
         try out.print(gpa, ",\"token\":\"{s}\",\"shown\":[", .{&it.token});
         for (it.shown.items, 0..) |s, i| try out.print(gpa, "{s}{{\"chat\":{d},\"thread\":{d},\"message\":{d}{s}}}", .{ if (i > 0) "," else "", s.chat, s.thread, s.message, if (s.short) ",\"short\":true" else "" });
         try out.appendSlice(gpa, "],\"post\":");
@@ -549,6 +559,32 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
         try out.print(gpa, ",\"private\":{s}", .{if (it.private) "true" else "false"});
     }
     try out.append(gpa, '}');
+}
+
+fn pageBody(a: std.mem.Allocator, it: *const Item) ![]const u8 {
+    const body = try withoutReview(a, it);
+    return if (it.status == .open) body else withoutAdds(a, it, body);
+}
+
+/// `text`, the item's body or a message of it, without the lines on what
+/// "Allow 24 h" and "Always" would add (`Item.adds`): a closed question has
+/// no buttons. Only harness's own lines go, each whole and at its last
+/// place: a command that has such a line in it keeps it.
+pub fn withoutAdds(a: std.mem.Allocator, it: *const Item, text: []const u8) ![]const u8 {
+    var out = text;
+    var lines = std.mem.splitBackwardsScalar(u8, it.adds orelse return text, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        const own = try std.mem.concat(a, u8, &.{ "\n", line });
+        var end = out.len;
+        while (std.mem.lastIndexOf(u8, out[0..end], own)) |at| : (end = at + 1) {
+            const rest = out[at + own.len ..];
+            if (rest.len > 0 and rest[0] != '\n') continue;
+            out = try std.mem.concat(a, u8, &.{ out[0..at], rest });
+            break;
+        }
+    }
+    return out;
 }
 
 /// The body without the line that leads to its review page
@@ -701,6 +737,7 @@ fn parseItem(gpa: std.mem.Allocator, v: jv.Value) !*Item {
     it.private = jv.boolean(jv.get(v, "private")) orelse false;
     it.urgent = jv.boolean(jv.get(v, "urgent")) orelse false;
     it.review = try dupeOpt(a, jv.str(jv.get(v, "review")));
+    it.adds = try dupeOpt(a, jv.str(jv.get(v, "adds")));
     if (any_mark) it.hidden = hidden;
     return it;
 }
@@ -727,18 +764,31 @@ pub fn saysDone(text: []const u8) bool {
 }
 
 /// The head of an item's message: "Allow this? [41]", "Question [44]" …;
-/// "" for a plain kind.
-fn headOf(a: std.mem.Allocator, it: *const Item) ![]const u8 {
+/// "" for a plain kind. `number`: " [41]", or "" where nothing is answered
+/// by its number.
+fn headOf(a: std.mem.Allocator, it: *const Item, number: []const u8) ![]const u8 {
     const eql = std.mem.eql;
     if (plain(it.kind)) return "";
-    if (eql(u8, it.kind, "approval")) return std.fmt.allocPrint(a, "Allow this? [{d}]", .{it.id});
-    if (eql(u8, it.kind, "question")) return std.fmt.allocPrint(a, "Question [{d}]", .{it.id});
-    if (eql(u8, it.kind, "draft")) return std.fmt.allocPrint(a, "Draft to review [{d}]", .{it.id});
-    if (eql(u8, it.kind, "skipped")) return std.fmt.allocPrint(a, "Skipped [{d}]: {s} could not make this call without you:", .{ it.id, it.run orelse "a run" });
-    if (eql(u8, it.kind, "delivery")) return std.fmt.allocPrint(a, "Not delivered [{d}] to {s}:", .{ it.id, if (it.post) |p| p.conversation else it.conversation });
+    if (eql(u8, it.kind, "approval")) return std.fmt.allocPrint(a, "Allow this?{s}", .{number});
+    if (eql(u8, it.kind, "question")) return std.fmt.allocPrint(a, "Question{s}", .{number});
+    if (eql(u8, it.kind, "draft")) return std.fmt.allocPrint(a, "Draft to review{s}", .{number});
+    if (eql(u8, it.kind, "skipped")) return std.fmt.allocPrint(a, "Skipped{s}: {s} could not make this call without you:", .{ number, it.run orelse "a run" });
+    if (eql(u8, it.kind, "delivery")) return std.fmt.allocPrint(a, "Not delivered{s} to {s}:", .{ number, if (it.post) |p| p.conversation else it.conversation });
     const k = try a.dupe(u8, it.kind);
     if (k.len > 0) k[0] = std.ascii.toUpper(k[0]);
-    return std.fmt.allocPrint(a, "{s} [{d}]", .{ k, it.id });
+    return std.fmt.allocPrint(a, "{s}{s}", .{ k, number });
+}
+
+/// A closed item's text as the desk's chat shows it, above how it closed:
+/// whole, however many messages it took elsewhere, with no number to answer
+/// by and no word on how. A question asks nothing any more, so it has no
+/// head at all; what else is told keeps its own.
+pub fn closedOnDesk(a: std.mem.Allocator, it: *const Item) ![]const u8 {
+    const asks = std.mem.eql(u8, it.kind, "approval") or std.mem.eql(u8, it.kind, "question");
+    const head = if (asks) "" else try headOf(a, it, "");
+    const body = try withoutAdds(a, it, try withoutReview(a, it));
+    const text = try readable(a, if (it.draft) |d| try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ body, d }) else body);
+    return if (head.len > 0) std.fmt.allocPrint(a, "{s}\n{s}", .{ head, text }) else text;
 }
 
 /// The line under an item's message on a chat, saying a text reply answers
@@ -763,10 +813,19 @@ fn hintOf(it: *const Item) []const u8 {
 /// several), the hint for a text answer on the last, which gets the
 /// buttons. Each leaves room for the outcome added when the item closes.
 pub fn messageParts(a: std.mem.Allocator, it: *const Item) ![]const []const u8 {
-    const head = try headOf(a, it);
+    return partsOf(a, it, message_max);
+}
+
+/// The item as one message, for the desk's chat.
+pub fn inOne(a: std.mem.Allocator, it: *const Item) ![]const u8 {
+    return (try partsOf(a, it, std.math.maxInt(u32)))[0];
+}
+
+fn partsOf(a: std.mem.Allocator, it: *const Item, most: usize) ![]const []const u8 {
+    const head = try headOf(a, it, try std.fmt.allocPrint(a, " [{d}]", .{it.id}));
     const hint = hintOf(it);
     const body = try readable(a, if (it.draft) |d| try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ it.body, d }) else it.body);
-    const room = message_max -| (head.len + 16 + hint.len + 1 + outcome_room);
+    const room = most -| (head.len + 16 + hint.len + 1 + outcome_room);
     var pieces: std.ArrayList([]const u8) = .empty;
     var rest = body;
     while (rest.len > room) {
@@ -824,45 +883,51 @@ pub fn outcome(a: std.mem.Allocator, it: *const Item, zone: zones.Zone) ![]const
     const ans = it.answer orelse return "open";
     var cb: [5]u8 = undefined;
     const hm = clock(&cb, ans.at, zone);
-    const eql = std.mem.eql;
-    const key = ans.key orelse "";
-    const has_text = if (ans.text) |x| x.len > 0 else (it.hidden != null and it.hidden.?.answer != null);
     return switch (it.status) {
         .open => "open",
-        .expired => if (eql(u8, it.kind, "approval")) "no answer in time; not allowed." else "no answer in time.",
+        .expired => if (std.mem.eql(u8, it.kind, "approval")) "no answer in time; not allowed." else "no answer in time.",
         .void => if (whyClosed(it, "it could not be shown")) |why| std.fmt.allocPrint(a, "cancelled: {s}.", .{why}) else "cancelled.",
         .withdrawn => if (whyClosed(it, "its run stopped")) |why| std.fmt.allocPrint(a, "withdrawn: {s}.", .{why}) else "withdrawn.",
         .done => std.fmt.allocPrint(a, "delivered, {s}", .{hm}),
-        .answered => blk: {
-            if (eql(u8, it.kind, "approval")) {
-                if (eql(u8, key, "once")) break :blk std.fmt.allocPrint(a, "allowed once, {s}", .{hm});
-                if (eql(u8, key, "day")) break :blk std.fmt.allocPrint(a, "allowed for 24 h, {s}", .{hm});
-                if (eql(u8, key, "always")) break :blk std.fmt.allocPrint(a, "allowed always (a line in rules), {s}", .{hm});
-                break :blk std.fmt.allocPrint(a, "denied{s}, {s}", .{ if (has_text) " with your reason" else "", hm });
-            }
-            if (eql(u8, key, "text")) break :blk std.fmt.allocPrint(a, "answered in words, {s}", .{hm});
-            // nobody on it in time: harness tapped its yes itself
-            if (ans.via == .fallback) if (it.choiceLabel(key)) |label| {
-                const said = try a.dupe(u8, label);
-                if (said.len > 0) said[0] = std.ascii.toLower(said[0]);
-                break :blk std.fmt.allocPrint(a, "{s} (no one answered: harness did it), {s}", .{ said, hm });
-            };
-            // a plain kind's outcome is its button's own words
-            if (plain(it.kind)) if (it.choiceLabel(key)) |label| {
-                const said = try a.dupe(u8, label);
-                if (said.len > 0) said[0] = std.ascii.toLower(said[0]);
-                break :blk std.fmt.allocPrint(a, "{s}, {s}", .{ said, hm });
-            };
-            if (eql(u8, key, "use")) break :blk std.fmt.allocPrint(a, "{s}, {s}", .{ if (has_text) "replaced with your version" else "used as it is", hm });
-            if (eql(u8, key, "drop")) break :blk std.fmt.allocPrint(a, "dropped, {s}", .{hm});
-            if (eql(u8, key, "dismiss")) break :blk std.fmt.allocPrint(a, "dismissed, {s}", .{hm});
-            if (eql(u8, key, "allow")) break :blk std.fmt.allocPrint(a, "allowed for this {s} for 30 days, {s}", .{ whatRan(it), hm });
-            if (eql(u8, key, "again")) break :blk std.fmt.allocPrint(a, "sent again, {s}", .{hm});
-            if (eql(u8, key, "resume")) break :blk std.fmt.allocPrint(a, "resumed, {s}", .{hm});
-            if (eql(u8, key, "remove")) break :blk std.fmt.allocPrint(a, "removed, {s}", .{hm});
-            break :blk std.fmt.allocPrint(a, "answered: {s}, {s}", .{ it.choiceLabel(key) orelse key, hm });
-        },
+        .answered => std.fmt.allocPrint(a, "{s}, {s}", .{ try answered(a, it), hm }),
     };
+}
+
+/// What an answered item's answer was, in words starting small ("allowed
+/// once", "denied with your reason"): `outcome` without its time, and what
+/// the log's line of it says.
+pub fn answered(a: std.mem.Allocator, it: *const Item) ![]const u8 {
+    const eql = std.mem.eql;
+    const ans = it.answer orelse return "";
+    const key = ans.key orelse "";
+    const has_text = if (ans.text) |x| x.len > 0 else (it.hidden != null and it.hidden.?.answer != null);
+    if (eql(u8, it.kind, "approval")) {
+        if (eql(u8, key, "once")) return "allowed once";
+        if (eql(u8, key, "day")) return "allowed for 24 h";
+        if (eql(u8, key, "always")) return "allowed always (a line in rules)";
+        return if (has_text) "denied with your reason" else "denied";
+    }
+    if (eql(u8, key, "text")) return "answered in words";
+    // nobody on it in time: harness tapped its yes itself
+    if (ans.via == .fallback) if (it.choiceLabel(key)) |label| {
+        const said = try a.dupe(u8, label);
+        if (said.len > 0) said[0] = std.ascii.toLower(said[0]);
+        return std.fmt.allocPrint(a, "{s} (no one answered: harness did it)", .{said});
+    };
+    // a plain kind's outcome is its button's own words
+    if (plain(it.kind)) if (it.choiceLabel(key)) |label| {
+        const said = try a.dupe(u8, label);
+        if (said.len > 0) said[0] = std.ascii.toLower(said[0]);
+        return said;
+    };
+    if (eql(u8, key, "use")) return if (has_text) "replaced with your version" else "used as it is";
+    if (eql(u8, key, "drop")) return "dropped";
+    if (eql(u8, key, "dismiss")) return "dismissed";
+    if (eql(u8, key, "allow")) return std.fmt.allocPrint(a, "allowed for this {s} for 30 days", .{whatRan(it)});
+    if (eql(u8, key, "again")) return "sent again";
+    if (eql(u8, key, "resume")) return "resumed";
+    if (eql(u8, key, "remove")) return "removed";
+    return std.fmt.allocPrint(a, "answered: {s}", .{it.choiceLabel(key) orelse key});
 }
 
 /// What a press on a closed item is told, on a page and in a chat.
@@ -1573,4 +1638,27 @@ test "closed_lately_says_how_each_closed_and_nothing_of_the_owner" {
     out.clearRetainingCapacity();
     try renderClosed(&out, a, &b, test_now + 86400, .{ .fixed = 0 });
     try t.expectEqualStrings("[]", out.items);
+}
+
+test "a_closed_items_text_leaves_out_only_harness_own_lines" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var it: Item = .{ .id = 7, .kind = "approval", .title = "Run a command (shell): cat x", .by = "chat", .created = 1, .arena = .init(t.allocator), .token = @splat('0') };
+    defer it.arena.deinit();
+    it.body = "Run a command (shell): cat x\n\"Always\" allows it\nHere.\n\"Allow 24 h\" also allows: cat *\n\"Always\" allows it\nLast.";
+    // a body without them (written before they were kept apart) stays whole
+    try t.expectEqualStrings(it.body, try withoutAdds(a, &it, it.body));
+    it.adds = "\n\"Allow 24 h\" also allows: cat *\n\"Always\" allows it";
+    try t.expectEqualStrings("Run a command (shell): cat x\n\"Always\" allows it\nHere.\nLast.", try withoutAdds(a, &it, it.body));
+    // a line that only starts so is another
+    try t.expectEqualStrings("a\n\"Always\" allows it all", try withoutAdds(a, &it, "a\n\"Always\" allows it all"));
+    // closed, the desk's chat has no head that asks, and no number
+    try t.expectEqualStrings("Run a command (shell): cat x\n\"Always\" allows it\nHere.\nLast.", try closedOnDesk(a, &it));
+    it.kind = "skipped";
+    it.run = "task news";
+    it.body = "Fetch a page.";
+    it.adds = null;
+    try t.expectEqualStrings("Skipped: task news could not make this call without you:\nFetch a page.", try closedOnDesk(a, &it));
+    try t.expectEqualStrings("Skipped [7]: task news could not make this call without you:\nFetch a page.", (try messageParts(a, &it))[0]);
 }

@@ -153,7 +153,15 @@ to 20): the message, each model call, each tool call with the gate's
 decision, each helper, the posts and how it ended, in one message of up
 to 3,500 bytes, read from the log's last 4 MB. `harness log runs [N]` lists
 the last runs; `harness log session RID [--json]` shows one with its
-helpers, whole or as its log lines. In the terminal every post is
+helpers, whole or as its log lines. A run is called by what started it:
+"Schedule: morning", "Goal: zig", "Trigger: leak", a conversation's by the
+first words of its message (in quotation marks, up to 60 letters, a
+stored secret's value masked as it was when the message came; "Private
+message" in a private one), a helper's by its number and its task's first
+words. One you started yourself
+with `/trigger run`, `/brief` or `/goal run` is by the owner there; its
+first line in the log keeps `"by":"schedule:morning"`, by which the gate
+goes, and adds `"started_by":"owner"`. In the terminal every post is
 printed, with `[NAME]` in front when it is for another conversation.
 
 ## One conversation, every subject (experimental)
@@ -385,8 +393,8 @@ be trusted, and no further.
 approval, by the rules line Always would add for the call.
 
 - After 5 yeses on 3 different days, with no refusal since, the call's
-  next question says so: "You have allowed this 5 times on 3 days and
-  not refused it since: Always would end the asking."
+  next question says so: 'You have allowed this 5 times on 3 days and
+  not refused it since: "Always" would end the asking.'
 - That line is all. Harness adds no rule and widens nothing by itself:
   you press Always, or you go on being asked. One refusal and the count
   for that call starts again.

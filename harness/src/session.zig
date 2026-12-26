@@ -7,13 +7,18 @@ const std = @import("std");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
 const outside_mod = @import("outside.zig");
+const masks_mod = @import("masks.zig");
+const askshow = @import("askshow.zig");
 const Io = std.Io;
 
 /// One run, from its lines in the log.
 pub const RunInfo = struct {
     rid: u64,
     time: []const u8,
-    label: []const u8,
+    /// What it is called where it is shown is `start.title`.
+    start: Start,
+    /// What started it; "owner" too for a run of a schedule, a trigger or
+    /// a goal that the owner started by hand (/trigger run).
     by: []const u8,
     conversation: []const u8,
     /// The run that delegated it (a helper).
@@ -60,6 +65,232 @@ fn field(a: std.mem.Allocator, v: jv.Value, name: []const u8) []const u8 {
     return "";
 }
 
+/// The word the pages have for what starts runs by itself, by its `by`
+/// ("schedule:morning"), and its name.
+pub const Started = struct {
+    word: []const u8,
+    name: []const u8,
+
+    pub fn of(by: []const u8) ?Started {
+        const colon = std.mem.indexOfScalar(u8, by, ':') orelse return null;
+        const words = [_][2][]const u8{ .{ "schedule", "Schedule" }, .{ "trigger", "Trigger" }, .{ "goal", "Goal" }, .{ "workflow", "Workflow" }, .{ "app", "App" } };
+        for (words) |w| if (std.mem.eql(u8, by[0..colon], w[0])) return .{ .word = w[1], .name = by[colon + 1 ..] };
+        return null;
+    }
+};
+
+/// What a run's first line in the log says of it, for its title.
+pub const Start = struct {
+    /// The log's own name for it ("chat", "task morning", "chat/h1").
+    label: []const u8 = "",
+    /// What the gate goes by ("schedule:morning").
+    by: []const u8 = "",
+    /// The message or the task it started with; "" for a private one.
+    text: []const u8 = "",
+    private: bool = false,
+    /// Delegated by another run.
+    helper: bool = false,
+    /// Its text is harness's own note (a job's report).
+    job: bool = false,
+
+    fn of(a: std.mem.Allocator, v: jv.Value) Start {
+        const text = jv.get(v, "text");
+        return .{
+            .label = field(a, v, "run"),
+            .by = field(a, v, "by"),
+            .text = jv.str(text) orelse "",
+            .private = jv.get(text, "bytes") != null,
+            .helper = jv.get(v, "parent") != null,
+            .job = outside_mod.ofJob(a, v),
+        };
+    }
+
+    /// Whether its title is the words of the message it started with: where
+    /// it is shown they stand in quotation marks, so they never read as
+    /// harness's.
+    pub fn says(s: Start, a: std.mem.Allocator) !bool {
+        return std.mem.eql(u8, s.label, "chat") and !s.private and !s.job and (try firstWords(a, s.text)).len > 0;
+    }
+
+    /// What the run is called where it is shown: a conversation's by the
+    /// first words of its message ("Private message" when it is private), a
+    /// helper by its number and its task's, a schedule's, a goal's, a
+    /// trigger's, a workflow's and an app's own run by that word and its
+    /// name ("Schedule: morning"), any other as the log has it. `masks`: the
+    /// stored secrets' values, masked before the words are cut.
+    pub fn title(s: Start, a: std.mem.Allocator, masks: ?*masks_mod.List) ![]const u8 {
+        const chat = std.mem.eql(u8, s.label, "chat");
+        if (chat or s.helper) {
+            const said = if (s.private) "" else try firstWords(a, if (masks) |m| try m.scrubAlloc(a, s.text) else s.text);
+            if (chat) return if (s.private) private_title else if (said.len > 0) said else s.label;
+            const n = s.label[if (std.mem.lastIndexOf(u8, s.label, "/h")) |i| i + 2 else 0..];
+            return std.fmt.allocPrint(a, "Helper {s}{s}{s}", .{ n, if (said.len > 0) ": " else "", said });
+        }
+        const st = Started.of(s.by) orelse return s.label;
+        const space = std.mem.indexOfScalar(u8, s.label, ' ') orelse return s.label;
+        const kind = s.label[0..space];
+        // (a workflow's label has its instance: "workflow 12/ask")
+        if (!std.mem.eql(u8, kind, "workflow") and !std.mem.eql(u8, s.label[space + 1 ..], st.name)) return s.label;
+        for ([_][]const u8{ "task", "brief", "goal", "trigger", "poll", "workflow", "app" }) |k|
+            if (std.mem.eql(u8, kind, k)) return std.fmt.allocPrint(a, "{s}: {s}", .{ st.word, st.name });
+        if (std.mem.eql(u8, kind, "test")) return std.fmt.allocPrint(a, "{s} test: {s}", .{ st.word, st.name });
+        return s.label;
+    }
+};
+
+/// The title of a private conversation's run.
+pub const private_title = "Private message";
+
+/// The letters a run's title has at most, its "…" aside.
+const title_max = 60;
+
+/// The first words of a message: its first line that has any, up to
+/// `title_max` letters, cut at a word ("…" after it). "": it has none.
+fn firstWords(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var lines = std.mem.splitAny(u8, text, "\r\n");
+    while (lines.next()) |line| {
+        var out: std.ArrayList(u8) = .empty;
+        var letters: usize = 0;
+        var i: usize = 0;
+        while (i < line.len) {
+            // spaces, and what a terminal would act on
+            if (line[i] <= ' ' or line[i] == 0x7f) {
+                i += 1;
+                continue;
+            }
+            const from = i;
+            while (i < line.len and line[i] > ' ' and line[i] != 0x7f) i += 1;
+            // (what nobody sees, or turns text round, as its code)
+            const word = try askshow.visible(a, line[from..i]);
+            const n = lettersOf(word);
+            const gap: usize = if (letters > 0) 1 else 0;
+            if (letters + gap + n > title_max) {
+                // a first word longer than a title
+                if (letters == 0) {
+                    var end: usize = 0;
+                    var k: usize = 0;
+                    while (end < word.len) {
+                        const code = codeLen(word[end..]);
+                        const wide = @max(code, 1);
+                        if (k + wide > title_max) break;
+                        end += if (code > 0) code else letterLen(word[end..]);
+                        k += wide;
+                    }
+                    try out.appendSlice(a, word[0..end]);
+                }
+                try out.appendSlice(a, "…");
+                return out.items;
+            }
+            if (gap > 0) try out.append(a, ' ');
+            try out.appendSlice(a, word);
+            letters += gap + n;
+        }
+        if (out.items.len > 0) return out.items;
+    }
+    return "";
+}
+
+/// The length of the code `s` starts with (`\u{202E}`, `\x{FF}`); 0: none.
+fn codeLen(s: []const u8) usize {
+    if (!std.mem.startsWith(u8, s, "\\u{") and !std.mem.startsWith(u8, s, "\\x{")) return 0;
+    return (std.mem.indexOfScalar(u8, s[0..@min(s.len, 12)], '}') orelse return 0) + 1;
+}
+
+fn letterLen(s: []const u8) usize {
+    return @min(s.len, std.unicode.utf8ByteSequenceLength(s[0]) catch 1);
+}
+
+fn lettersOf(s: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) : (n += 1) i += letterLen(s[i..]);
+    return n;
+}
+
+/// The run a log line belongs to: its `rid`, which stands right after its
+/// `kind`. Null: no run's.
+fn ridOf(line: []const u8) ?u64 {
+    const kind = std.mem.indexOf(u8, line, ",\"kind\":\"") orelse return null;
+    const from = kind + ",\"kind\":\"".len;
+    const end = std.mem.indexOfScalarPos(u8, line, from, '"') orelse return null;
+    const head = "\",\"rid\":";
+    if (!std.mem.startsWith(u8, line[end..], head)) return null;
+    const digits = line[end + head.len ..];
+    const n = std.mem.indexOfAny(u8, digits, ",}") orelse return null;
+    return std.fmt.parseInt(u64, digits[0..n], 10) catch null;
+}
+
+fn seqOf(line: []const u8) ?u64 {
+    const head = "{\"seq\":";
+    if (!std.mem.startsWith(u8, line, head)) return null;
+    const comma = std.mem.indexOfScalarPos(u8, line, head.len, ',') orelse return null;
+    return std.fmt.parseInt(u64, line[head.len..comma], 10) catch null;
+}
+
+/// `lines` of the log as the pages get them: a run's with the run's title
+/// as its `run`, its first with who started it as its `by`. The runs'
+/// first lines are looked for in `text`; a run whose first line isn't there
+/// keeps the log's name for it.
+pub fn titled(a: std.mem.Allocator, text: []const u8, lines: []const []const u8, masks: ?*masks_mod.List) ![]const []const u8 {
+    const First = struct { title: []const u8 = "", by: []const u8 = "" };
+    var firsts: std.AutoHashMapUnmanaged(u64, First) = .empty;
+    for (lines) |l| if (ridOf(l)) |rid| try firsts.put(a, rid, .{});
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| {
+        const rid = ridOf(l) orelse continue;
+        if (seqOf(l) != rid) continue;
+        const first = firsts.getPtr(rid) orelse continue;
+        const v = jv.parse(a, l) orelse continue;
+        first.* = .{ .title = try Start.of(a, v).title(a, masks), .by = starter(a, v) };
+    }
+    const out = try a.alloc([]const u8, lines.len);
+    for (lines, out) |l, *o| {
+        o.* = l;
+        const rid = ridOf(l) orelse continue;
+        const first = firsts.get(rid) orelse continue;
+        if (first.title.len == 0) continue;
+        // the line's own fields come before any words in it, so the first
+        // `run` is the run's
+        const run = value(l, "run", 0) orelse continue;
+        var line: std.ArrayList(u8) = .empty;
+        try line.appendSlice(a, l[0..run.from]);
+        try util.jsonString(&line, a, first.title);
+        var rest = run.to;
+        if (seqOf(l) == rid) if (value(l, "by", rest)) |by| if (by.key == rest) {
+            try line.appendSlice(a, l[rest..by.from]);
+            try util.jsonString(&line, a, first.by);
+            rest = by.to;
+            if (value(l, "started_by", rest)) |hand| if (hand.key == rest) {
+                rest = hand.to;
+            };
+        };
+        try line.appendSlice(a, l[rest..]);
+        o.* = line.items;
+    }
+    return out;
+}
+
+/// Where the string field `name` of a line stands, looked for from `at`:
+/// its comma, its value's first quote and what comes after its last.
+fn value(line: []const u8, comptime name: []const u8, at: usize) ?struct { key: usize, from: usize, to: usize } {
+    const head = ",\"" ++ name ++ "\":";
+    const key = std.mem.indexOfPos(u8, line, at, head ++ "\"") orelse return null;
+    var i = key + head.len + 1;
+    while (i < line.len) : (i += 1) switch (line[i]) {
+        '\\' => i += 1,
+        '"' => return .{ .key = key, .from = key + head.len, .to = i + 1 },
+        else => {},
+    };
+    return null;
+}
+
+/// Who started the run of `v`, its first line: `by`, or the owner when it
+/// was started by hand.
+fn starter(a: std.mem.Allocator, v: jv.Value) []const u8 {
+    const hand = field(a, v, "started_by");
+    return if (hand.len > 0) hand else field(a, v, "by");
+}
+
 /// The runs in the log `text`, oldest first.
 pub fn runs(a: std.mem.Allocator, text: []const u8) ![]RunInfo {
     const lines = try parse(a, text);
@@ -70,21 +301,22 @@ pub fn runs(a: std.mem.Allocator, text: []const u8) ![]RunInfo {
             try out.append(a, .{
                 .rid = rid,
                 .time = field(a, l.v, "time"),
-                .label = field(a, l.v, "run"),
-                .by = field(a, l.v, "by"),
+                .start = .of(a, l.v),
+                .by = starter(a, l.v),
                 .conversation = field(a, l.v, "conversation"),
                 .parent = if (jv.int(jv.get(l.v, "parent"))) |p| @as(u64, @intCast(@max(0, p))) else null,
             });
             continue;
         }
-        // a turn's last line: its steps and why it ended
-        if (!std.mem.eql(u8, l.kind, "turn") or jv.get(l.v, "steps") == null) continue;
+        // a turn's last line: its steps and why it ended, or its error
+        const failed = std.mem.eql(u8, field(a, l.v, "event"), "failed");
+        if (!std.mem.eql(u8, l.kind, "turn") or (jv.get(l.v, "steps") == null and !failed)) continue;
         var i = out.items.len;
         while (i > 0) {
             i -= 1;
             if (out.items[i].rid != rid) continue;
             out.items[i].steps = jv.int(jv.get(l.v, "steps"));
-            const why = field(a, l.v, "ended_by");
+            const why = field(a, l.v, if (failed) "why" else "ended_by");
             out.items[i].end = if (why.len > 0) why else "answered";
             break;
         }
@@ -108,17 +340,61 @@ pub fn lastRunIn(a: std.mem.Allocator, text: []const u8, conversation: []const u
     return null;
 }
 
-/// A line per run, the last `n`: id, time, label, who started it, its
-/// conversation, its steps, how it ended (`harness log runs`).
+/// A line per run, the last `n`: id, time, title (a message's words in
+/// quotation marks), who started it, its conversation, its steps, how it
+/// ended (`harness log runs`).
 pub fn runsText(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
     const all = try runs(a, text);
     var out: std.ArrayList(u8) = .empty;
     for (all[all.len -| n ..]) |r| {
-        try out.print(a, "{d}  {s}  {s}  by {s}  in {s}", .{ r.rid, r.time, r.label, if (r.by.len > 0) r.by else "?", if (r.conversation.len > 0) r.conversation else "-" });
+        const title = try r.start.title(a, null);
+        const said = try r.start.says(a);
+        try out.print(a, "{d}  {s}  {s}{s}{s}  by {s}  in {s}", .{ r.rid, r.time, if (said) "“" else "", title, if (said) "”" else "", if (r.by.len > 0) r.by else "?", if (r.conversation.len > 0) r.conversation else "-" });
         if (r.steps) |s| try out.print(a, "  {d} step{s}", .{ s, if (s == 1) "" else "s" });
         if (r.end.len > 0) try out.print(a, "  {s}", .{r.end});
         try out.append(a, '\n');
     }
+    return out.items;
+}
+
+/// The seqs of the lines in the log `text` whose words another line has: a
+/// message's while it waited in line (kind `chat`, event `queued`), which
+/// its turn's first line, or the line it was changed in, names (`dropped`
+/// and `turn failed` name it without its words). `coming`:
+/// also those of the messages that still wait, whose turn's line is to come.
+pub fn repeated(a: std.mem.Allocator, text: []const u8, coming: bool) ![]const u64 {
+    const eql = std.mem.eql;
+    var out: std.ArrayList(u64) = .empty;
+    var waits: std.ArrayList(u64) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| {
+        if (std.mem.indexOf(u8, l, "\"queued\"") == null and std.mem.indexOf(u8, l, "\"event\":\"start\"") == null) continue;
+        const v = jv.parse(a, l) orelse continue;
+        const kind = jv.str(jv.get(v, "kind")) orelse continue;
+        const ev = jv.str(jv.get(v, "event")) orelse "";
+        // harness started: what waited before never runs
+        if (eql(u8, kind, "config") and eql(u8, ev, "start")) waits.clearRetainingCapacity();
+        if (!eql(u8, kind, "turn") and !eql(u8, kind, "chat")) continue;
+        if (jv.int(jv.get(v, "queued"))) |n| {
+            const was: u64 = @intCast(@max(0, n));
+            if (std.mem.indexOfScalar(u64, waits.items, was)) |i| _ = waits.orderedRemove(i);
+            if (!eql(u8, ev, "dropped") and !eql(u8, ev, "turn failed")) try out.append(a, was);
+        }
+        if (eql(u8, kind, "chat") and eql(u8, ev, "queued")) try waits.append(a, seqOf(l) orelse continue);
+    }
+    if (coming) try out.appendSlice(a, waits.items);
+    return out.items;
+}
+
+/// The log's last `n` lines, each as it is, without those `repeated` has
+/// (`harness log tail`).
+pub fn lastLines(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
+    const again = try repeated(a, text, false);
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    while (it.next()) |l| if (std.mem.indexOfScalar(u64, again, seqOf(l) orelse 0) == null) try lines.append(a, l);
+    var out: std.ArrayList(u8) = .empty;
+    for (lines.items[lines.items.len -| n ..]) |l| try out.print(a, "{s}\n", .{l});
     return out.items;
 }
 
@@ -194,7 +470,7 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize) !?[]
         if (r == l.seq) {
             found = true;
             const by = field(a, v, "by");
-            try out.print(a, "Run {d}: {s}, by {s}, in {s}, {s}\n", .{ rid, field(a, v, "run"), by, field(a, v, "conversation"), field(a, v, "time") });
+            try out.print(a, "Run {d}: {s}, by {s}, in {s}, {s}\n", .{ rid, try (Start{ .label = field(a, v, "run"), .by = by }).title(a, null), starter(a, v), field(a, v, "conversation"), field(a, v, "time") });
             if (std.mem.eql(u8, l.kind, "turn")) {
                 // someone else's words it started with are never the owner's
                 try out.print(a, "{s}: {s}\n", .{ outside_mod.startLabel(std.mem.eql(u8, by, "owner"), try outside_mod.ofLine(a, v)), util.cut(field(a, v, "text"), 200) });
@@ -276,6 +552,114 @@ pub fn tail(io: Io, a: std.mem.Allocator, path: []const u8, max: usize) ![]const
 }
 
 const t = std.testing;
+
+test "a_runs_title_names_what_started_it_and_a_run_by_hand_is_the_owners" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][3][]const u8{
+        .{ "task check", "schedule:check", "Schedule: check" },
+        .{ "brief morning", "schedule:morning", "Schedule: morning" },
+        .{ "goal zig", "goal:zig", "Goal: zig" },
+        .{ "trigger leak", "trigger:leak", "Trigger: leak" },
+        .{ "poll leak", "trigger:leak", "Trigger: leak" },
+        .{ "test leak", "trigger:leak", "Trigger test: leak" },
+        .{ "workflow 12/ask", "workflow:water/ask", "Workflow: water/ask" },
+        .{ "app notes", "app:notes", "App: notes" },
+        // not its own run: a job or a helper it started
+        .{ "job 3", "schedule:check", "job 3" },
+        .{ "client laptop", "client:laptop", "client laptop" },
+    }) |x| try t.expectEqualStrings(x[2], try (Start{ .label = x[0], .by = x[1], .text = "Check the price." }).title(a, null));
+    const text =
+        \\{"seq":1,"time":"2026-12-20T10:00:00Z","kind":"turn","rid":1,"conversation":"main","run":"task check","by":"schedule:check","started_by":"owner","agent":"main","text":"a ,\"run\":\"x\""}
+        \\{"seq":2,"time":"2026-12-20T10:00:01Z","kind":"model","rid":1,"conversation":"main","run":"task check","result":"ok"}
+        \\{"seq":3,"time":"2026-12-20T10:00:02Z","kind":"task","name":"check","event":"done","run":"task check"}
+        \\{"seq":4,"time":"2026-12-20T10:00:03Z","kind":"turn","rid":4,"conversation":"main","run":"task check","by":"schedule:check","agent":"main","text":"x"}
+    ;
+    const all = try runs(a, text);
+    try t.expectEqual(2, all.len);
+    try t.expectEqualStrings("Schedule: check", try all[0].start.title(a, null));
+    try t.expectEqualStrings("owner", all[0].by);
+    try t.expectEqualStrings("Schedule: check", try all[1].start.title(a, null));
+    try t.expectEqualStrings("schedule:check", all[1].by);
+    // its lines, as the pages get them; a line that is no run's stays
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| try lines.append(a, l);
+    const got = try titled(a, text, lines.items, null);
+    try t.expectEqualStrings(
+        \\{"seq":1,"time":"2026-12-20T10:00:00Z","kind":"turn","rid":1,"conversation":"main","run":"Schedule: check","by":"owner","agent":"main","text":"a ,\"run\":\"x\""}
+    , got[0]);
+    try t.expectEqualStrings(
+        \\{"seq":2,"time":"2026-12-20T10:00:01Z","kind":"model","rid":1,"conversation":"main","run":"Schedule: check","result":"ok"}
+    , got[1]);
+    try t.expectEqualStrings(lines.items[2], got[2]);
+    try expectHas(got[3], "\"run\":\"Schedule: check\",\"by\":\"schedule:check\"");
+    // a run whose first line isn't there keeps the log's label
+    const cut_off = try titled(a, lines.items[1], lines.items[1..2], null);
+    try t.expectEqualStrings(lines.items[1], cut_off[0]);
+}
+
+test "a_conversations_run_is_titled_by_the_first_words_of_its_message" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][2][]const u8{
+        .{ "What does the flat on Floriańska cost?", "What does the flat on Floriańska cost?" },
+        // its first line that has words, its spaces as one
+        .{ "\n  Why   does this\tfail?\nerror: x\n", "Why does this fail?" },
+        // 60 letters, not bytes, and never half a word
+        .{ "żółć żółć żółć żółć żółć żółć żółć żółć żółć żółć żółć żółć ok", "żółć żółć żółć żółć żółć żółć żółć żółć żółć żółć żółć żółć…" },
+        .{ "Look up the price of a two-bedroom flat near Kazimierz, please, today", "Look up the price of a two-bedroom flat near Kazimierz,…" },
+        // but for a first word longer than that
+        .{ "https://example.com/żżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżż", "https://example.com/żżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżżż…" },
+        // nothing a terminal would act on
+        .{ "a\x1b[31m b\x07", "a [31m b" },
+        // what nobody sees, or turns text round, as its code, never cut
+        .{ "a\u{202E}b \u{9b}31m \u{200b}c", "a\\u{202E}b \\u{009B}31m \\u{200B}c" },
+        .{ "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u{202E}yyyy", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…" },
+        .{ "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u{202E}yyyy", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\u{202E}yy…" },
+        // no words: the log's name
+        .{ " \n ", "chat" },
+    }) |x| try t.expectEqualStrings(x[1], try (Start{ .label = "chat", .by = "owner", .text = x[0] }).title(a, null));
+    // a member's too
+    try t.expectEqualStrings("Turn on the lamp", try (Start{ .label = "chat", .by = "member:anna", .text = "Turn on the lamp" }).title(a, null));
+    // a private one says nothing of it, a helper's neither
+    try t.expectEqualStrings("Private message", try (Start{ .label = "chat", .by = "owner", .private = true }).title(a, null));
+    try t.expectEqualStrings("Helper 2: Look at site a", try (Start{ .label = "chat/h2", .by = "owner", .helper = true, .text = "Look at site a" }).title(a, null));
+    try t.expectEqualStrings("Helper 2: Look at site a", try (Start{ .label = "task check/h2", .by = "schedule:check", .helper = true, .text = "Look at site a" }).title(a, null));
+    try t.expectEqualStrings("Helper 2", try (Start{ .label = "chat/h2", .by = "owner", .helper = true, .private = true }).title(a, null));
+    // a workflow's step that is called like a helper is none
+    try t.expectEqualStrings("Workflow: water/h1", try (Start{ .label = "workflow 3/h1", .by = "workflow:water/h1", .text = "x" }).title(a, null));
+    // a stored secret's value is masked whole, before the words are cut
+    var m: masks_mod.List = .init(t.allocator, t.io);
+    defer m.deinit();
+    try m.add("door", "correct horse battery staple");
+    try t.expectEqualStrings("The code of the door at number twelve is [secret:door]", try (Start{ .label = "chat", .by = "owner", .text = "The code of the door at number twelve is correct horse battery staple" }).title(a, &m));
+    // read back from the log's lines
+    const text =
+        \\{"seq":1,"time":"2026-12-20T10:00:00Z","kind":"turn","rid":1,"conversation":"main","run":"chat","by":"owner","agent":"main","text":"Find \"flats\"\nunder 4000"}
+        \\{"seq":2,"time":"2026-12-20T10:00:01Z","kind":"turn","rid":2,"conversation":"main","run":"chat/h1","by":"owner","agent":"helper","parent":1,"text":"Look at site a"}
+        \\{"seq":3,"time":"2026-12-20T10:00:02Z","kind":"turn","rid":3,"conversation":"main","run":"chat","by":"owner","agent":"main","text":{"bytes":12}}
+        \\{"seq":4,"time":"2026-12-20T10:00:03Z","kind":"turn","rid":3,"conversation":"main","run":"chat","answer":{"bytes":3},"steps":1,"ended_by":null}
+    ;
+    const list = try runsText(a, text, 9);
+    try expectHas(list, "  “Find \"flats\"”  by owner  in main\n");
+    try expectHas(list, "  Helper 1: Look at site a  by owner  in main\n");
+    try expectHas(list, "  Private message  by owner  in main  1 step  answered\n");
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| try lines.append(a, l);
+    const got = try titled(a, text, lines.items, null);
+    try expectHas(got[0], ",\"run\":\"Find \\\"flats\\\"\",\"by\":\"owner\",");
+    try expectHas(got[1], ",\"run\":\"Helper 1: Look at site a\",");
+    try expectHas(got[3], ",\"run\":\"Private message\",\"answer\":{\"bytes\":3},");
+}
+
+fn expectHas(s: []const u8, want: []const u8) !void {
+    if (std.mem.indexOf(u8, s, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, s });
+    try t.expect(std.mem.indexOf(u8, s, want) != null);
+}
 
 test "a_model_line_of_another_provider_names_it" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);

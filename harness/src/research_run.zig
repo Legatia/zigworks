@@ -40,7 +40,7 @@ pub const Seams = struct {
     /// Told of each model request as it ends: what it was for (scope,
     /// extract, gap, write), and "ok" or the error's name. From the thread
     /// that made it.
-    on_model: ?*const fn (ctx: *anyopaque, purpose: []const u8, provider: []const u8, input_tokens: u64, output_tokens: u64, result: []const u8) void = null,
+    on_model: ?*const fn (ctx: *anyopaque, purpose: []const u8, provider: []const u8, model: []const u8, input_tokens: u64, output_tokens: u64, result: []const u8) void = null,
     /// The owner's offset from UTC, in minutes: the report's day is theirs.
     utc_offset_min: i32 = 0,
 };
@@ -381,7 +381,7 @@ const Run = struct {
             .stop = stop,
             .deadline_s = util.nowSeconds(c.io) + allowed,
         }) catch |e| {
-            if (r.s.on_model) |told| told(r.s.ctx, purpose, c.provider, 0, 0, @errorName(e));
+            if (r.s.on_model) |told| told(r.s.ctx, purpose, c.provider, c.model, 0, 0, @errorName(e));
             const sys = systemic(e);
             if (write) {
                 if (e == error.Stopped) r.write_stopped = true;
@@ -392,7 +392,7 @@ const Run = struct {
             }
             return .{ .failed = .{ .why = c.failure(a, e) catch @errorName(e), .systemic = sys } };
         };
-        if (r.s.on_model) |told| told(r.s.ctx, purpose, c.provider, reply.input_tokens, reply.output_tokens, "ok");
+        if (r.s.on_model) |told| told(r.s.ctx, purpose, c.provider, c.model, reply.input_tokens, reply.output_tokens, "ok");
         return .{ .text = reply.text(a) catch return .{ .failed = .{ .why = "out of memory", .systemic = false } } };
     }
 
@@ -1185,7 +1185,7 @@ const Fake = struct {
         of(ctx).lines += 1;
     }
 
-    fn onModel(ctx: *anyopaque, purpose: []const u8, provider: []const u8, input_tokens: u64, output_tokens: u64, result: []const u8) void {
+    fn onModel(ctx: *anyopaque, purpose: []const u8, provider: []const u8, _: []const u8, input_tokens: u64, output_tokens: u64, result: []const u8) void {
         _ = provider;
         _ = input_tokens;
         _ = output_tokens;

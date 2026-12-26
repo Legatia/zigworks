@@ -44,7 +44,8 @@ runs out. The app opens
 `/enter?code=…`, and harness answers with a session cookie (HttpOnly,
 SameSite=Strict, no expiry) that it keeps in memory only: a restart of
 harness ends every session, and the app enters again on its own. Nothing
-reusable is written to disk.
+reusable is written to disk. Without a session every address of the desk
+says "Signed out. Open the desk from the Gweyn Harness app."
 
 A limit: a program running as you on this computer could read the code
 file within its 60 s, or talk to harness the way the app does. That's the
@@ -115,8 +116,11 @@ had the keyboard. When the answers move under a press, the item says
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
-going (your message's first line, or "Routine: NAME"), its helpers and how
-long; the app a live session is in and until when ("Safari until
+going (your message's first words, "Private message" in a private
+conversation, or "Schedule: NAME", "Goal: NAME" and so
+on for one that started by itself; `said` in the state's `runs` is true
+for your words only),
+its helpers and how long; the app a live session is in and until when ("Safari until
 14:02"; with the small avatar "Until 14:02"); how many items are open ("2
 open items", "1 urgent item"), or "Nothing needs you."; the next thing
 coming. When the chosen avatar can't be loaded or drawn, the stage says
@@ -177,7 +181,15 @@ answered while harness isn't answering. Words typed while one approval
 waits in that conversation answer it as a message in Telegram would (it is
 denied, the agent goes on with your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
 from the log at start; a private conversation's are never on disk, so
-after a restart its history starts empty and the desk says so. An open
+after a restart its history starts empty and the desk says so. A message
+that harness never answered, because it stopped or was ended, has a line
+under it after the restart: "Not answered: harness stopped.", or "Not
+answered: harness stopped before you answered." where a question was open.
+A message that still waited in line is there too, with the first line under
+it; only a voice note that waited is not, since it has no words yet. One
+whose answer did not get through, and waits in the inbox or failed, has "The
+answer was not delivered." What
+you stopped yourself has no such line. An open
 page keeps up to 200 while you read further up; where older ones are left
 out it says "Earlier messages aren't shown." The
 microphone ("Record a message") shows when `[voice]` is set: what you say
@@ -195,7 +207,10 @@ the top bar: the app and desktop it is on, until when, its last action, and
 **Stop session**. A new reply is read
 once, whole, to a screen reader (a polite live region); an item's message
 there leaves out the chat's "(Reply with text …)" line, since the item has
-its own field. With Telegram off, harness says so in main the first time it
+its own field. A question is one message there, however long; once it is
+closed the message is its text and how it closed, without "Allow this?
+[15]" and without the lines on what its buttons would have added, with
+Telegram connected too. With Telegram off, harness says so in main the first time it
 starts that way, not at every start (`state/said-at-start`).
 The **Deep research** switch at the chat's head shows whether the agent may
 offer a research run in that conversation, and sends `/deep on` or `/deep
@@ -269,7 +284,9 @@ is open again.
   helpers', memory's), written to `[model]` in `config.ini` and in use at
   once; while something runs, harness applies them by itself when it ends.
   Quiet hours, as `/quiet` sets them (empty is off); the version and the data folder. A provider
-  whose key isn't stored says so; keys go in with `harness secret add`.
+  whose key isn't stored or whose address isn't set says so (`key` and
+  `address` of its line in `GET /desk/api/state`); keys go in with
+  `harness secret add`.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
 An option chosen with the arrow keys (the theme, a personality, a
@@ -424,6 +441,7 @@ Google's reason when it gave one).
 For the desk apps (harness's side, on the app server's port):
 
 - `GET /alive`: 200 and the word `harness` while harness runs.
+- `GET /`: 303 to `/desk`; without a session the same page as `/desk`'s.
 - `GET /enter?code=CODE`: 303 to `/desk` with the session cookie, or 403.
 - `/desk` (the page), `/desk/static/F` (its files, in the binary),
   `/desk/avatars/NAME/F` (`avatars/`), `/desk/assets/P` (the fit's
@@ -436,7 +454,9 @@ For the desk apps (harness's side, on the app server's port):
   `POST answer`, `POST seen`, `POST settings`, `POST voice?conv=` and
   `POST upload?avatar=&part=&consent=yes` (10 MB), `POST speech`,
   `GET connectors`, `GET changes`, `POST change-undo`, `POST system`. A
-  lost session answers 401 `{"error":"signed out"}`.
+  lost session answers 401 `{"error":"signed out"}`; a page of the desk's
+  asked for without one is 401 "Signed out", and what a page loads gets
+  that page's sentence as plain text.
 - `POST answer` names the item by its number and its `created`. Another
   item can have the number when harness was started on an empty or restored
   folder while a page stayed open: such an answer is for no item

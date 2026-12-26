@@ -72,6 +72,21 @@ under `harness-vVERSION`.
 
 ### Clearer words
 
+- A message harness never answered, because it stopped or was ended, says so
+  under it in the desk's chat after the restart: "Not answered: harness
+  stopped.", or "Not answered: harness stopped before you answered." where a
+  question was open. It stood there without a word. A message that still
+  waited in line stays in the chat too, with the same line; it was gone. One
+  whose answer did not get through says "The answer was not delivered."
+- The report of a job for later is no longer shown as your message in the
+  desk's chat after a restart.
+- A helper's task no longer stands in the desk's chat as your message after a
+  restart.
+- Quiet hours like 07:00-07:00 are refused with "The two times are the
+  same.", in Settings and with `/quiet`. A model's name that is too long says
+  that: "A model's name is up to 100 characters."
+- What a schedule posted keeps its name in front ("[check] …") in the desk's
+  chat after a restart, and its lines on what was skipped or changed.
 - A one-time schedule is shown with its weekday: "At 13:30 on 2026-12-25
   (fri), once". A wrong day shows before you allow it.
 - The list of triggers says what a reminder will say, where it had "says a
@@ -93,6 +108,37 @@ under `harness-vVERSION`.
   separators, marks that turn text round, zero-width and tag characters. It
   is part of the agent's instructions. Joiners and form selectors that a
   script needs to spell a name still pass.
+- A question for approval puts its buttons' names in quotation marks:
+  '"Always" allows it from now on, adding this rule: …'. Once it is closed,
+  its message and its item leave these lines out.
+- In the desk's chat a long question is one message, and a closed one no
+  longer starts with "Allow this? [15]". With Telegram connected the desk's
+  chat shows how it closed as well.
+- A reply that stops at the model's output limit says so after it: "The
+  reply was cut at the model's output limit." It read like a whole answer. An
+  app's run and a workflow's agent step say so too.
+- The question about a new goal says "The first run is due now." when it is,
+  and the agent is told the same. `/goal add` says it too.
+- The language of the personality is a real code (ISO 639-1, or three
+  letters), in any case: "EN" is kept as "en". "English" and "xx" were
+  saved too, and the agent was told to write in "the language with the code
+  English".
+- What start says of a missing key or address is a sentence with what to do:
+  "No omnigate key is stored: model calls are refused. Add it with harness
+  secret add omnigate." The desk's chat adds where the provider is chosen.
+- A schedule's run has one name, "Schedule: morning", on the desk's card, in
+  the log's page and in `harness log runs`, where it was "Routine: morning"
+  and "task morning". Goals, triggers, workflows and apps likewise. A run
+  you start with `/trigger run`, `/brief` or `/goal run` is started by you
+  there; the gate still takes it for the schedule's.
+- A conversation's run is called by the first words of its message in the
+  log's page, in `harness log runs` and on the desk's card, where every one
+  was "chat"; a private conversation's is "Private message". A character that
+  nobody sees or that turns text round is written as its code there. `harness
+  log runs` puts a message's words in quotation marks.
+- The log's lines about an item have its title and the answer ("allowed
+  once"), where they had its number, and a model call's has the model's name
+  beside the provider's.
 
 ### Household members
 

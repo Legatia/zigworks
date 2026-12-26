@@ -106,6 +106,10 @@ pub const Question = struct {
     /// An app's save: the id of the checked copy, whose review page shows
     /// every file; "": none.
     review: []const u8 = "",
+    /// The lines of `text` on what "Allow 24 h" and "Always" would add,
+    /// each after its line break: they say nothing once the question is
+    /// closed. "": none.
+    adds: []const u8 = "",
 
     pub const Kind = enum { approval, question, draft };
 };
@@ -198,6 +202,11 @@ pub const Delivery = struct {
     /// The inbox item it is kept as (kept to be sent again, or failed and
     /// kept for the owner); 0: none.
     item: u64 = 0,
+    /// What harness puts in front of its text ("[check]"); "": nothing.
+    tag: []const u8 = "",
+    /// Its text as it went out, without `tag` (with what a schedule skipped,
+    /// what the run changed); "": as it was given.
+    text: []const u8 = "",
 
     pub const Status = enum {
         sent,
@@ -1318,6 +1327,9 @@ pub const Run = struct {
     /// Who started the run and its definition; a helper's names the run
     /// that delegated it.
     who: who_mod.Who = .{},
+    /// A schedule's, a trigger's or a goal's run the owner started by hand:
+    /// the log's first line says so. What it may do goes by `who` alone.
+    by_hand: bool = false,
     /// The conversation the run reports to (a chat turn's: where its
     /// message came from; a task's or brief's: its `to`; a helper's: its
     /// parent's); "": none (every line of the run names it).
@@ -1337,6 +1349,9 @@ pub const Run = struct {
     rid: u64 = 0,
     /// The id of the run that delegated this one.
     parent_rid: ?u64 = null,
+    /// The log's line that had its message while it waited in line, for the
+    /// next first line; 0: none.
+    queued: u64 = 0,
     extra_instructions: []const u8 = "",
     /// How the agent talks (persona.zig's block): after the definition's
     /// body, before harness's own lines; "": none (helpers never get one).
@@ -1691,12 +1706,17 @@ pub const Run = struct {
             .conversation = if (r.conversation.len > 0) r.conversation else null,
             .run = r.label,
             .by = if (first) r.who.by else null,
+            .started_by = if (first and r.by_hand) "owner" else null,
             .agent = if (first or kind == .gate or kind == .tool) r.who.agent else null,
             .parent = if (first) r.parent_rid else null,
+            .queued = if (first) r.queued else 0,
             .outside = sp.shown,
             .outside_more = sp.more,
         }, fields);
-        if (first) r.rid = seq;
+        if (first) {
+            r.rid = seq;
+            r.queued = 0;
+        }
         if (kind == .gate) r.last_gate = seq;
     }
 
@@ -1723,6 +1743,13 @@ pub const Run = struct {
         const cfg = r.model_cfg orelse return "";
         const set = cfg.providers orelse return "omnigate";
         return set.pick(if (r.on_private and cfg.private.len > 0) cfg.private else value).provider.name;
+    }
+
+    /// The model's own name `value` stands for, as `providerOf`.
+    fn modelOf(r: *const Run, value: []const u8) []const u8 {
+        const cfg = r.model_cfg orelse return "";
+        const v = if (r.on_private and cfg.private.len > 0) cfg.private else value;
+        return if (cfg.providers) |set| set.pick(v).model else v;
     }
 
     /// Who takes a snapshot in this run: the run, its conversation, and a
@@ -2521,6 +2548,8 @@ pub const GoalDesk = struct {
     ctx: *anyopaque,
     /// Harness's reading of a section, or why it can't be added.
     check: *const fn (ctx: *anyopaque, a: std.mem.Allocator, text: []const u8) Checked,
+    /// Whether the goal, added now, has its first run at once.
+    startsNow: *const fn (ctx: *anyopaque, a: std.mem.Allocator, g: goals_mod.Goal) bool,
     /// Appends the section to goals.ini under its mark and applies it;
     /// null, or why not.
     add: *const fn (ctx: *anyopaque, a: std.mem.Allocator, section: []const u8, saved: Saved) ?[]const u8,
@@ -2684,7 +2713,9 @@ fn goalTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
             if (text.len > goals_mod.max_section) break :out .{ .text = "not added: a goal's section is at most 4 KB", .is_error = true };
             const checked = desk.check(desk.ctx, a, text);
             if (checked.why) |why| break :out .{ .text = try std.fmt.allocPrint(a, "not added: {s}", .{why}), .is_error = true };
-            const detail = try std.fmt.allocPrint(a, "a new goal, asked by {s}\nHarness reads it as: {s}\nThe section, {d} bytes:\n{s}{s}", .{ r.def.name, checked.reading, checked.section.len, checked.section, try unseenHelpers(r, a, checked.section) });
+            // one look: the question and the answer say the same
+            const due = desk.startsNow(desk.ctx, a, checked.goal.?);
+            const detail = try std.fmt.allocPrint(a, "a new goal, asked by {s}\nHarness reads it as: {s}{s}\nThe section, {d} bytes:\n{s}{s}", .{ r.def.name, checked.reading, if (due) "\nThe first run is due now." else "", checked.section.len, checked.section, try unseenHelpers(r, a, checked.section) });
             var item: u64 = 0;
             // the owner's standing permission (standing.ini): whether it
             // covers this one, in a run it may cover at all
@@ -2708,7 +2739,7 @@ fn goalTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
             const written = desk.section(desk.ctx, a, checked.name);
             const n = recordChangeN(r, a, .goal, checked.name, .add, .{ .item = item, .text = written, .exact = written.len > 0, .standing = by_standing });
             if (by_standing) st.?.told(st.?.ctx, a, .goal, checked.name, n);
-            break :out .{ .text = try std.fmt.allocPrint(a, "added goal {s}; its first run comes at its time. {s}{s}", .{ checked.name, checked.reading, if (by_standing) " (Not asked: the owner's standing permission covers it, and they were told.)" else "" }) };
+            break :out .{ .text = try std.fmt.allocPrint(a, "added goal {s}; {s}. {s}{s}", .{ checked.name, if (due) "the first run is due now" else "its first run comes at its time", checked.reading, if (by_standing) " (Not asked: the owner's standing permission covers it, and they were told.)" else "" }) };
         }
         if (eql(u8, action, "list")) {
             if (try decideAndAsk(r, a, .goal, "goal", "list", "", r.now())) |why|
@@ -3784,8 +3815,9 @@ pub const PageCache = struct {
 /// end, and each helper `delegate` starts and ends under it.
 pub const Live = struct {
     ctx: *anyopaque,
-    /// Returns the run's id (0: not tracked).
-    begin: *const fn (ctx: *anyopaque, by: []const u8, conversation: []const u8, text: []const u8) u64,
+    /// Returns the run's id (0: not tracked). `note`: `text` is harness's
+    /// own (a job's report), not a message.
+    begin: *const fn (ctx: *anyopaque, by: []const u8, conversation: []const u8, text: []const u8, private: bool, note: bool) u64,
     end: *const fn (ctx: *anyopaque, id: u64, outcome: Outcome) void,
     helpers: *const fn (ctx: *anyopaque, id: u64, delta: i32) void,
     /// A turn, a helper's too, has its run id in the log (`on`), or ended.
@@ -3814,8 +3846,22 @@ pub const TurnResult = struct {
     ended_by: ?[]const u8 = null,
     /// The limit it ended at, if that was why.
     limit: ?Limit = null,
+    /// The model's last reply, `text`, was cut at its output limit
+    /// (max_tokens): `replyText` says so after it.
+    cut: bool = false,
     steps: u32 = 0,
 };
+
+/// A turn's reply as people read it: its text, and harness's line after
+/// one cut at the model's output limit.
+pub fn replyText(a: std.mem.Allocator, res: TurnResult) ![]const u8 {
+    return if (res.cut) markCut(a, res.text) else res.text;
+}
+
+/// `text`, a reply cut at the model's output limit, with the line that says so.
+pub fn markCut(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "{s}\n\nThe reply was cut at the model's output limit.", .{std.mem.trimEnd(u8, text, " \t\r\n")});
+}
 
 /// The limits a turn can end at before the model is done.
 pub const Limit = enum { steps, time, tokens };
@@ -4113,7 +4159,12 @@ pub fn turn(r: *Run, conv: *Conversation, said: []const u8) !TurnResult {
     const user_text = try typedText(r, typed_arena.allocator(), said);
     // the desk's run view: a top-level run, reported by its start and end
     const lv = if (r.helper) null else r.live;
-    if (lv) |l| r.live_id = l.begin(l.ctx, r.who.by, r.conversation, user_text);
+    if (lv) |l| {
+        const note = for (r.start_marks) |m| {
+            if (std.mem.eql(u8, m, "job")) break true;
+        } else false;
+        r.live_id = l.begin(l.ctx, r.who.by, r.conversation, user_text, r.isPrivate(), note);
+    }
     const res = turnRun(r, conv, user_text) catch |e| {
         if (lv) |l| if (r.live_id != 0) l.end(l.ctx, r.live_id, .failed);
         return e;
@@ -4343,7 +4394,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             own_private = true;
             leave_private = false;
             tn.on_private = true;
-            try r.logRun(.model, false, .{ .event = "on the private model from here: text the owner did not type was read", .provider = r.client.provider });
+            try r.logRun(.model, false, .{ .event = "on the private model from here: text the owner did not type was read", .provider = r.client.provider, .model = r.client.model });
         }
         // a small model's turn (pick.zig): the action first, then its call
         // with that tool alone, then an answer with none
@@ -4413,7 +4464,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             // the picked action's request refused, or its call not one:
             // every tool, as in any other turn
             if (small == .call and (e == error.Rejected or e == error.BadReply)) {
-                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "the picked action was not called: asked with every tool" });
+                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .model = r.client.model, .detail = r.client.lastError(), .event = "the picked action was not called: asked with every tool" });
                 late = small.call.row;
                 keep_files = true;
                 small = .all;
@@ -4423,7 +4474,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             // conversation compacted, and the call made once more
             if (!room_made and overflowed(r.client, e)) {
                 room_made = true;
-                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "too long for the model: room made, sent again" });
+                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .model = r.client.model, .detail = r.client.lastError(), .event = "too long for the model: room made, sent again" });
                 if (try makeRoom(r, conv, "the provider said the request is too long")) {
                     system = try turnSystem(r, a, conv, user_text, started);
                     result.steps -= 1;
@@ -4435,7 +4486,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             // once more without, which the API always takes; if that goes
             // through, this conversation sends none back from then on
             if (e == error.Rejected and !conv.no_thinking and sentThinking(msgs)) {
-                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "sent again without the model's thinking" });
+                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .model = r.client.model, .detail = r.client.lastError(), .event = "sent again without the model's thinking" });
                 conv.no_thinking = true;
                 without_thinking = true;
                 result.steps -= 1;
@@ -4444,7 +4495,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             // refused with pictures in it (a model that takes none): once
             // more without; if that goes through, none from then on
             if (e == error.Rejected and !conv.no_images and pictures.items.len > 0) {
-                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "sent again without the pictures tools gave" });
+                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .model = r.client.model, .detail = r.client.lastError(), .event = "sent again without the pictures tools gave" });
                 conv.no_images = true;
                 without_images = true;
                 result.steps -= 1;
@@ -4462,7 +4513,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
                 }),
                 else => try r.client.failure(a, e),
             };
-            try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError() });
+            try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .model = r.client.model, .detail = r.client.lastError() });
             result.ended_by = try r.gpa.dupe(u8, why);
             if (e == error.TimeUp) result.limit = .time;
             rejected = e == error.Rejected;
@@ -4474,7 +4525,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         // the context as the API measured it: compacted after the turn past
         // 70% (a picked action's requests don't carry the conversation)
         if (small != .call and small != .tell) conv.last_input_tokens = reply.input_tokens + reply.cache_read_tokens + reply.cache_write_tokens;
-        if (own_call == null) try r.logRun(.model, false, .{ .result = "ok", .provider = r.client.provider, .stop_reason = reply.stop_reason, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens });
+        if (own_call == null) try r.logRun(.model, false, .{ .result = "ok", .provider = r.client.provider, .model = r.client.model, .stop_reason = reply.stop_reason, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens });
         // stopped while the model was answering: its answer is dropped
         if (r.env.stop.load(.acquire)) {
             result.stopped = true;
@@ -4502,7 +4553,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
                         copy_of = x.copy_of;
                     },
                     .too_long => |name| {
-                        try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a copy of a file that was not read whole: nothing is written, the owner is told so" });
+                        try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "a copy of a file that was not read whole: nothing is written, the owner is told so" });
                         small = .{ .tell = .{ .text = try pick.askFor(a, user_text, try pick.tooLongSay(a, name), try languageOf(&short, user_text)), .plain = try pick.tooLong(a, name) } };
                         continue;
                     },
@@ -4510,18 +4561,18 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
                 try besideFiles(r, a, reply.blocks, &beside);
             },
             .ask => |what| {
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action lacks something: the owner is asked" });
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "the picked action lacks something: the owner is asked" });
                 small = .{ .tell = .{ .text = try pick.askFor(a, user_text, what, try languageOf(&short, user_text)) } };
                 continue;
             },
             .again => |written_as| {
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "not written: the request itself as the file's text; filled in once more" });
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "not written: the request itself as the file's text; filled in once more" });
                 const answer = try a.dupe(model.Block, &.{.{ .tool_result = .{ .id = written_as[0].tool_use.id, .content = pick.not_the_text, .is_error = true } }});
                 small = .{ .call = .{ .row = small.call.row, .tried = .{ .written = written_as, .answer = .{ .role = .user, .blocks = answer } }, .after = small.call.after, .from = small.call.from } };
                 continue;
             },
             .none => {
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action was not called: asked with every tool" });
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "the picked action was not called: asked with every tool" });
                 late = small.call.row;
                 keep_files = true;
                 small = .all;
@@ -4532,7 +4583,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         if (small == .say or small == .tell) {
             const words = try withoutCalls(a, reply.blocks);
             const called = words.len < reply.blocks.len;
-            if (called) try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "not run: a call in an answer that was offered no tools" });
+            if (called) try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "not run: a call in an answer that was offered no tools" });
             reply.blocks = words;
             // it wants a tool after all, whatever it says beside that
             if (called and small == .say) {
@@ -4566,21 +4617,21 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         if (late) |row| {
             if ((try withoutCalls(a, reply.blocks)).len == reply.blocks.len) {
                 late = null;
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "nothing was called: the owner is told so" });
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "nothing was called: the owner is told so" });
                 small = if (late_failed) |x| try toldOf(&short, row, user_text, x, local) else .{ .tell = .{ .text = try pick.askFor(a, user_text, "it is not clear what they want. Ask: can they say it once more, in other words?", try languageOf(&short, user_text)) } };
                 continue;
             }
         } else if (small == .all and calls_made == 0 and pick.namesFile(user_text) and startsSmall(r, user_text) and (try withoutCalls(a, reply.blocks)).len == reply.blocks.len) {
             // the list had no action for it and no tool was called: what it
             // says of the file ("I compared them") is made up
-            try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a file was named and nothing was called: the owner is told so" });
+            try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "a file was named and nothing was called: the owner is told so" });
             small = .{ .tell = .{ .text = try pick.askFor(a, user_text, pick.too_much, try languageOf(&short, user_text)) } };
             continue;
         }
         // the file that was to be written wasn't: the owner reads so,
         // whatever the answer says ("I have written it to short.md")
         if (wanted) |w| if ((try withoutCalls(a, reply.blocks)).len == reply.blocks.len and !isWritten(r, a, w, wrote)) {
-            try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the file asked for was not written: the owner is told so" });
+            try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "the file asked for was not written: the owner is told so" });
             reply.blocks = try std.mem.concat(a, model.Block, &.{ reply.blocks, &.{.{ .text = try pick.notWritten(a, w.name) }} });
             wanted = null;
         };
@@ -4667,7 +4718,10 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             // tools found: offered from the next step on
             if (std.mem.eql(u8, u.name, find_tools_name)) defs = try toolDefs(r, a);
         }
-        if (results.items.len == 0) break;
+        if (results.items.len == 0) {
+            result.cut = cut and text.len > 0;
+            break;
+        }
         // a picked action's call the tool didn't take, before the gate was
         // asked: filled in once more, with what the tool said; else the
         // answer comes next
@@ -4752,7 +4806,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     // kept for after a restart: the turn, or the whole conversation anew
     conv.save(r.io, if (r.masks) |m| try m.snapshot(a) else r.env.secrets) catch |e|
         try r.logRun(.turn, false, .{ .event = "context not saved", .why = @errorName(e) });
-    try r.logRun(.turn, r.isPrivate(), .{ .answer = result.text, .steps = result.steps, .ended_by = result.ended_by, .dropped_turns = dropped });
+    try r.logRun(.turn, r.isPrivate(), .{ .answer = result.text, .cut = if (result.cut) @as(?bool, true) else null, .steps = result.steps, .ended_by = result.ended_by, .dropped_turns = dropped });
     return result;
 }
 
@@ -4847,7 +4901,7 @@ const Files = struct {
     /// `write`: the file that is to be written from them, which is none
     /// of them. `reading`: the model said the message only asks to read.
     fn opened(f: Files, s: *Short, write: ?Wanted, reading: bool) !Named {
-        try s.r.logRun(.model, false, .{ .provider = s.r.client.provider, .event = if (write != null) "named files: opened without asking the model, then one is written from them" else "named files: opened without asking the model" });
+        try s.r.logRun(.model, false, .{ .provider = s.r.client.provider, .model = s.r.client.model, .event = if (write != null) "named files: opened without asking the model, then one is written from them" else "named files: opened without asking the model" });
         return .{ .calls = try pick.readCalls(s.a, f.there, try std.fmt.allocPrint(s.a, "pick_{d}_{d}", .{ s.r.rid, s.steps.* })), .left = f.left, .write = write, .reading = reading };
     }
 };
@@ -5043,7 +5097,7 @@ const NewFile = struct { id: []const u8, path: []const u8, told: []const u8 };
 fn besideFiles(r: *Run, a: std.mem.Allocator, blocks: []model.Block, beside: *std.ArrayList(NewFile)) !void {
     for (blocks) |*b| if (b.* == .tool_use) {
         const x = (try besideIt(r, a, b.tool_use.name, b.tool_use.input_json, beside.items)) orelse continue;
-        try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action would write over a file: written beside it" });
+        try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "the picked action would write over a file: written beside it" });
         b.tool_use.input_json = x.input_json;
         try beside.append(a, .{ .id = b.tool_use.id, .path = x.path, .told = try std.fmt.allocPrint(a, "saved in a new file, {s}. The old {s} was left as it is", .{ x.path, x.stayed }) });
     };
@@ -5154,7 +5208,7 @@ const Short = struct {
     }
 
     fn log(s: *Short, reply: model.Reply, event: []const u8) !void {
-        try s.r.logRun(.model, false, .{ .result = "ok", .provider = s.r.client.provider, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens, .event = event });
+        try s.r.logRun(.model, false, .{ .result = "ok", .provider = s.r.client.provider, .model = s.r.client.model, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens, .event = event });
     }
 };
 
@@ -5236,7 +5290,7 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
     for ([_]bool{ false, true }) |turned| {
         const reply = s.ask(try pick.question(a, list, turned), msgs, 1, pick.pick_members) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
-            if (e != error.Stopped) try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "no action picked: asked with every tool" });
+            if (e != error.Stopped) try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .model = r.client.model, .detail = r.client.lastError(), .event = "no action picked: asked with every tool" });
             return .all;
         };
         const read = pick.count(shares, turned, try pick.begins(a, reply));
@@ -5245,7 +5299,7 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
     }
     var share: f64 = 0;
     const got = pick.decide(list, shares, text, &share);
-    try r.logRun(.model, r.isPrivate(), .{ .provider = r.client.provider, .event = "picked", .picked = switch (got) {
+    try r.logRun(.model, r.isPrivate(), .{ .provider = r.client.provider, .model = r.client.model, .event = "picked", .picked = switch (got) {
         .call => |row| row.id,
         .unsure => "unsure",
         .say, .other => @tagName(got),
@@ -5282,7 +5336,7 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
                 }
                 // no tool renames. With a shell and every tool a small
                 // model calls none and asks what to do first, minutes later
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a file was to be renamed and no tool renames: the owner is told so" });
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "a file was to be renamed and no tool renames: the owner is told so" });
                 return .{ .tell = .{ .text = try pick.askFor(a, text, pick.no_renaming, try languageOf(s, text)), .plain = pick.not_renamed } };
             },
             // a file to write from the others, which are read first: the
@@ -5292,14 +5346,14 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
             // picked as a write goes this way
             .write => if (hasTool(defs, "write_file") and f.all.len >= 2 and (gone > 0 or to_write or of_two)) {
                 const to = (try fileToWrite(s, text, f)) orelse {
-                    try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "not clear which named file is to be written: the owner is asked" });
+                    try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "not clear which named file is to be written: the owner is asked" });
                     return .{ .tell = .{ .text = try pick.askFor(a, text, pick.which_to_write, try languageOf(s, text)) } };
                 };
                 const from = try f.without(a, to.name);
                 // one of them isn't there, or is one too many: nothing is
                 // written from the rest, and no text is made up for it
                 if (from.left.len > 0) {
-                    try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a file to write from is not there: nothing is written, the owner is told so" });
+                    try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "a file to write from is not there: nothing is written, the owner is told so" });
                     return .{ .tell = .{ .text = try pick.askFor(a, text, pick.no_source, try languageOf(s, text)), .plain = pick.nothing_written, .unread = try pick.notOpened(a, from.left) } };
                 }
                 return .{ .call = .{ .row = pick.rowOf("read_file"), .named = try from.opened(s, to, false) } };
@@ -5308,7 +5362,7 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
                 // message: the second may be the end of a longer name
                 // ("old notes.md" beside notes.md). Written as picked,
                 // the file's text would be made up from the message
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a file is named twice and one is to be written: the owner is asked" });
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "a file is named twice and one is to be written: the owner is asked" });
                 return .{ .tell = .{ .text = try pick.askFor(a, text, pick.named_twice, try languageOf(s, text)) } };
             },
             .read => only_read = true,
@@ -5798,7 +5852,8 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     // in a review of the memory nothing is written, so nothing is asked:
     // the call is kept as a proposal for the owner
     if (tool == .remember and !r.isPrivate()) if (r.memory_review) |rev| return proposeItem(r, a, rev, arg, input_json, now_s);
-    // what the owner sees besides the argument
+    // what the owner sees besides the argument (its first line ends the
+    // question's title: no colon there)
     const detail: []const u8 = switch (tool) {
         .write_file => blk: {
             const v = jv.parse(a, input_json);
@@ -5807,11 +5862,11 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
                 const old = jv.str(jv.get(v, "old")) orelse "";
                 const new = jv.str(jv.get(v, "new")) orelse "";
                 const every = if (jv.boolean(jv.get(v, "all")) orelse false) " (every time)" else "";
-                break :blk try std.fmt.allocPrint(a, "replacing{s} {d} bytes:\n{s}\nwith {d} bytes:\n{s}", .{ every, old.len, old, new.len, new });
+                break :blk try std.fmt.allocPrint(a, "replacing{s} {d} bytes\n{s}\nwith {d} bytes:\n{s}", .{ every, old.len, old, new.len, new });
             }
             const content = jv.str(jv.get(v, "content")) orelse "";
             const append = jv.boolean(jv.get(v, "append")) orelse false;
-            break :blk try std.fmt.allocPrint(a, "{d} bytes{s}:\n{s}", .{ content.len, if (append) " added to its end" else "", content });
+            break :blk try std.fmt.allocPrint(a, "{d} bytes{s}\n{s}", .{ content.len, if (append) " added to its end" else "", content });
         },
         // a fact noted: the whole of it (rules match `note NAME FIELD`)
         .people => blk: {
@@ -7225,7 +7280,7 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
     for (p.files, 0..) |f, i| try names.print(a, "{s}{s}", .{ if (i > 0) ", " else "", f.name });
     const labels = try std.mem.join(a, " | ", p.buttons);
     // the whole post, the files' names and the quick replies
-    const detail = try std.fmt.allocPrint(a, "{d} bytes:\n{s}{s}{s}{s}{s}", .{ p.text.len, p.text, if (names.items.len > 0) "\nfiles: " else "", names.items, if (labels.len > 0) "\nbuttons: " else "", labels });
+    const detail = try std.fmt.allocPrint(a, "{d} bytes\n{s}{s}{s}{s}{s}", .{ p.text.len, p.text, if (names.items.len > 0) "\nfiles: " else "", names.items, if (labels.len > 0) "\nbuttons: " else "", labels });
     const refused = try decideAndAskWith(r, a, .send, "send", target.name, detail, r.now(), .{ .shared = target.shared, .ask_why = ask_why });
     const private = r.isPrivate() or target.private;
     const files: ?[]const u8 = if (names.items.len > 0) names.items else null;
@@ -7242,11 +7297,13 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
         if (r.changed.files > 0) post.changed = &r.changed;
     }
     const d = ob.post(ob.ctx, a, &post);
+    const words = if (d.text.len > 0) d.text else p.text;
     try r.logRun(.send, private, .{
         .to = target.name,
         .event = @tagName(d.status),
-        .bytes = p.text.len,
-        .text = p.text,
+        .bytes = words.len,
+        .tag = if (d.tag.len > 0) d.tag else null,
+        .text = words,
         .files = files,
         .buttons = buttons,
         .final = p.final,
@@ -7831,16 +7888,16 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         // a call allowed often and not refused since: said so, no more
         // (the owner presses Always or goes on being asked)
         const earned_note: []const u8 = if (always) |l| (if (r.earned) |es| (if (es.earned(try dayWho(r, a), l)) |e| try earned_mod.hint(a, e) else "") else "") else "";
-        const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\nAlways allows it from now on, adding this rule: {s}{s}", .{ l, earned_note }) else "";
+        const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\n\"Always\" allows it from now on, adding this rule: {s}{s}", .{ l, earned_note }) else "";
         // what "Allow 24 h" grants when that is more than the call shown:
         // a command's first words, every address on a host, an MCP tool
         // with any arguments (the question shows one call's)
         const day_key = gate.grantKeyIn(a, tool, d.subject);
         const day_note: []const u8 = if (!allow_day or std.mem.eql(u8, day_key, d.subject)) "" else switch (tool) {
-            .shell => try std.fmt.allocPrint(a, "\nAllow 24 h also allows, for 24 hours: shell@{s} {s} (commands that start the same way)", .{ ctx.env, day_key }),
-            .fetch, .browse, .download => try std.fmt.allocPrint(a, "\nAllow 24 h also allows, for 24 hours: {s} {s}, any address on that host", .{ @tagName(tool), day_key }),
-            .mcp, .money => try std.fmt.allocPrint(a, "\nAllow 24 h also allows, for 24 hours: {s} {s} with any arguments", .{ @tagName(tool), day_key }),
-            else => try std.fmt.allocPrint(a, "\nAllow 24 h also allows, for 24 hours: {s} {s}", .{ @tagName(tool), day_key }),
+            .shell => try std.fmt.allocPrint(a, "\n\"Allow 24 h\" also allows, for 24 hours: shell@{s} {s} (commands that start the same way)", .{ ctx.env, day_key }),
+            .fetch, .browse, .download => try std.fmt.allocPrint(a, "\n\"Allow 24 h\" also allows, for 24 hours: {s} {s}, any address on that host", .{ @tagName(tool), day_key }),
+            .mcp, .money => try std.fmt.allocPrint(a, "\n\"Allow 24 h\" also allows, for 24 hours: {s} {s} with any arguments", .{ @tagName(tool), day_key }),
+            else => try std.fmt.allocPrint(a, "\n\"Allow 24 h\" also allows, for 24 hours: {s} {s}", .{ @tagName(tool), day_key }),
         };
         // why a company agent's call, or a write after its answer, is asked
         const forced_line: []const u8 = if (forced) |w| try std.fmt.allocPrint(a, "\nAsked every time: {s}.", .{w}) else "";
@@ -7874,6 +7931,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
             .arg = arg,
             .outside = outside_line,
             .review = extra.review,
+            .adds = try askshow.visible(a, try std.mem.concat(a, u8, &.{ day_note, always_note })),
         }));
         if (extra.item) |p| p.* = got.item;
         if (extra.asked) |p| p.* = true;
@@ -9328,7 +9386,8 @@ fn helperRun(h: *Helper) !void {
         }
         h.outside = owned;
     }
-    h.answer = try p.gpa.dupe(u8, util.cut(res.text, d.answer_bytes orelse p.agents.answer_bytes));
+    const words = util.cut(res.text, d.answer_bytes orelse p.agents.answer_bytes);
+    h.answer = if (res.cut) @constCast(try markCut(p.gpa, words)) else try p.gpa.dupe(u8, words);
     if (res.ended_by) |e| h.ended_by = try p.gpa.dupe(u8, e);
 }
 
@@ -9377,7 +9436,7 @@ fn compactTo(r: *Run, conv: *Conversation, limit: usize) !usize {
             try r.logRun(.turn, r.isPrivate(), .{ .event = "summarised", .turns = n - sum.left_out });
             if (sum.left_out > 0) try r.logRun(.turn, r.isPrivate(), .{ .event = "dropped unsummarised", .turns = sum.left_out, .summary = true });
         } else |e| {
-            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory) });
+            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory), .model = r.modelOf(r.model_cfg.?.memory) });
         }
     }
     // still over (or no summary): the oldest go whole, and it is said
@@ -9463,7 +9522,7 @@ fn compactMatter(r: *Run, conv: *Conversation, id: u32, limit: usize, keep_last:
             try r.logRun(.turn, r.isPrivate(), .{ .event = "summarised", .turns = n - sum.left_out, .matter = id });
             if (sum.left_out > 0) try r.logRun(.turn, r.isPrivate(), .{ .event = "dropped unsummarised", .turns = sum.left_out, .summary = true, .matter = id });
         } else |e| {
-            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory) });
+            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory), .model = r.modelOf(r.model_cfg.?.memory) });
         }
     }
     var trimmed: usize = 0;
@@ -9526,7 +9585,7 @@ fn closeMatter(r: *Run, conv: *Conversation, id: u32) !void {
             summed = true;
             try r.logRun(.turn, r.isPrivate(), .{ .event = "summarised", .turns = mine.items.len - sum.left_out, .matter = id });
         } else |e| {
-            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory) });
+            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory), .model = r.modelOf(r.model_cfg.?.memory) });
         }
     }
     if (!summed) {
@@ -9616,7 +9675,7 @@ fn summariseTurns(r: *Run, turns: []const *Conversation.Turn, earlier: ?[]const 
     defer client.deinit();
     const prompt = if (about) |title| try std.fmt.allocPrint(a, "{s} {s}", .{ matter_summary_prompt, title }) else summary_prompt;
     const reply = try client.send(a, prompt, &.{.{ .role = .user, .blocks = &.{.{ .text = text.items }} }}, &.{});
-    try r.logRun(.model, false, .{ .result = "ok", .provider = client.provider, .purpose = "summary", .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens });
+    try r.logRun(.model, false, .{ .result = "ok", .provider = client.provider, .model = client.model, .purpose = "summary", .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens });
     const out = try reply.text(a);
     if (out.len == 0) return error.EmptySummary;
     return .{ .text = try r.gpa.dupe(u8, out), .left_out = left_out };
@@ -9880,7 +9939,7 @@ test "edit_file_is_a_write_at_the_gate" {
     try t.expect(std.mem.indexOf(u8, try f.e.request(2), "replaced 1 occurrence in notes/a.txt") != null);
     try t.expectEqualStrings("three two", try f.e.tmp.dir.readFileAlloc(t.io, "ws/notes/a.txt", a, .unlimited));
     try t.expectEqual(1, f.asked);
-    try t.expectEqualStrings("Write a file (edit_file): .env, replacing 3 bytes:\nA=1\nwith 3 bytes:\nA=2", f.last_what);
+    try t.expectEqualStrings("Write a file (edit_file): .env, replacing 3 bytes\nA=1\nwith 3 bytes:\nA=2", f.last_what);
     try t.expectEqualStrings("A=1\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/.env", a, .unlimited));
     // noted as written, and the folder kept before the change
     try t.expectEqualStrings("notes/a.txt (agent:main, chat)", (try written.list(a)).?.text);
@@ -10292,6 +10351,28 @@ test "a_reply_cut_off_while_the_model_was_thinking_says_so" {
     const r1 = try f.say("hello");
     defer freeResult(&f.run, r1);
     try t.expectEqualStrings("The model reached its output limit (max_tokens) while thinking, before it answered.", r1.text);
+}
+
+test "a_reply_cut_at_the_output_limit_is_marked_only_when_it_ends_the_turn" {
+    var f: Fix = undefined;
+    try f.init("allow read_file *\n");
+    defer f.deinit();
+    try f.e.script(1, "{\"content\":[{\"type\":\"text\",\"text\":\"First half of\"}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4096}}");
+    const a = f.e.arena.allocator();
+    const r1 = try f.say("hello");
+    defer freeResult(&f.run, r1);
+    // not a turn that failed: its words stand, and what is shown says they are not all
+    try t.expectEqual(null, r1.ended_by);
+    try t.expect(r1.cut);
+    try t.expectEqualStrings("First half of", r1.text);
+    try t.expectEqualStrings("First half of\n\nThe reply was cut at the model's output limit.", try replyText(a, r1));
+    // cut in a call: the turn goes on, and its answer is whole
+    try f.e.script(2, "{\"content\":[{\"type\":\"text\",\"text\":\"Let me look.\"},{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read_file\",\"input\":{\"path\":\"a\"}}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4096}}");
+    try f.e.script(3, model.textReply("Done."));
+    const r2 = try f.say("look");
+    defer freeResult(&f.run, r2);
+    try t.expect(!r2.cut);
+    try t.expectEqualStrings("Done.", try replyText(a, r2));
 }
 
 test "a_request_the_provider_declined_says_so" {
@@ -12104,7 +12185,7 @@ test "a_day_grant_covers_the_definition_that_asked" {
     try f.e.script(8, model.textReply("logged"));
     const r2 = try f.say("log");
     freeResult(&f.run, r2);
-    try t.expectEqualStrings("Run a command (shell): git log -3\nRuns on this machine (host), in the workspace.\nAllow 24 h also allows, for 24 hours: shell@host git log * (commands that start the same way)", f.last_what);
+    try t.expectEqualStrings("Run a command (shell): git log -3\nRuns on this machine (host), in the workspace.\n\"Allow 24 h\" also allows, for 24 hours: shell@host git log * (commands that start the same way)", f.last_what);
 }
 
 test "a_setup_call_offers_no_day_and_a_day_answer_grants_nothing" {
@@ -12389,7 +12470,7 @@ test "shell_starts_in_its_dir_and_the_question_and_lines_name_it" {
     const r = try f.say("where");
     freeResult(&f.run, r);
     try t.expectEqual(1, f.asked);
-    try t.expectEqualStrings("Run a command (shell): pwd (in work)\nRuns on this machine (host).\nAllow 24 h also allows, for 24 hours: shell@host pwd * (commands that start the same way)", f.last_what);
+    try t.expectEqualStrings("Run a command (shell): pwd (in work)\nRuns on this machine (host).\n\"Allow 24 h\" also allows, for 24 hours: shell@host pwd * (commands that start the same way)", f.last_what);
     try t.expect(std.mem.indexOf(u8, try f.e.request(2), "ws/work\\n") != null);
     const lt = try f.logText();
     try t.expect(std.mem.indexOf(u8, lt, "\"tool\":\"shell\",\"decision\":\"allow\",\"why\":\"allowed once by the owner\",\"arg\":\"pwd\",\"dir\":\"work\"") != null);
@@ -13610,8 +13691,8 @@ test "usage_and_cached_tokens_are_logged_per_provider" {
     const r2 = try f.say("again");
     defer freeResult(&f.run, r2);
     const log = try f.logText();
-    try t.expect(std.mem.indexOf(u8, log, "\"result\":\"ok\",\"provider\":\"local\",\"stop_reason\":\"end_turn\",\"input_tokens\":40,\"output_tokens\":7,\"cache_read\":60") != null);
-    try t.expect(std.mem.indexOf(u8, log, "\"result\":\"ok\",\"provider\":\"omnigate\",\"stop_reason\":\"end_turn\",\"input_tokens\":10,\"output_tokens\":3") != null);
+    try t.expect(std.mem.indexOf(u8, log, "\"result\":\"ok\",\"provider\":\"local\",\"model\":\"gpt-test\",\"stop_reason\":\"end_turn\",\"input_tokens\":40,\"output_tokens\":7,\"cache_read\":60") != null);
+    try t.expect(std.mem.indexOf(u8, log, "\"result\":\"ok\",\"provider\":\"omnigate\",\"model\":\"claude-test\",\"stop_reason\":\"end_turn\",\"input_tokens\":10,\"output_tokens\":3") != null);
 }
 
 test "a_provider_without_its_key_refuses_calls_with_one_line" {
