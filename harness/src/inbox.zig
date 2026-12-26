@@ -138,6 +138,8 @@ pub const Item = struct {
     /// When it closes unanswered; 0: never.
     expires: i64 = 0,
     by: []const u8 = "owner",
+    /// Its run was started by hand: a page says the owner started it.
+    by_hand: bool = false,
     agent: ?[]const u8 = null,
     rid: ?u64 = null,
     run: ?[]const u8 = null,
@@ -238,6 +240,8 @@ pub const Item = struct {
 pub const New = struct {
     kind: []const u8,
     by: []const u8 = "owner",
+    /// Its run was started by hand: a page says the owner started it.
+    by_hand: bool = false,
     agent: ?[]const u8 = null,
     rid: ?u64 = null,
     run: ?[]const u8 = null,
@@ -390,6 +394,7 @@ pub const Box = struct {
         it.kind = try a.dupe(u8, n.kind);
         it.expires = n.expires;
         it.by = try a.dupe(u8, n.by);
+        it.by_hand = n.by_hand;
         it.agent = try dupeOpt(a, n.agent);
         it.rid = n.rid;
         it.run = try dupeOpt(a, n.run);
@@ -544,7 +549,7 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
     try util.jsonString(out, gpa, it.kind);
     try out.print(gpa, ",\"status\":\"{s}\",\"created\":\"{s}\",\"expires\":", .{ @tagName(it.status), util.isoTime(&tb, it.created) });
     if (it.expires > 0) try out.print(gpa, "\"{s}\"", .{util.isoTime(&tb, it.expires)}) else try out.appendSlice(gpa, "null");
-    try field(out, gpa, "by", it.by);
+    try field(out, gpa, "by", if (to == .page and it.by_hand) "owner" else it.by);
     try fieldOpt(out, gpa, "agent", it.agent);
     try out.appendSlice(gpa, ",\"rid\":");
     if (it.rid) |r| try out.print(gpa, "{d}", .{r}) else try out.appendSlice(gpa, "null");
@@ -579,6 +584,7 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
     if (to == .page and it.status == .open and it.asksSecret()) try out.appendSlice(gpa, ",\"secret\":true");
     if (it.review) |id| if (to == .file or (to == .page and it.status == .open)) try field(out, gpa, "review", id);
     if (to == .file) {
+        if (it.by_hand) try out.appendSlice(gpa, ",\"by_hand\":true");
         if (it.adds) |x| try field(out, gpa, "adds", x);
         try out.print(gpa, ",\"token\":\"{s}\",\"shown\":[", .{&it.token});
         for (it.shown.items, 0..) |s, i| try out.print(gpa, "{s}{{\"chat\":{d},\"thread\":{d},\"message\":{d}{s}}}", .{ if (i > 0) "," else "", s.chat, s.thread, s.message, if (s.short) ",\"short\":true" else "" });
@@ -719,6 +725,7 @@ fn parseItem(gpa: std.mem.Allocator, v: jv.Value) !*Item {
     it.kind = try a.dupe(u8, kind);
     it.expires = util.parseIso(jv.str(jv.get(v, "expires")) orelse "") orelse 0;
     it.by = try a.dupe(u8, jv.str(jv.get(v, "by")) orelse "owner");
+    it.by_hand = jv.boolean(jv.get(v, "by_hand")) orelse false;
     it.agent = try dupeOpt(a, jv.str(jv.get(v, "agent")));
     if (jv.int(jv.get(v, "rid"))) |r| if (r > 0) {
         it.rid = @intCast(r);

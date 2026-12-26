@@ -3925,6 +3925,7 @@ pub const Core = struct {
             const it = try c.inbox.add(.{
                 .kind = "approval",
                 .by = q.who.by,
+                .by_hand = q.who.by_hand,
                 .agent = q.who.agent,
                 .rid = if (q.rid != 0) q.rid else null,
                 .run = if (q.label.len > 0) q.label else null,
@@ -4948,6 +4949,7 @@ pub const Core = struct {
             const it = try c.inbox.add(.{
                 .kind = "approval",
                 .by = q.who.by,
+                .by_hand = q.who.by_hand,
                 .agent = q.who.agent,
                 .rid = if (q.rid != 0) q.rid else null,
                 .run = if (q.label.len > 0) q.label else null,
@@ -6131,6 +6133,7 @@ pub const Core = struct {
         const it = try c.inbox.add(.{
             .kind = kind,
             .by = q.who.by,
+            .by_hand = q.who.by_hand,
             .agent = q.who.agent,
             .rid = if (q.rid != 0) q.rid else null,
             .run = if (q.label.len > 0) q.label else null,
@@ -7648,12 +7651,14 @@ pub const Core = struct {
             defer c.inbox.mutex.unlock(c.io);
             if (c.inbox.findSkip(skip)) |it| {
                 it.count += 1;
+                if (!s.who.by_hand) it.by_hand = false;
                 c.saveInbox();
                 return it.id;
             }
             const it = try c.inbox.add(.{
                 .kind = "skipped",
                 .by = s.who.by,
+                .by_hand = s.who.by_hand,
                 .agent = s.who.agent,
                 .rid = if (s.rid != 0) s.rid else null,
                 .run = s.label,
@@ -10440,7 +10445,7 @@ pub const Core = struct {
     fn runIn(c: *Core, client: *model.Client, label: []const u8, who: who_mod.Who, conv: []const u8, flag: *std.atomic.Value(bool)) agent.Run {
         var run = c.runAs(client, label, who, flag);
         run.conversation = conv;
-        run.by_hand = who.unattended() and (job_by_hand or c.byHand());
+        run.who.by_hand = who.unattended() and (job_by_hand or c.byHand());
         c.convs.mutex.lockUncancelable(c.io);
         defer c.convs.mutex.unlock(c.io);
         var others = who_mod.isHousehold(who.by);
@@ -11363,6 +11368,7 @@ pub const Core = struct {
             const it = c.inbox.add(.{
                 .kind = "delivery",
                 .by = d.who.by,
+                .by_hand = d.who.by_hand,
                 .agent = d.who.agent,
                 .rid = if (d.rid != 0) d.rid else null,
                 .run = if (d.label.len > 0) d.label else null,
@@ -13543,7 +13549,7 @@ pub const Core = struct {
         c.register(&flag, tr.agent);
         defer c.unregister(&flag);
         var run = c.runIn(&client, try std.fmt.allocPrint(a, "trigger {s}", .{tr.name}), .{ .by = by, .agent = "" }, tr.to, &flag);
-        run.by_hand = by_hand;
+        run.who.by_hand = by_hand;
         const m = mt orelse {
             try run.logRun(.trigger, false, .{ .name = tr.name, .event = "not announced", .why = if (tr.speakers == .here) here_mod.off_why else "no MCP server offers announce" });
             return;
@@ -20939,6 +20945,7 @@ pub const Core = struct {
         _ = try c.addItem(.{
             .kind = "copy",
             .by = d.who.by,
+            .by_hand = d.who.by_hand,
             .agent = if (d.who.agent.len > 0) d.who.agent else null,
             .rid = if (d.rid != 0) d.rid else null,
             .run = d.label,
@@ -24414,6 +24421,7 @@ const WfAsker = struct {
         const id = c.addItem(.{
             .kind = "approval",
             .by = q.who.by,
+            .by_hand = q.who.by_hand,
             .agent = if (q.who.agent.len > 0) q.who.agent else null,
             .rid = if (q.rid != 0) q.rid else null,
             .run = w.label,
@@ -56187,19 +56195,18 @@ test "nothing_new_is_never_said_beside_news" {
     defer f.deinit();
     f.core.setBot("harness_test_bot", true);
     try butlerTopics(&f);
-    try addTopic(&f, "house-search", 5012);
-    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"name\":\"house-search\",\"title\":\"house-search\",\"topic\":true,\"private\":false,\"news\":false,\"line\":\"nothing new.\"");
-    f.core.sayIn("house-search", "Two flats came in.");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"name\":\"house\",\"title\":\"House\",\"topic\":true,\"private\":false,\"news\":false,\"line\":\"nothing new.\"");
+    f.core.sayIn("house", "Two flats came in.");
     // the mark stands alone where nothing is next
-    try expectHas(try waitDesk(&f, "state", "", "\"news\":true"), "\"name\":\"house-search\",\"title\":\"house-search\",\"topic\":true,\"private\":false,\"news\":true,\"line\":\"\"");
+    try expectHas(try waitDesk(&f, "state", "", "\"news\":true"), "\"name\":\"house\",\"title\":\"House\",\"topic\":true,\"private\":false,\"news\":true,\"line\":\"\"");
     try f.core.handleText("/overview");
-    try f.rec.waitIn("main", "\nhouse-search: last message ");
-    try t.expectEqual(0, f.rec.count("house-search: nothing new."));
+    try f.rec.waitIn("main", "House: last message ");
+    try t.expectEqual(0, f.rec.count("House: nothing new."));
     // read
-    _ = deskCall(&f, .POST, "seen", "", "{\"conv\":\"house-search\"}");
-    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"name\":\"house-search\",\"title\":\"house-search\",\"topic\":true,\"private\":false,\"news\":false,\"line\":\"nothing new.\"");
+    _ = deskCall(&f, .POST, "seen", "", "{\"conv\":\"house\"}");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"name\":\"house\",\"title\":\"House\",\"topic\":true,\"private\":false,\"news\":false,\"line\":\"nothing new.\"");
     try f.core.handleText("/overview");
-    try f.rec.waitIn("main", "\nhouse-search: nothing new.");
+    try f.rec.waitIn("main", "House: nothing new.");
 }
 
 test "a_setting_written_while_a_run_goes_on_is_answered_at_once_in_one_sentence" {
@@ -56228,6 +56235,60 @@ test "a_setting_written_while_a_run_goes_on_is_answered_at_once_in_one_sentence"
     try f.rec.waitFor("Blue it is.");
 }
 
+test "a_run_by_hand_is_the_owners_in_every_line" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try t.expectEqualStrings("Settings reloaded.", try setTasks(&f, "[watch]\nevery = 5m\ndo = Note the news.\n"));
+    try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\"notes/t.md\",\"content\":\"t\"}"));
+    try f.e.script(2, model.textReply("Noted."));
+    try expectHas(try f.core.command(a, "/trigger run watch"), "Running watch now");
+    try f.rec.waitFor("[watch] Noted.");
+    waitIdle(f.core);
+    try expectHas(try logText(&f), "\"event\":\"snapshot\",\"folder\":\"notes\"");
+    const lines = appCall(&f, "log", .GET, "log", "", "").body;
+    try expectHas(lines, "\"by\":\"owner\"");
+    try expectNot(lines, "\"by\":\"schedule:watch\"");
+    // at its time it is the schedule's
+    try f.e.script(3, model.toolReply("tu_2", "write_file", "{\"path\":\"notes/u.md\",\"content\":\"u\"}"));
+    try f.e.script(4, model.textReply("Noted again."));
+    f.core.fixed_now = f.core.now() + 3600;
+    f.core.tick();
+    try f.rec.waitFor("[watch] Noted again.");
+    waitIdle(f.core);
+    try t.expectEqual(3, std.mem.count(u8, appCall(&f, "log", .GET, "log", "", "").body, "\"by\":\"schedule:watch\""));
+}
+
+test "what_a_run_by_hand_leaves_open_is_the_owners" {
+    var f: Fix = undefined;
+    try f.init("", "", "[watch]\nevery = 5m\ndo = Count the lines.\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // (on the host: in the sandbox a command runs unasked)
+    try f.routinesOnHost();
+    const call = model.toolReply("tu_1", "shell", "{\"command\":\"wc -l /etc/hosts\"}");
+    try f.e.script(1, call);
+    try f.e.script(2, model.textReply("Not counted."));
+    try expectHas(try f.core.command(a, "/trigger run watch"), "Running watch now");
+    try f.rec.waitFor("[watch] Not counted.");
+    waitIdle(f.core);
+    const mine = appCall(&f, "inbox", .GET, "inbox", "", "").body;
+    try expectHas(mine, "\"kind\":\"skipped\"");
+    try expectHas(mine, "\"by\":\"owner\"");
+    try expectNot(mine, "\"by\":\"schedule:watch\"");
+    // what the gate and a permission go by stays
+    try expectHas(fileText(&f, f.core.paths.inbox), "\"by\":\"schedule:watch\"");
+    // the same call at its time: the schedule's
+    try f.e.script(3, call);
+    try f.e.script(4, model.textReply("Not counted again."));
+    f.core.fixed_now = f.core.now() + 3600;
+    f.core.tick();
+    try f.rec.waitFor("[watch] Not counted again.");
+    waitIdle(f.core);
+    try expectHas(appCall(&f, "inbox", .GET, "inbox", "", "").body, "\"by\":\"schedule:watch\"");
+}
 /// The id of the desk's last message in `conv` with buttons (5 s).
 fn deskButtonsMsg(f: *Fix, conv: []const u8, label: []const u8) !i64 {
     const a = f.e.arena.allocator();

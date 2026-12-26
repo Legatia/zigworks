@@ -167,7 +167,8 @@ under `harness-vVERSION`.
   the log's page and in `harness log runs`, where it was "Routine: morning"
   and "task morning". Goals, triggers, workflows and apps likewise. A run
   you start with `/trigger run`, `/brief` or `/goal run` is started by you
-  there; the gate still takes it for the schedule's.
+  there, in the lines about the files it changed and in its questions; the
+  gate still takes it for the schedule's.
 - A conversation's run is called by the first words of its message in the
   log's page, in `harness log runs` and on the desk's card, where every one
   was "chat"; a private conversation's is "Private message". A character that
