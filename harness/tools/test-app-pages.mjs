@@ -2299,7 +2299,7 @@ await check('log/app.js: the filter looks at what a row says, a run\'s number fi
   eq(long.querySelector('.more').textContent, 'Show all', 'folded:');
   eq(long.children.map((c) => c.className).join(' | '), 'what clamp | link more | meta', 'the link under the text:');
   p.press(long.querySelector('.more'));
-  eq(long.children[0].className + ' ' + long.querySelector('.more').textContent, 'what Show less', 'opened:');
+  eq(long.children[0].className + ' ' + long.querySelector('.more').textContent, 'what whole Show less', 'opened:');
   for (const [typed, rows, count] of [['started by you', 3, '3 of 7 lines'], ['private', 1, '1 of 7 lines'], ['kind', 0, 'No line matches.'], ['false', 0, 'No line matches.'], ['run 1', 4, '4 of 7 lines'], ['RUN 19 read_file', 1, '1 of 7 lines'], ['the trigger “mail”', 2, '2 of 7 lines'], ['20 dec', 7, '7 of 7 lines'], ['', 7, '7 lines']]) {
     p.type(typed);
     eq(p.rows().length, rows, JSON.stringify(typed) + ' rows:');
@@ -2399,7 +2399,7 @@ const page1 = (p) => plain(p.el('title').textContent).replace(/^$|^Lines, newest
 // so that the row stands `top` px under the window's top
 const bring = (p, win, words, top) => win.scrollBy(0, topOf(p, words) - top);
 // what the reader does, as the page's document hears of it first
-const does = (p, kind) => (p.listeners[kind] || []).forEach((fn) => fn({ key: 'Tab', target: p.document.body }));
+const does = (p, kind, e = {}) => (p.listeners[kind] || []).forEach((fn) => fn({ type: kind, key: 'Tab', deltaX: 0, deltaY: 100, target: p.document.body, ...e }));
 
 await check('log/app.js: the place in the page is kept with its address: the row at the top by its number, not in pixels', async () => {
   const win = framed(), p = await log(longLog(), '', win);
@@ -2529,6 +2529,11 @@ await check("log/app.js: a key, a press or a scroll of the reader's ends the goi
   };
   eq(await late(() => {}), 60, 'nothing done:');
   for (const kind of ['keydown', 'pointerdown', 'click', 'wheel', 'touchmove']) eq(await late((p) => does(p, kind)), 'the top', kind + ':');
+  for (const key of ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']) eq(await late((p) => does(p, 'keydown', { key })), 'the top', 'the key ' + key + ':');
+  eq(await late((p) => does(p, 'wheel', { deltaY: -1 })), 'the top', 'a wheel upwards:');
+  // what scrolls nothing doesn't end it
+  for (const key of ['Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Escape', 'ArrowLeft', 'F5']) eq(await late((p) => does(p, 'keydown', { key })), 60, 'the key ' + key + ':');
+  eq(await late((p) => does(p, 'wheel', { deltaX: -120, deltaY: 0 })), 60, 'a sideways wheel:');
   eq(await late((p) => p.type('step')), 'the top', 'words that come without a key (pasted from a menu, dictated):');
   eq((await late((p, win) => { p.high = (li) => (li.querySelector('button') ? 300 : 0); win.scrollTo(0, 40); })) > 1000, true, 'scrolled by the bar at its side:');
   // a run its address names, slow to come
@@ -2740,13 +2745,15 @@ await check('log/app.js: every line says what it is about, by the names the desk
     // (what stood in front of a message; its text keeps its own direction)
     [{ kind: 'send', rid: 19, run: 'task quotes', event: 'sent', tag: '[quotes]', text: 'All is well.', bytes: 12, to: 'main', final: true }, 'Sent: [quotes] All is well. | Send · Run 19 · task quotes'],
     [{ kind: 'send', event: 'sent', tag: '[quotes]', text: { bytes: 44 }, to: 'main' }, 'Sent: [quotes] Private, 44 bytes | Send'],
-    // (harness's own lines behind a message: a line of their own, in a row's one line a blank)
-    [{ kind: 'send', event: 'sent', tag: '[quotes]', text: 'All is well.', after: 'Skipped: 2 mails.\nThe reply was cut at the output limit.', to: 'main' }, 'Sent: [quotes] All is well.\nSkipped: 2 mails.\nThe reply was cut at the output limit. | Send'],
-    [{ kind: 'send', event: 'refused', text: 'All is well.', after: 'Skipped: 3 mails.', to: 'main', why: 'no answer in time' }, 'Not sent: All is well.\nSkipped: 3 mails · why: no answer in time | Send'],
+    // (harness's own lines behind a message: said to be harness's, the same way for words and for sizes)
+    [{ kind: 'send', event: 'sent', tag: '[quotes]', text: 'All is well.', after: 'Skipped: 2 mails.\nThe reply was cut at the output limit.', to: 'main' }, 'Sent: [quotes] All is well\n· added by harness: Skipped: 2 mails.\nThe reply was cut at the output limit. | Send'],
+    [{ kind: 'send', event: 'refused', text: 'All is well.', after: 'Skipped: 3 mails.', to: 'main', why: 'no answer in time' }, 'Not sent: All is well\n· added by harness: Skipped: 3 mails · why: no answer in time | Send'],
+    [{ kind: 'send', event: 'sent', text: 'Here is the list', after: 'Changed 2 files in notes/.', to: 'main' }, 'Sent: Here is the list\n· added by harness: Changed 2 files in notes/. | Send'],
+    [{ kind: 'send', event: 'sent', text: 'הנה הרשימה', after: 'Changed 3 files in notes/.', to: 'main', files: ['a.md'] }, 'Sent: הנה הרשימה\n· added by harness: Changed 3 files in notes/ · files: a.md | Send'],
     [{ kind: 'send', event: 'sent', text: 'All is well.', after: null, to: 'main' }, 'Sent: All is well. | Send'],
     [{ kind: 'send', event: 'sent', after: 'Skipped: 4 mails.', to: 'main' }, 'Sent: Skipped: 4 mails. | Send'],
     [{ kind: 'send', event: 'sent', text: '', after: 'Skipped: 5 mails.', to: 'main' }, 'Sent: Skipped: 5 mails. | Send'],
-    [{ kind: 'send', event: 'sent', text: { bytes: 44 }, after: { bytes: 40 }, to: 'main' }, 'Sent: Private, 44 bytes · after: Private, 40 bytes | Send'],
+    [{ kind: 'send', event: 'sent', text: { bytes: 44 }, after: { bytes: 40 }, to: 'main' }, 'Sent: Private, 44 bytes\n· added by harness: Private, 40 bytes | Send'],
     [{ kind: 'inbox', event: 'answered', item: 3, title: title, answer: 'denied with your reason', key: 'text', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: denied with your reason · via: bar | Inbox'],
     [{ kind: 'config', event: 'ending' }, 'Harness stopping | Config'],
     [{ kind: 'config', event: 'goal added', name: 'garden', by: 'owner', agent: 'main', sha256: 'd6' }, 'Goal added: garden | Config · by you'],
@@ -2768,7 +2775,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
@@ -2778,18 +2785,17 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(q.el('title').textContent), 'Run 9: Schedule: check', 'the title:');
 });
 
-await check("log/app.js: a long message opened out has harness's own lines on lines of their own, folded in one with its text", async () => {
-  const long = 'All is well. '.repeat(60).trim();
-  const p = await log({ lines: [L(1, { kind: 'send', event: 'sent', rid: 1, run: 'chat', by: 'owner', text: long, after: 'Skipped: 2 mails.' }), L(2, { kind: 'send', event: 'sent', rid: 1, run: 'chat', by: 'owner', text: long })] });
+await check("log/app.js: a long text opened out keeps its paragraphs, harness's own lines one of them; folded it is one with them", async () => {
+  const long = 'All is well. '.repeat(30).trim() + '\n\n' + 'Nothing is due. '.repeat(30).trim(), own = { rid: 1, run: 'chat', by: 'owner' };
+  const p = await log({ lines: [L(1, { kind: 'send', event: 'sent', ...own, text: long, after: 'Skipped: 2 mails.' }), L(2, { kind: 'send', event: 'sent', ...own, text: long }), L(3, { kind: 'turn', ...own, answer: long, steps: 1 })] });
   const broken = () => p.rows().map((li) => li.children[0].classList.contains('whole')).join(' ');
   const link = (i) => p.rows()[i].children.find((x) => x.tagName === 'BUTTON');
-  eq(p.rows()[1].children[0].textContent.endsWith('well.\nSkipped: 2 mails.'), true, 'its words:');
-  eq(broken(), 'false false', 'folded:');
-  p.press(link(0));
+  eq(plain(p.rows()[2].children[0].textContent).endsWith('is due\n· added by harness: Skipped: 2 mails.'), true, 'its words:');
+  eq(broken(), 'false false false', 'folded:');
+  for (let i = 0; i < 3; i++) p.press(link(i));
+  eq([0, 1, 2].map((i) => link(i).textContent).join(' ') + ' ' + broken(), 'Show less Show less Show less true true true', 'opened:');
   p.press(link(1));
-  eq(link(0).textContent + ' ' + link(1).textContent + ' ' + broken(), 'Show less Show less false true', 'opened, and one without such lines as before:');
-  p.press(link(1));
-  eq(broken(), 'false false', 'folded again:');
+  eq(broken(), 'true false true', 'folded again:');
 });
 
 await check("log/app.js: a run's title stands in quotation marks where it is the words of the owner's own message, and nowhere else", async () => {

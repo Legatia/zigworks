@@ -2037,10 +2037,10 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     try expectHas(log_js, "say(el(\"div\", \"what\"), d.what, l.arg == null && l.output == null ? \"\" : \"code\", d.of)");
     try expectHas(log_js, "say(el(\"div\", \"meta\"), d.meta, \"label\", d.names)");
     try expectHas(log_js, "put(el(\"span\", \"name\"), titled(r) || \"Run \" + r.rid)");
-    // harness's own lines behind a message, `after`: on lines of their own once it is opened
-    try expectHas(log_js, "      if (!of) of = take(\"after\");\n      else if (behind(l)) of += \"\\n\" + take(\"after\");\n");
-    try expectHas(log_js, "      left = { after: left.after, why: left.why,");
-    try expectHas(log_js, "if (behind(m.d.l)) m.what.classList.toggle(\"whole\", all);");
+    // harness's own lines behind a message, `after`: said to be harness's, in a paragraph of their own once it is opened
+    try expectHas(log_js, "      own = take(\"after\");\n      if (!of) {\n        of = own;\n        own = \"\";\n");
+    try expectHas(log_js, "    if (own) add(\"added by harness: \" + own, true, BELOW);\n");
+    try expectHas(log_js, "      m.what.classList.toggle(\"clamp\", !all);\n      m.what.classList.toggle(\"whole\", all);\n");
     try expectHas(log_js, "say(title, \"Run \" + rid + (label ? \": \" + label : \"\"), \"label\", [named(of.label, of.by)]);");
     // (in quotation marks where it is the words of the owner's own message)
     try expectHas(log_js, "    var name = named(r.label, r.by);\n    return name && r.said === true ? \"“\" + name + \"”\" : name;\n");
@@ -2451,6 +2451,8 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(log_js, "  function forget() {\n    asked += 1;\n    opening = 0;\n    trouble.run = \"\";\n    tell();\n    busy(false);\n  }");
     try t.expectEqual(3, std.mem.count(u8, log_js, "forget()"));
     try expectHas(log_js, "filter.addEventListener(\"input\", function () {\n    elsewhere(); // (words may come without a key: pasted from a menu, dictated)\n    letGo();");
+    // (not by what scrolls nothing: Shift alone, a sideways wheel)
+    try expectHas(log_js, "if (e && (e.type === \"keydown\" ? !SCROLLS[e.key] : e.type === \"wheel\" && !e.deltaY)) return;\n    owed = false;");
     try expectHas(log_js, "    if (!on) letGo();\n    openRun(rid, on ? \"back\" : \"press\");");
     // the page put back to where it was left holds what moved with it
     try expectHas(log_js, "    if (win.scrollY !== y) hold(true);\n    return true;");

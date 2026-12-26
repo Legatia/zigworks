@@ -113,9 +113,9 @@ run at the top of the window by its number, the filter's words and whether all
 runs are shown, so lines written meanwhile move nothing; if that line is no
 longer there, the nearest newer one stands in its place. It keeps them in the
 browser's history, not in the address. Files keeps how far the page was
-scrolled. A key, a press or a scroll of yours before the page is there ends the
-going back. Where the row that was opened is gone by then, the focus is on the
-one in its place.
+scrolled. A press or a scroll of yours (by the wheel or a key) before the page
+is there ends the going back; Shift alone or a sideways swipe doesn't. Where the
+row that was opened is gone by then, the focus is on the one in its place.
 
 **What is open in Files** is read again when the page is shown again, and
 every 20 s in sight. Rows and lines that are there still stay where they are,
@@ -128,11 +128,12 @@ answer that isn't there after a minute is given up, and asked for again.
 **What Log says of a line.** Its event and what it is about, then its other
 fields by their names in the log: an item by its number, title and answer, a
 model call by its model, a command as typed, a message with what stood in
-front of it ("[check]"). Of a message that was sent it says the text,
-harness's own lines behind it (each on a line of its own once the text is
-opened with "Show all"), its files, whom it went to and why it did not go; its
-other fields (how it was cut and handed over) are left out. A reply that is not whole says "cut at the
-model's output limit". No line is left out. The run of a schedule is
+front of it ("[check]"). Of a message that was sent it says the text, harness's
+own lines behind it as "added by harness: …", its files, whom it went to and why
+it did not go; its other fields (how it was cut and handed over) are left out. A
+long text opened with "Show all" keeps its paragraphs; harness's own lines are
+one of them. A reply that is not whole says "cut at the model's output limit".
+No line is left out. The run of a schedule is
 "Schedule: NAME", of a goal "Goal: NAME", of a trigger "Trigger: NAME"; one
 you started by hand says "started by you". A run's title stands in quotation
 marks where it is the words of your own message. The filter looks at these

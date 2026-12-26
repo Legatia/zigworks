@@ -83,6 +83,8 @@
 
   // between the facts of a line: the dot stays with what follows it when the line wraps
   var SEP = " ·\u00a0";
+  // the same before a paragraph of its own: folded, its line break is a blank
+  var BELOW = "\n·\u00a0";
   // inside a fact that is read as one (a date, a count and its word, "Run 9"): it goes on to the next line whole
   var TIE = "\u00a0";
   var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -353,14 +355,10 @@
     return typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?(\.\d+)?Z$/.test(v) ? when(v, false, true) : text(v);
   }
 
-  // harness's own lines behind the text of a message, both in words
-  function behind(l) {
-    return l.kind === "send" && !!l.after && text(l.after) === l.after && !!l.text && text(l.text) === l.text;
-  }
-
   // A line of an event: what happened and to what ("Schedule done: check",
   // "Item 3 answered: Call Anna"), then all else the log has of it, by the
-  // log's names. Each part goes to `add`; the names in them come back.
+  // log's names. Each part goes to `add`; the names in them come back, with
+  // the texts that are somebody's own words.
   function told(l, add) {
     var event = String((l.kind === "job" && l.event == null ? l.state : l.event) || "");
     var id = l.kind + " " + event;
@@ -397,6 +395,7 @@
       return { imessage: "iMessage", mcp: "MCP", whatsapp: "WhatsApp" }[w.toLowerCase()];
     });
     var of = "";
+    var own = "";
     var sentence = false;
     var rest = [];
     var names = [];
@@ -438,12 +437,15 @@
       // (what stood in front of it, "[check]")
       if (left.tag != null) head += ": " + take("tag");
       of = take("text");
-      // (harness's own lines behind it, one below the other; what is private has two sizes)
-      if (!of) of = take("after");
-      else if (behind(l)) of += "\n" + take("after");
+      // (harness's own lines behind it, or their size)
+      own = take("after");
+      if (!of) {
+        of = own;
+        own = "";
+      }
       sentence = true;
       // (how a message was cut and handed over says nothing of it)
-      left = { after: left.after, why: left.why, files: left.files, to: left.to === "main" ? null : left.to };
+      left = { why: left.why, files: left.files, to: left.to === "main" ? null : left.to };
     } else {
       if (l.kind === "inbox") {
         // (its key where the answer's own words are not in the log)
@@ -461,6 +463,7 @@
       if (id === "app read" && left.read === of) delete left.read;
     }
     add(head + (of ? (l.kind === "send" && l.tag ? " " : ": ") + of : ""), sentence);
+    if (own) add("added by harness: " + own, true, BELOW);
     rest.forEach(function (s) {
       add(s, false);
     });
@@ -470,8 +473,11 @@
         if (left[k] !== "main") add("in " + place(left[k]), false);
       } else add((k === "is_error" ? "error" : spaced(k)) + ": " + value(k), !!SENTENCE[k]);
     });
-    // (its last full stop may have gone with what came after it)
-    return names.concat(of.split("\n"), of.replace(/\.\s*$/, "").split("\n"));
+    // (their last full stop may have gone with what came after it)
+    [of, own].forEach(function (s) {
+      names = names.concat(s.split("\n"), s.replace(/\.\s*$/, "").split("\n"));
+    });
+    return names;
   }
 
   // What a log line's row says: its first line (what happened) and its
@@ -484,9 +490,9 @@
     // (a sentence before more of the line loses its full stop, for " · " ends
     // it; an ellipsis, "?" and "!" stay, and so does all that a command, a path
     // or an output ends with)
-    function add(s, words) {
+    function add(s, words, sep) {
       if (sentence) what.push(what.pop().replace(/([^.\s])\.\s*$/, "$1"));
-      what.push(s);
+      what.push((what.length ? sep || SEP : "") + s);
       sentence = words;
     }
     var of;
@@ -505,7 +511,7 @@
     // (a schedule's own run that was started by hand names both)
     var by = l.started_by || l.by;
     var meta = [when(l.time, true), l.kind === "task" ? NOUN.task : cap(l.kind), l.rid ? "Run" + TIE + l.rid : "", label, by ? (l.rid ? "started by " : "by ") + starter(by) : ""].filter(Boolean);
-    var d = { l: l, what: what.join(SEP) || cap(l.kind), of: of, meta: meta.join(SEP), names: [label] };
+    var d = { l: l, what: what.join("") || cap(l.kind), of: of, meta: meta.join(SEP), names: [label] };
     var hay = [d.what, d.meta, l.kind, l.event || "", l.state || "", text(l.run)].join(" ");
     var read = plain(hay);
     d.hay = (read === hay ? hay : hay + " " + read).toLowerCase();
@@ -553,7 +559,7 @@
     b.type = "button";
     function show(all) {
       m.what.classList.toggle("clamp", !all);
-      if (behind(m.d.l)) m.what.classList.toggle("whole", all);
+      m.what.classList.toggle("whole", all);
       b.textContent = all ? "Show less" : "Show all";
       b.setAttribute("aria-expanded", String(all));
     }
@@ -1112,8 +1118,11 @@
     stoodAt = win.scrollY;
   }
   // The reader's own key, press or scroll ends the going back (the page's own
-  // moves are in `stoodAt`).
-  function elsewhere() {
+  // moves are in `stoodAt`), but not what scrolls nothing: Shift alone, or a
+  // sideways wheel, which may be the end of the swipe that went back.
+  var SCROLLS = { ArrowUp: 1, ArrowDown: 1, PageUp: 1, PageDown: 1, Home: 1, End: 1, " ": 1, Tab: 1 };
+  function elsewhere(e) {
+    if (e && (e.type === "keydown" ? !SCROLLS[e.key] : e.type === "wheel" && !e.deltaY)) return;
     owed = false;
   }
   function still() {
