@@ -447,7 +447,8 @@ under `harness-vVERSION`.
 - A theme or a size refused in the top bar is said until harness is back,
   whatever Settings has open; it no longer takes the place of an older one
   there.
-- Escape in Settings keeps a value harness refused, as Close does.
+- Escape in Settings keeps a value harness refused, as Close does, and
+  Enter sends it again.
 - A change that couldn't be undone keeps its own words; the reason stands in
   the line of its number and time.
 - No field of Settings cuts what is typed or pasted. Over 40 letters the

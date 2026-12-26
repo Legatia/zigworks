@@ -4940,10 +4940,10 @@ function fill(input, value) {
   gauge(input);
 }
 
-/** A value longer than its field is cut with an ellipsis; its tooltip then holds it whole (of a pasted book the beginning). */
+/** A value longer than its field is cut with an ellipsis; its tooltip then holds it whole, of a pasted book the first 999 letters (an emoji is one). */
 const cutTitle = (input) => {
-  const v = input.value;
-  input.title = document.activeElement !== input && input.scrollWidth > input.clientWidth + 1 ? (v.length > 1000 ? v.slice(0, 999) + "…" : v) : "";
+  const first = [...input.value.slice(0, 2001)];
+  input.title = document.activeElement !== input && input.scrollWidth > input.clientWidth + 1 ? (first.length > 1000 ? first.slice(0, 999).join("") + "…" : input.value) : "";
 };
 
 // The most letters harness takes in a field, counted as it counts them (an
@@ -5011,7 +5011,8 @@ function nowTaken() {
  * sentence under it, until the next attempt. Escape is no way of saving:
  * it drops what was typed since (dropEdit), and from then until the field
  * has the focus again nothing it fires posts anything, in whatever order a web
- * view sends blur, change and the dialog's cancel. A value typed while
+ * view sends blur, change and the dialog's cancel; only Enter does, where
+ * Settings stayed open (for words on their way). A value typed while
  * another is on its way is saved after it, also when it is the one from
  * before; the answer to the last one is the one that counts. When that
  * broke off the value counts as on its way until harness says what it has,
@@ -5064,7 +5065,11 @@ function savedOnChange(id, at, now, send) {
     if (drawn) renderSettings();
   };
   input.addEventListener("change", commit);
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) commit(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || composing(e)) return;
+    dropped = false;
+    commit();
+  });
   input.addEventListener("focus", () => { dropped = false; input.title = ""; });
   input.addEventListener("blur", () => cutTitle(input));
   // typing again takes "Saved." away; a refusal stays to be read
@@ -5439,6 +5444,7 @@ function renderWho() {
     ownBack = null;
   }
   if (!leftAlone(field) && (wordsPut === null || field.value === wordsPut)) {
+    oneWay((w.words || "").length);
     field.value = w.words || "";
     wordsPut = field.value;
   }
@@ -5653,6 +5659,7 @@ $("whoWordsDrop").addEventListener("click", () => {
   if (wordsGoing) return;
   const field = $("whoWords");
   field.value = S.who.words || "";
+  oneWay(field.value.length);
   wordsPut = field.value;
   wordsRefused = "";
   wordsLost = null;
@@ -6070,7 +6077,7 @@ function undoAsk(n) {
   });
 }
 
-/** Nothing is said in the row `li` of its Undo; the row keeps the height it has. (What `unseen` has of it goes with lookAgain.) */
+/** Nothing is said in the row `li` of its Undo. The row keeps the height it has, a greater one with all its words shown ("Show less") too: no row moves until the list is drawn anew. (What `unseen` has of it goes with lookAgain.) */
 function undoClear(li) {
   if (li.offsetHeight) li.style.height = li.offsetHeight + "px";
   if (rowWords) rowWords.observe(li.querySelector(".chg-text"));
