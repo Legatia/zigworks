@@ -243,7 +243,8 @@ pub fn main(init: std.process.Init) u8 {
 /// `/hanglist` hangs after its first file, `/mixbig`'s second file is
 /// 5000 bytes more; `/livenow` is live: it says so in a `harness-live`
 /// line and saves nothing, or saves (no length known) when `--downloader`
-/// is given.
+/// is given. Asked for subtitles (`--write-subs`, `--write-auto-subs`) it
+/// is `subtitles` below.
 /// `harness-fake --player DIR [--ms N] [--exit N] FILE`: a sound player
 /// that makes no sound. It notes in DIR, a file an event named by the
 /// time, `begin EXT TEXT` (the file's extension; the text the stand-in
@@ -463,6 +464,9 @@ fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8, env: *con
     var from: usize = 1;
     var recorded = false;
     var i: usize = 1;
+    for (args[1..]) |arg| {
+        if (std.mem.eql(u8, arg, "--write-subs") or std.mem.eql(u8, arg, "--write-auto-subs")) return subtitles(io, a, args);
+    }
     while (i < args.len) : (i += 1) {
         const arg: []const u8 = args[i];
         if (std.mem.eql(u8, arg, "--")) {
@@ -556,6 +560,129 @@ fn ytdlp(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8, env: *con
         }
     }
     return 0;
+}
+
+/// yt-dlp's stand-in where harness asks for subtitles: first which there
+/// are (the address after `--`), then for one of them (`--load-info-json`,
+/// the file the first call wrote, which holds the address here). What the
+/// video has stands in the address: `?lang=de&subs=fr,live_chat&auto=de,en`.
+/// By its path: `/args` keeps each call's arguments beside `-P`'s folder as
+/// `args-1.txt` and `args-2.txt`; `/live` is live now; `/fail` ends with an
+/// error; `/noinfo` writes no information; `/slow` and `/slow2` hang in the
+/// first and the second call, `/late` takes 1.2 s for the first; `/none2`
+/// saves nothing, `/link` a link instead of a file, `/nocue` a file without
+/// a line of speech, `/other` a format harness doesn't read, `/long` 3000
+/// lines of speech, `/huge` over 8 MB.
+fn subtitles(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) u8 {
+    var dir: []const u8 = "";
+    var url: []const u8 = "";
+    var info: []const u8 = "";
+    var langs: []const u8 = "";
+    var persons = false;
+    for (args[1..], 1..) |arg, i| {
+        const next: []const u8 = if (i + 1 < args.len) args[i + 1] else "";
+        if (std.mem.eql(u8, arg, "--")) {
+            url = next;
+            break;
+        }
+        if (std.mem.eql(u8, arg, "-P")) dir = next;
+        if (std.mem.eql(u8, arg, "--load-info-json")) info = next;
+        if (std.mem.eql(u8, arg, "--sub-langs")) langs = next;
+        if (std.mem.eql(u8, arg, "--write-subs")) persons = true;
+    }
+    if (dir.len == 0 or langs.len == 0 or (url.len == 0) == (info.len == 0)) return 2;
+    const cwd = std.Io.Dir.cwd();
+    const second = info.len > 0;
+    if (second) url = cwd.readFileAlloc(io, info, a, .limited(1 << 16)) catch return 1;
+    const has = struct {
+        fn f(u: []const u8, part: []const u8) bool {
+            return std.mem.indexOf(u8, u, part) != null;
+        }
+    }.f;
+    const given = struct {
+        fn f(u: []const u8, name: []const u8) []const u8 {
+            const q = std.mem.indexOfScalar(u8, u, '?') orelse return "";
+            var it = std.mem.splitScalar(u8, u[q + 1 ..], '&');
+            while (it.next()) |x| {
+                const eq = std.mem.indexOfScalar(u8, x, '=') orelse continue;
+                if (std.mem.eql(u8, x[0..eq], name)) return x[eq + 1 ..];
+            }
+            return "";
+        }
+    }.f;
+    const write = struct {
+        fn f(io_: std.Io, a_: std.mem.Allocator, folder: []const u8, name: []const u8, data: []const u8) bool {
+            const path = std.fs.path.join(a_, &.{ folder, name }) catch return false;
+            std.Io.Dir.cwd().writeFile(io_, .{ .sub_path = path, .data = data }) catch return false;
+            return true;
+        }
+    }.f;
+    if (has(url, "/args")) {
+        var text: std.ArrayList(u8) = .empty;
+        for (args[1..]) |arg| {
+            text.appendSlice(a, arg) catch return 1;
+            text.append(a, '\n') catch return 1;
+        }
+        if (!write(io, a, std.fs.path.dirname(dir) orelse dir, if (second) "args-2.txt" else "args-1.txt", text.items)) return 1;
+    }
+    const persons_list = given(url, "subs");
+    const auto_list = given(url, "auto");
+    if (!second) {
+        if (has(url, "/fail")) {
+            std.debug.print("ERROR: [stand-in] Private video. Sign in if you've been granted access\n", .{});
+            return 1;
+        }
+        if (has(url, "/slow?")) io.sleep(.fromSeconds(60), .awake) catch {};
+        if (has(url, "/late")) io.sleep(.fromMilliseconds(1200), .awake) catch {};
+        const lang = given(url, "lang");
+        const spaced = struct {
+            fn f(a_: std.mem.Allocator, list: []const u8) []const u8 {
+                return std.mem.replaceOwned(u8, a_, list, ",", ", ") catch "";
+            }
+        }.f;
+        const line = std.fmt.allocPrint(a, "harness-transcript\t{s}\t{s}\t1264\t{f}\t{s}\t{s}\n", .{
+            if (has(url, "/live")) "true" else "false",
+            if (lang.len == 0) "null" else std.fmt.allocPrint(a, "\"{s}\"", .{lang}) catch return 1,
+            std.json.fmt(@as([]const u8, "Ein\tTest"), .{}),
+            spaced(a, persons_list),
+            spaced(a, auto_list),
+        }) catch return 1;
+        std.Io.File.stdout().writeStreamingAll(io, line) catch return 1;
+        if (has(url, "/noinfo")) return 0;
+        return if (write(io, a, dir, "fake-abc.info.json", url)) 0 else 1;
+    }
+    if (has(url, "/slow2")) io.sleep(.fromSeconds(60), .awake) catch {};
+    // `^CODE$`, a backslash before what a pattern would read otherwise
+    if (langs.len < 3 or langs[0] != '^' or langs[langs.len - 1] != '$') return 2;
+    const code = std.mem.replaceOwned(u8, a, langs[1 .. langs.len - 1], "\\", "") catch return 1;
+    var there = false;
+    var it = std.mem.splitScalar(u8, if (persons) persons_list else auto_list, ',');
+    while (it.next()) |x| there = there or std.mem.eql(u8, x, code);
+    if (!there or has(url, "/none2")) return 0;
+    var text: std.ArrayList(u8) = .empty;
+    text.appendSlice(a, "WEBVTT\n\n") catch return 1;
+    if (has(url, "/nocue")) {
+        text.appendSlice(a, "NOTE nothing is said\n") catch return 1;
+    } else if (has(url, "/long")) {
+        // half a minute apart, so each is a line of its own
+        for (0..3000) |k| text.print(a, "{d:0>2}:{d:0>2}:{d:0>2}.000 --> {d:0>2}:{d:0>2}:{d:0>2}.500\nSentence number {d}.\n\n", .{ k / 120, k / 2 % 60, k % 2 * 30, k / 120, k / 2 % 60, k % 2 * 30, k }) catch return 1;
+    } else {
+        text.print(a, "00:00:00.000 --> 00:00:02.000\nGuten Tag, {s}.\n\n00:01:00.000 --> 00:01:02.000\nZweite Zeile\n", .{if (persons) "von Hand" else "automatisch"}) catch return 1;
+        if (has(url, "/huge")) text.appendNTimes(a, '\n', 9 << 20) catch return 1;
+    }
+    const name = std.fmt.allocPrint(a, "fake-abc.{s}.{s}", .{ code, if (has(url, "/other")) "ttml" else "vtt" }) catch return 1;
+    if (has(url, "/trap")) {
+        // where harness might write next
+        const path = std.fs.path.join(a, &.{ dir, "transcript" }) catch return 1;
+        cwd.symLink(io, "../trapped.txt", path, .{}) catch return 1;
+    }
+    if (has(url, "/link")) {
+        if (!write(io, a, std.fs.path.dirname(dir) orelse dir, "elsewhere.vtt", text.items)) return 1;
+        const path = std.fs.path.join(a, &.{ dir, name }) catch return 1;
+        cwd.symLink(io, "../elsewhere.vtt", path, .{}) catch return 1;
+        return 0;
+    }
+    return if (write(io, a, dir, name, text.items)) 0 else 1;
 }
 
 /// gallery-dl's stand-in, started with the arguments harness gives

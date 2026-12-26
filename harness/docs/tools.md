@@ -57,6 +57,7 @@ download {"url": "https://www.youtube.com/playlist?list=…", "count": 5}
 download {"url": "https://www.youtube.com/playlist?list=…", "from": 6, "count": 5}
 download {"url": "https://www.instagram.com/p/…", "images": true, "count": 10}
 download {"url": "https://www.twitch.tv/…", "live": 120}
+download {"url": "https://www.youtube.com/watch?v=…", "transcript": true, "language": "de"}
 ```
 
 - **A file's own address** (an answer whose type is image, audio or
@@ -118,6 +119,38 @@ seconds of it to record, from now: 1 to `seconds` less 60, and less
 than the turn has left (a longer one is cut, and the answer says so).
 One file; it can be MPEG-TS inside whatever its name says. Without
 `live` the answer says the stream is live and how to ask.
+
+**`transcript: true`** saves what is said in a video as text, made of its
+subtitles; the video itself is not fetched. It goes with `url` and
+`language` alone and needs yt-dlp. The text is saved as
+`media/EXTRACTOR-ID.LANGUAGE.transcript.txt`, a time in front of each
+half minute, and the answer shows as much of it as fits; `read_file` goes
+on from there.
+
+```
+saved media/youtube-….de.transcript.txt (18.2 KB)
+title: …
+length: 21:04
+subtitles: de, automatic
+also there: fr; automatic: en and 156 more
+
+[0:00] …
+[0:31] …
+[continue with read_file, offset 42]
+```
+
+- Without `language` it is the video's own language; subtitles a person
+  wrote come before automatic ones. When the video's own language isn't
+  known and there are several, the answer lists them and asks for
+  `language`.
+- "automatic" is a machine's hearing, "translated" a machine's
+  translation of it: names and numbers in either can be wrong.
+- A video without subtitles has no transcript; harness doesn't listen to
+  the sound itself. A live stream has one once it has ended.
+- Read are 8 MB of subtitles at most, kept just under 1 MB of text; a
+  longer one ends with a line that says it was cut.
+- It is a stranger's text: the answer is marked as such, and so is the
+  file when `read_file` reads it later.
 
 ```ini
 [media]
@@ -201,7 +234,8 @@ gallery-dl do not, and harness does not. What these services offer
 themselves is their own offline mode.
 
 Not in it either: a whole playlist or channel in one call (`max_items`
-at most, then `from`), subtitles, converting, installing or
+at most, then `from`), subtitles as a file with their exact times, a
+transcript of a video that has no subtitles, converting, installing or
 updating yt-dlp and gallery-dl, a cap on the folder's size.
 
 The tests use stand-ins for yt-dlp and gallery-dl. One test goes to the

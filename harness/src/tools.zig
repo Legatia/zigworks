@@ -13,6 +13,7 @@ const page = @import("page.zig");
 const proc = @import("proc.zig");
 const url_mod = @import("url.zig");
 const documents = @import("documents.zig");
+const subtitles = @import("subtitles.zig");
 const sandbox = @import("sandbox.zig");
 const environments = @import("environments.zig");
 const log_mod = @import("log.zig");
@@ -154,7 +155,7 @@ pub fn defs() []const model.ToolDef {
         .{ .name = "fetch", .description = "Fetch a web page or API over http(s) with GET. Pages come back as readable text (headings, lists, tables, links), in parts: a long page says where the next part starts.", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"start\":{\"type\":\"integer\",\"description\":\"where to continue a long page\"}},\"required\":[\"url\"]}" },
         .{ .name = "browse", .description = "Like fetch, but the page is first rendered by a headless browser, for pages built by JavaScript. Slower; use fetch first.", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"start\":{\"type\":\"integer\"}},\"required\":[\"url\"]}" },
         .{ .name = "search", .description = "Search the web. Returns titles, links and snippets.", .schema_json = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}" },
-        .{ .name = "download", .description = "Save a media file to the workspace: an image, audio or video file's own address, or a page with a video on it (YouTube, X, TikTok, Instagram, Bilibili, Vimeo, Reddit and many others; needs yt-dlp installed). Returns the path in the workspace of each file saved. audio: the sound alone; height: at most this many lines of picture; count: up to this many files of a playlist, a channel or a gallery (default 1); from: start at this file of the list (default 1); images: true for a photo post or a gallery (needs gallery-dl installed); live: record this many seconds of a stream that is live now (needs ffmpeg).", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"audio\":{\"type\":\"boolean\"},\"height\":{\"type\":\"integer\"},\"count\":{\"type\":\"integer\"},\"from\":{\"type\":\"integer\"},\"images\":{\"type\":\"boolean\"},\"live\":{\"type\":\"integer\"}},\"required\":[\"url\"]}" },
+        .{ .name = "download", .description = "Save a media file to the workspace: an image, audio or video file's own address, or a page with a video on it (YouTube, X, TikTok, Instagram, Bilibili, Vimeo, Reddit and many others; needs yt-dlp installed). Returns the path in the workspace of each file saved. audio: the sound alone; height: at most this many lines of picture; count: up to this many files of a playlist, a channel or a gallery (default 1); from: start at this file of the list (default 1); images: true for a photo post or a gallery (needs gallery-dl installed); live: record this many seconds of a stream that is live now (needs ffmpeg); transcript: true for what is said in a video, as text with times, made of its subtitles (the video itself is not saved); language: the transcript's, such as de (default: the video's own).", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"audio\":{\"type\":\"boolean\"},\"height\":{\"type\":\"integer\"},\"count\":{\"type\":\"integer\"},\"from\":{\"type\":\"integer\"},\"images\":{\"type\":\"boolean\"},\"live\":{\"type\":\"integer\"},\"transcript\":{\"type\":\"boolean\"},\"language\":{\"type\":\"string\"}},\"required\":[\"url\"]}" },
         .{ .name = "recall", .description = "Search your memory of the owner for these words.", .schema_json = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}" },
         .{ .name = "remember", .description = "Save a short fact about the owner, the people they deal with, or their wishes for later conversations. When a fact you know has changed or was wrong, give replaces: that item says the new text from then on (never keep both). After a save you are shown the items nearest to the new one: when it brings one of them up to date, call again with the same text and replaces. When the owner corrects how you work or how you write to them (too long, too many lists, a question at the end), or says how they want something done from now on, give lesson: the owner is asked, and it is then in every later conversation.", .schema_json = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"replaces\":{\"type\":\"string\",\"description\":\"the item this takes the place of: its id (recall gives it), or its exact text\"},\"run\":{\"type\":\"integer\",\"description\":\"only in a review of the memory: the number of the run in the log the proposal rests on\"},\"general\":{\"type\":\"boolean\",\"description\":\"true: the fact holds whatever the subject, so it is not kept with the matter in front (only where items are kept by matter)\"},\"changed\":{\"type\":\"boolean\",\"description\":\"with replaces. true: the old text was right until now and things changed (a new address, a new job). Leave it out when the old text was wrong\"},\"lesson\":{\"type\":\"boolean\",\"description\":\"true: text is one sentence on what to do next time, in general terms, not about this one case\"}},\"required\":[\"text\"]}" },
     };
@@ -249,8 +250,9 @@ fn runRaw(env: Env, arena: std.mem.Allocator, tool: gate.Tool, input_json: []con
             const limit = jv.int(jv.get(v, "limit"));
             if (offset < 1 or (limit != null and limit.? < 1)) return .{ .text = "offset and limit count lines from 1", .is_error = true };
             var lines = try fileLines(arena, try mask(arena, env.secrets, data, true), @intCast(offset), if (limit) |l| @intCast(l) else null, env.tool_output_bytes);
-            // a file someone sent is a stranger's words, whatever it is
-            if (env.read_outside == null and documents.isReceived(env.docs, cf.rel)) lines.outside = try std.fmt.allocPrint(arena, "document {s}", .{name});
+            // a file someone sent is a stranger's words, whatever it is, and
+            // so is what is said in a video
+            if (env.read_outside == null and (documents.isReceived(env.docs, cf.rel) or try isTranscript(env, arena, cf.rel))) lines.outside = try std.fmt.allocPrint(arena, "document {s}", .{name});
             return lines;
         },
         .write_file => {
@@ -1282,6 +1284,17 @@ fn download(env: Env, arena: std.mem.Allocator, url: []const u8, input_json: []c
     const m = env.media;
     const v = jv.parse(arena, input_json);
     const images = jv.boolean(jv.get(v, "images")) orelse false;
+    const words = jv.boolean(jv.get(v, "transcript")) orelse false;
+    const language = jv.str(jv.get(v, "language"));
+    if (language != null and !words) return .{ .text = "language goes with transcript: true", .is_error = true };
+    if (words) {
+        const other = images or (jv.boolean(jv.get(v, "audio")) orelse false) or
+            jv.int(jv.get(v, "height")) != null or jv.int(jv.get(v, "live")) != null or
+            (jv.int(jv.get(v, "count")) orelse 1) != 1 or (jv.int(jv.get(v, "from")) orelse 1) != 1;
+        if (other) return .{ .text = "transcript goes with url and language alone", .is_error = true };
+        if (language) |code| if (!subtitles.valid(code)) return .{ .text = "language is a code such as de, en or pt-BR", .is_error = true };
+        if (m.ytdlp.len == 0) return .{ .text = "a transcript needs yt-dlp, which was not found: install it, or set [media] ytdlp in config.ini", .is_error = true };
+    }
     var ask: Ask = .{ .audio = jv.boolean(jv.get(v, "audio")) orelse false, .height = jv.int(jv.get(v, "height")) };
     if (jv.int(jv.get(v, "count"))) |n| if (n > 1) {
         ask.cut = n > m.max_items;
@@ -1323,6 +1336,8 @@ fn download(env: Env, arena: std.mem.Allocator, url: []const u8, input_json: []c
     Io.Dir.cwd().createDirPath(env.io, first.path) catch |e|
         return .{ .text = try std.fmt.allocPrint(arena, "the media folder ({s}) could not be made: {s}", .{ m.dir, @errorName(e) }), .is_error = true };
     const cf = gate.confined(arena, env.io, env.workspace, m.dir) catch |e| return if (e == error.OutsideWorkspace) outside else e;
+    // the program looks for it: nothing of the page is needed before
+    if (words) return transcript(env, arena, url, cf, language);
     const limit = try sizeText(arena, m.max_bytes);
 
     var sink: Sink = .{ .io = env.io, .dir = cf.path, .max_bytes = m.max_bytes, .seconds = m.seconds };
@@ -1427,6 +1442,13 @@ const ytdlp_print = "after_move:" ++ ytdlp_mark ++ "\t%(filepath)j\t%(duration)j
 /// its filter leaves such a stream out.
 const live_mark = "harness-live";
 const live_print = "pre_process:" ++ live_mark ++ "\t%(is_live)j";
+/// What a video has to make a transcript of: whether it is live, its
+/// language, its length, its title, the languages of the subtitles people
+/// wrote and of those a machine made.
+const transcript_mark = "harness-transcript";
+const transcript_print = "pre_process:" ++ transcript_mark ++ "\t%(is_live)j\t%(language)j\t%(duration)j\t%(title)j\t%(subtitles|)l\t%(automatic_captions|)l";
+/// The text of a transcript at most: `read_file` has to be able to read it.
+const transcript_max = fetch_max - (4 << 10);
 
 /// How a media program's run ended.
 const Ran = struct {
@@ -1451,6 +1473,227 @@ const Ran = struct {
 };
 
 const Run = union(enum) { not_started: anyerror, ran: Ran };
+
+/// The text of a video's subtitles, saved in the media folder `cf` as
+/// `EXTRACTOR-ID.CODE.transcript.txt` and shown as far as an answer goes.
+/// yt-dlp is asked twice, both in a folder of the call's own that goes
+/// when it ends: which subtitles there are (it keeps what it learned in a
+/// file), then for the one `subtitles.pick` takes. The video is never
+/// fetched. `want`: the language asked for.
+fn transcript(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confined, want: ?[]const u8) !Output {
+    const m = env.media;
+    const href = (url_mod.parse(arena, url) catch |e| return if (e == error.OutOfMemory) e else error.BadUrl).href;
+    var dir = try Io.Dir.cwd().openDir(env.io, cf.path, .{});
+    defer dir.close(env.io);
+    var rnd: [3]u8 = undefined;
+    env.io.random(&rnd);
+    const stage = try std.fmt.allocPrint(arena, ".subtitles-{s}", .{std.fmt.bytesToHex(rnd, .lower)});
+    dir.createDir(env.io, stage, .default_dir) catch |e|
+        return .{ .text = try std.fmt.allocPrint(arena, "the media folder ({s}) could not be written to: {s}", .{ m.dir, @errorName(e) }), .is_error = true };
+    defer dir.deleteTree(env.io, stage) catch {};
+    // held from now on: the programs can write in the media folder, and
+    // could put a link in its place
+    var sub = try dir.openDir(env.io, stage, .{ .iterate = true, .follow_symlinks = false });
+    defer sub.close(env.io);
+    const stage_path = try std.fs.path.join(arena, &.{ cf.path, stage });
+
+    var common: std.ArrayList([]const u8) = .empty;
+    try common.appendSlice(arena, &.{
+        m.ytdlp,                     "--ignore-config",  "--no-playlist",                "--playlist-items",
+        "1",                         "--no-progress",    "--no-cache-dir",               "--no-mtime",
+        "--restrict-filenames",      "--trim-filenames", "120",                          "-P",
+        stage_path,                  "-o",               "%(extractor)s-%(id)s.%(ext)s", "--skip-download",
+        "--ignore-no-formats-error",
+    });
+    if (m.cookies.len > 0) try common.appendSlice(arena, &.{ "--cookies", m.cookies });
+    if (m.cookies_from_browser.len > 0) try common.appendSlice(arena, &.{ "--cookies-from-browser", m.cookies_from_browser });
+
+    // which there are. Both kinds are asked for, or a platform's machine
+    // made ones aren't listed; no language matches, so none is fetched
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(arena, common.items);
+    try argv.appendSlice(arena, &.{
+        "--write-info-json", "--no-write-playlist-metafiles", "--write-subs",  "--write-auto-subs", "--sub-langs", "^$",
+        "--print",           transcript_print,                "--no-simulate", "--",                href,
+    });
+    const t0 = Io.Clock.awake.now(env.io).nanoseconds;
+    const first = switch (try runMedia(env, arena, argv.items, cf.path)) {
+        .not_started => |e| return .{ .text = try std.fmt.allocPrint(arena, "yt-dlp could not be started ({s}): {s}", .{ @errorName(e), m.ytdlp }), .is_error = true },
+        .ran => |r| r,
+    };
+    if (try transcriptEnded(arena, first, m.seconds, transcript_mark)) |o| return o;
+    var is_live = false;
+    var video: []const u8 = "";
+    var length: ?f64 = null;
+    var title: []const u8 = "";
+    var persons: []const []const u8 = &.{};
+    var automatics: []const []const u8 = &.{};
+    var lines = std.mem.splitScalar(u8, first.printed, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (!std.mem.startsWith(u8, line, transcript_mark ++ "\t")) continue;
+        var parts = std.mem.splitScalar(u8, line[transcript_mark.len + 1 ..], '\t');
+        is_live = jv.boolean(jv.parse(arena, parts.next() orelse "")) orelse false;
+        video = jv.str(jv.parse(arena, parts.next() orelse "")) orelse "";
+        length = jv.num(jv.parse(arena, parts.next() orelse ""));
+        title = jv.str(jv.parse(arena, parts.next() orelse "")) orelse "";
+        persons = try subtitles.names(arena, try listed(arena, parts.next() orelse ""));
+        automatics = try subtitles.names(arena, try listed(arena, parts.next() orelse ""));
+        break;
+    }
+    if (is_live) return .{ .text = "This is a stream that is live now: its transcript is there once it has ended.", .is_error = true };
+    const info = try onlyFile(env.io, arena, sub, &.{".info.json"}) orelse
+        return .{ .text = "nothing was saved: yt-dlp wrote no information about the video", .is_error = true };
+    if (persons.len + automatics.len == 0) return .{ .text = "this video has no subtitles, so there is no transcript of it", .is_error = true };
+    const pick = subtitles.pick(video, persons, automatics, want) orelse {
+        const there = try tracks(arena, persons, automatics, null);
+        return .{ .text = if (want) |w|
+            try std.fmt.allocPrint(arena, "no subtitles for language: {s}. There are: {s}", .{ w, there })
+        else
+            try std.fmt.allocPrint(arena, "none of the subtitles is marked as the video's own language: call again with language. There are: {s}", .{there}), .is_error = true };
+    };
+
+    // that one, with what is left of the call's time
+    if (env.stop.load(.acquire)) return .{ .text = "stopped by the owner", .is_error = true };
+    const used = @divFloor(Io.Clock.awake.now(env.io).nanoseconds - t0, std.time.ns_per_s);
+    if (used >= m.seconds) return .{ .text = try std.fmt.allocPrint(arena, "not finished after {d} s ([media] seconds)", .{m.seconds}), .is_error = true };
+    var rest = env;
+    rest.media.seconds = m.seconds - @as(u32, @intCast(used));
+    argv.clearRetainingCapacity();
+    try argv.appendSlice(arena, common.items);
+    try argv.appendSlice(arena, &.{
+        "--load-info-json",                                          try std.fs.path.join(arena, &.{ stage_path, info }),
+        if (pick.automatic) "--write-auto-subs" else "--write-subs", "--sub-langs",
+        try subtitles.only(arena, pick.code),                        "--sub-format",
+        "vtt/srt",
+    });
+    const second = switch (try runMedia(rest, arena, argv.items, cf.path)) {
+        .not_started => |e| return .{ .text = try std.fmt.allocPrint(arena, "yt-dlp could not be started ({s}): {s}", .{ @errorName(e), m.ytdlp }), .is_error = true },
+        .ran => |r| r,
+    };
+    if (try transcriptEnded(arena, second, m.seconds, transcript_mark)) |o| return o;
+    const shown_code = try titleText(arena, pick.code);
+    const got = try onlyFile(env.io, arena, sub, &.{ ".vtt", ".srt" }) orelse {
+        const tail = lastLines(second.printed, 2000);
+        return .{ .text = try std.fmt.allocPrint(arena, "yt-dlp saved no subtitles harness can read ({s}){s}{s}", .{ shown_code, if (tail.len > 0) ":\n" else "", tail }), .is_error = true };
+    };
+
+    const limits: subtitles.Limits = .{ .text = transcript_max };
+    const bytes = blk: {
+        var file = try sub.openFile(env.io, got, .{ .follow_symlinks = false });
+        defer file.close(env.io);
+        // one more than is read, so what is missing gets said
+        const buf = try arena.alloc(u8, limits.input + 1);
+        break :blk buf[0..try file.readPositionalAll(env.io, buf, 0)];
+    };
+    const text = (try subtitles.toText(arena, bytes, pick.automatic, limits) orelse
+        return .{ .text = try std.fmt.allocPrint(arena, "the subtitles ({s}) have no words in them", .{shown_code}), .is_error = true }).text;
+    // under a name nobody could know: a link there would be written through
+    env.io.random(&rnd);
+    const part = try std.fmt.allocPrint(arena, ".transcript-{s}.part", .{std.fmt.bytesToHex(rnd, .lower)});
+    {
+        var file = try dir.createFile(env.io, part, .{ .exclusive = true });
+        defer file.close(env.io);
+        errdefer dir.deleteFile(env.io, part) catch {};
+        try file.writeStreamingAll(env.io, text);
+    }
+    errdefer dir.deleteFile(env.io, part) catch {};
+    const base = info[0 .. info.len - ".info.json".len];
+    const name = try place(arena, env.io, dir, part, try plainName(arena, try std.fmt.allocPrint(arena, "{s}.{s}.transcript.txt", .{ base, pick.code })));
+
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(arena, "saved {s}/{s} ({s})", .{ cf.rel, name, try sizeText(arena, text.len) });
+    if (title.len > 0) try out.print(arena, "\ntitle: {s}", .{try titleText(arena, title)});
+    var buf24: [24]u8 = undefined;
+    if (length) |secs| try out.print(arena, "\nlength: {s}", .{lengthText(&buf24, secs)});
+    try out.print(arena, "\nsubtitles: {s}{s}{s}", .{ shown_code, if (pick.automatic) ", automatic" else "", if (pick.translated) ", translated" else "" });
+    const others = try tracks(arena, persons, automatics, pick);
+    if (others.len > 0) try out.print(arena, "\nalso there: {s}", .{others});
+    try out.appendSlice(arena, "\n\n");
+    // whole lines, as many as fit beside the line that says where to go on
+    const room = env.tool_output_bytes -| out.items.len;
+    if (text.len <= room) {
+        try out.appendSlice(arena, text);
+        return .{ .text = out.items };
+    }
+    const fits = text[0..@min(text.len, room -| 64)];
+    const shown = fits[0..if (std.mem.lastIndexOfScalar(u8, fits, '\n')) |nl| nl + 1 else 0];
+    try out.print(arena, "{s}[continue with read_file, offset {d}]", .{ shown, std.mem.count(u8, shown, "\n") + 1 });
+    return .{ .text = out.items };
+}
+
+/// Why a transcript's call to yt-dlp gave nothing, or null when it ended
+/// well. `seconds`: what both calls have together; `mark`: a line of ours.
+fn transcriptEnded(arena: std.mem.Allocator, ran: Ran, seconds: u32, mark: []const u8) !?Output {
+    if (ran.stopped()) return .{ .text = "stopped by the owner", .is_error = true };
+    if (ran.timeUp() and ran.by_turn) return error.TimeUp;
+    if (ran.timeUp()) return .{ .text = try std.fmt.allocPrint(arena, "not finished after {d} s ([media] seconds)", .{seconds}), .is_error = true };
+    if (ran.ok()) return null;
+    var said: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, ran.printed, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, mark)) try said.print(arena, "{s}\n", .{line});
+    }
+    return .{ .text = try std.fmt.allocPrint(arena, "yt-dlp failed ({s}):\n{s}", .{ ran.ended, lastLines(said.items, 2000) }), .is_error = true };
+}
+
+/// yt-dlp's list of names, `a, b, c`.
+fn listed(arena: std.mem.Allocator, text: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitSequence(u8, text, ", ");
+    while (it.next()) |x| if (x.len > 0) try out.append(arena, x);
+    return out.items;
+}
+
+/// The first file in `dir` whose name ends in one of `ends`; a link is
+/// none.
+fn onlyFile(io: Io, arena: std.mem.Allocator, dir: Io.Dir, ends: []const []const u8) !?[]const u8 {
+    var it = dir.iterate();
+    while (it.next(io) catch null) |e| {
+        for (ends) |end| if (std.mem.endsWith(u8, e.name, end)) {
+            const name = try arena.dupe(u8, e.name);
+            const st = dir.statFile(io, name, .{ .follow_symlinks = false }) catch break;
+            if (st.kind == .file) return name;
+        };
+    }
+    return null;
+}
+
+/// The languages there are, up to ten of each kind: `de, fr; automatic:
+/// en and 156 more`. Without `but`, the one that was taken.
+fn tracks(arena: std.mem.Allocator, persons: []const []const u8, automatics: []const []const u8, but: ?subtitles.Pick) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for ([_][]const []const u8{ persons, automatics }, 0..) |codes, kind| {
+        var n: usize = 0;
+        for (codes) |code| {
+            if (but) |b| if (b.automatic == (kind == 1) and std.mem.eql(u8, b.code, code)) continue;
+            n += 1;
+            if (n > 10) continue;
+            if (n > 1) {
+                try out.appendSlice(arena, ", ");
+            } else {
+                if (out.items.len > 0) try out.appendSlice(arena, "; ");
+                if (kind == 1) try out.appendSlice(arena, "automatic: ");
+            }
+            try out.appendSlice(arena, try titleText(arena, code));
+        }
+        if (n > 10) try out.print(arena, " and {d} more", .{n - 10});
+    }
+    return out.items;
+}
+
+/// Whether `rel` is a transcript `download` saved: in the media folder, by
+/// the name it gives them.
+fn isTranscript(env: Env, arena: std.mem.Allocator, rel: []const u8) !bool {
+    if (!std.ascii.endsWithIgnoreCase(rel, ".txt")) return false;
+    var stem = rel[0 .. rel.len - ".txt".len];
+    // `place`'s number, when the name was taken
+    const digits = std.mem.trimEnd(u8, stem, "0123456789");
+    if (digits.len < stem.len and std.mem.endsWith(u8, digits, "-")) stem = digits[0 .. digits.len - 1];
+    if (!std.ascii.endsWithIgnoreCase(stem, ".transcript")) return false;
+    const folder = gate.confined(arena, env.io, env.workspace, env.media.dir) catch return false;
+    return std.mem.eql(u8, std.fs.path.dirname(rel) orelse "", if (std.mem.eql(u8, folder.rel, ".")) "" else folder.rel);
+}
 
 /// Runs yt-dlp or gallery-dl in the media folder `cwd` to its end, to a
 /// stop, or to the call's time limit. No shell; the reduced environment
@@ -2917,6 +3160,241 @@ test "download_passes_sound_height_cookies_and_a_missing_ffmpeg_on_to_yt_dlp" {
     try t.expect(hasArgs(args, &.{ "--cookies", "/c/cookies.txt", "--cookies-from-browser", "firefox", "--print" }));
 }
 
+/// `download` with `transcript` for the stand-in's page `path` (see
+/// `subtitles` in fake_main.zig).
+fn tr(f: *Fix, path: []const u8, more: []const u8) !Output {
+    const a = f.e.arena.allocator();
+    return dl(f, try std.fmt.allocPrint(a, "{s}/page/{s}", .{ try f.e.url(), path }), try std.fmt.allocPrint(a, ",\"transcript\":true{s}", .{more}));
+}
+
+fn mediaFile(f: *Fix, name: []const u8) ![]const u8 {
+    const a = f.e.arena.allocator();
+    return f.e.tmp.dir.readFileAlloc(t.io, try std.fmt.allocPrint(a, "ws/media/{s}", .{name}), a, .limited(2 << 20));
+}
+
+test "a_videos_transcript_is_saved_as_text_and_shown" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try standIn(&f);
+    // a person's subtitles in the video's language, before a machine's
+    const by_hand = try tr(&f, "talk?lang=de&subs=fr,live_chat,de&auto=de,en", "");
+    try t.expectEqualStrings(
+        \\saved media/fake-abc.de.transcript.txt (48 bytes)
+        \\title: Ein Test
+        \\length: 21:04
+        \\subtitles: de
+        \\also there: fr; automatic: de, en
+        \\
+        \\[0:00] Guten Tag, von Hand.
+        \\[1:00] Zweite Zeile
+        \\
+    , by_hand.text);
+    try t.expect(!by_hand.is_error);
+    try t.expectEqualStrings("[0:00] Guten Tag, von Hand.\n[1:00] Zweite Zeile\n", try mediaFile(&f, "fake-abc.de.transcript.txt"));
+    // a machine's, and a name already taken: never over what is there
+    const machine = try tr(&f, "talk?lang=de&auto=de-orig,de,en", "");
+    try t.expect(std.mem.startsWith(u8, machine.text, "saved media/fake-abc.de-orig.transcript.txt ("));
+    try t.expect(std.mem.indexOf(u8, machine.text, "\nsubtitles: de-orig, automatic\nalso there: automatic: de, en\n\n[0:00] Guten Tag, automatisch.\n") != null);
+    const again = try tr(&f, "talk?lang=de&subs=de", "");
+    try t.expect(std.mem.startsWith(u8, again.text, "saved media/fake-abc.de.transcript-2.txt ("));
+    try t.expect(std.mem.indexOf(u8, again.text, "also there") == null);
+    // another language, by name; a translation says that it is one
+    const translated = try tr(&f, "talk?lang=de&subs=de&auto=de,en", ",\"language\":\"en\"");
+    try t.expect(std.mem.indexOf(u8, translated.text, "\nsubtitles: en, automatic, translated\nalso there: de; automatic: de\n") != null);
+    // the subtitles themselves are not kept, nor the folder they came in
+    try t.expectEqualStrings("fake-abc.de-orig.transcript.txt\nfake-abc.de.transcript-2.txt\nfake-abc.de.transcript.txt\nfake-abc.en.transcript.txt", try mediaNames(&f));
+}
+
+test "a_transcript_asks_yt_dlp_twice_with_a_fixed_list_of_arguments" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try standIn(&f);
+    f.env.media.cookies = "/somewhere/cookies.txt";
+    const o = try tr(&f, "args?lang=de&auto=de-orig,en", "");
+    try t.expect(!o.is_error);
+    const one = try argsOf(&f, "args-1.txt");
+    try t.expect(std.mem.startsWith(u8, one, "\n--ignore-config\n"));
+    try t.expect(hasArgs(one, &.{ "--no-playlist", "--playlist-items", "1" }));
+    try t.expect(hasArgs(one, &.{ "--skip-download", "--ignore-no-formats-error" }));
+    try t.expect(hasArgs(one, &.{ "--write-info-json", "--no-write-playlist-metafiles", "--write-subs", "--write-auto-subs", "--sub-langs", "^$" }));
+    try t.expect(hasArgs(one, &.{ "--cookies", "/somewhere/cookies.txt" }));
+    try t.expect(std.mem.endsWith(u8, one, try std.fmt.allocPrint(a, "\n--no-simulate\n--\n{s}/page/args?lang=de&auto=de-orig,en\n", .{try f.e.url()})));
+    const two = try argsOf(&f, "args-2.txt");
+    try t.expect(std.mem.startsWith(u8, two, "\n--ignore-config\n"));
+    try t.expect(hasArgs(two, &.{ "--skip-download", "--ignore-no-formats-error" }));
+    try t.expect(hasArgs(two, &.{ "--cookies", "/somewhere/cookies.txt" }));
+    try t.expect(std.mem.indexOf(u8, two, "\n--write-subs\n") == null);
+    try t.expect(std.mem.indexOf(u8, two, "\n--write-auto-subs\n--sub-langs\n^de") != null);
+    try t.expect(std.mem.indexOf(u8, two, "\n--sub-format\nvtt/srt\n") != null);
+    // both save into the call's own folder inside the media folder
+    for ([_][]const u8{ one, two }) |args| {
+        const at = std.mem.indexOf(u8, args, "\n-P\n").? + 4;
+        const folder = args[at..std.mem.indexOfScalarPos(u8, args, at, '\n').?];
+        try t.expect(std.mem.startsWith(u8, std.fs.path.basename(folder), ".subtitles-"));
+        try t.expectEqualStrings("media", std.fs.path.basename(std.fs.path.dirname(folder).?));
+    }
+    // a person's: that list alone
+    f.env.media.cookies = "";
+    _ = try tr(&f, "args?lang=de&subs=de&auto=de", "");
+    const hand = try argsOf(&f, "args-2.txt");
+    try t.expect(std.mem.indexOf(u8, hand, "\n--write-subs\n") != null);
+    try t.expect(std.mem.indexOf(u8, hand, "\n--write-auto-subs\n") == null);
+    try t.expect(std.mem.indexOf(u8, hand, "\n--cookies\n") == null);
+}
+
+test "a_transcript_that_cannot_be_had_says_why_and_leaves_nothing" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try standIn(&f);
+    const Case = struct { path: []const u8, more: []const u8 = "", says: []const u8 };
+    for ([_]Case{
+        .{ .path = "talk?lang=de", .says = "this video has no subtitles, so there is no transcript of it" },
+        .{ .path = "talk?subs=live_chat,danmaku", .says = "this video has no subtitles, so there is no transcript of it" },
+        .{ .path = "talk?lang=de&subs=de,fr&auto=en", .more = ",\"language\":\"it\"", .says = "no subtitles for language: it. There are: de, fr; automatic: en" },
+        .{ .path = "talk?auto=aa,ab,af,ak,am,ar,as,ay,az,be,bg,bn", .says = "none of the subtitles is marked as the video's own language: call again with language. There are: automatic: aa, ab, af, ak, am, ar, as, ay, az, be and 2 more" },
+        .{ .path = "live?lang=de&auto=de", .says = "This is a stream that is live now: its transcript is there once it has ended." },
+        .{ .path = "none2?lang=de&subs=de", .says = "yt-dlp saved no subtitles harness can read (de)" },
+        .{ .path = "other?lang=de&subs=de", .says = "yt-dlp saved no subtitles harness can read (de)" },
+        .{ .path = "nocue?lang=de&subs=de", .says = "the subtitles (de) have no words in them" },
+        .{ .path = "noinfo?lang=de&subs=de", .says = "nothing was saved: yt-dlp wrote no information about the video" },
+        .{ .path = "fail?lang=de&subs=de", .says = "yt-dlp failed (exit code 1):\nERROR: [stand-in] Private video. Sign in if you've been granted access" },
+    }) |c| {
+        const o = try tr(&f, c.path, c.more);
+        t.expect(o.is_error and std.mem.startsWith(u8, o.text, c.says)) catch |e| {
+            std.debug.print("{s}: {s}\n", .{ c.path, o.text });
+            return e;
+        };
+        try t.expectEqualStrings("", try mediaNames(&f));
+    }
+    // a link in the file's place is not followed
+    const link = try tr(&f, "link?lang=de&subs=de", "");
+    try t.expect(link.is_error);
+    try t.expectEqualStrings("yt-dlp saved no subtitles harness can read (de)", link.text);
+    try t.expectEqualStrings("elsewhere.vtt", try mediaNames(&f));
+    // nor is one harness could write through
+    const trap = try tr(&f, "trap?lang=de&subs=de", "");
+    try t.expect(!trap.is_error);
+    try t.expectEqualStrings("elsewhere.vtt\nfake-abc.de.transcript.txt", try mediaNames(&f));
+}
+
+test "a_transcript_goes_with_an_address_and_a_language_alone" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try standIn(&f);
+    for ([_][]const u8{ ",\"audio\":true", ",\"height\":480", ",\"count\":3", ",\"from\":2", ",\"images\":true", ",\"live\":30" }) |more| {
+        const o = try tr(&f, "talk?lang=de&subs=de", more);
+        try t.expect(o.is_error);
+        try t.expectEqualStrings("transcript goes with url and language alone", o.text);
+    }
+    // what stands for "not asked" is no obstacle
+    try t.expect(!(try tr(&f, "talk?lang=de&subs=de", ",\"audio\":false,\"images\":false,\"count\":1,\"from\":1")).is_error);
+    for ([_][]const u8{ "-x", "a/b", "de fr", "" }) |code| {
+        const o = try tr(&f, "talk?lang=de&subs=de", try std.fmt.allocPrint(f.e.arena.allocator(), ",\"language\":\"{s}\"", .{code}));
+        try t.expect(o.is_error);
+        try t.expectEqualStrings("language is a code such as de, en or pt-BR", o.text);
+    }
+    const alone = try dl(&f, try f.e.url(), ",\"language\":\"de\"");
+    try t.expect(alone.is_error);
+    try t.expectEqualStrings("language goes with transcript: true", alone.text);
+    f.env.media.ytdlp = "";
+    const none = try tr(&f, "talk?lang=de&subs=de", "");
+    try t.expect(none.is_error);
+    try t.expectEqualStrings("a transcript needs yt-dlp, which was not found: install it, or set [media] ytdlp in config.ini", none.text);
+}
+
+test "a_language_code_reaches_yt_dlp_as_itself_never_as_a_pattern" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try standIn(&f);
+    // as a pattern `d.` would be `de` as well
+    const o = try tr(&f, "args?lang=xx&subs=d.,de", ",\"language\":\"d.\"");
+    try t.expect(!o.is_error);
+    const two = try argsOf(&f, "args-2.txt");
+    try t.expect(std.mem.indexOf(u8, two, "\n--sub-langs\n^d\\.$\n") != null);
+}
+
+test "a_long_transcript_is_shown_in_part_and_read_on" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try standIn(&f);
+    f.env.tool_output_bytes = 2000;
+    const o = try tr(&f, "long?lang=de&subs=de", "");
+    try t.expect(!o.is_error);
+    try t.expect(o.text.len <= 2000);
+    const mark = "\n[continue with read_file, offset ";
+    const at = std.mem.lastIndexOf(u8, o.text, mark).?;
+    const next = try std.fmt.parseInt(usize, o.text[at + mark.len .. o.text.len - 1], 10);
+    // it ends with a whole line, and the file goes on with the next one
+    const shown = o.text[std.mem.indexOf(u8, o.text, "\n\n").? + 2 .. at + 1];
+    const all = try mediaFile(&f, "fake-abc.de.transcript.txt");
+    try t.expect(std.mem.startsWith(u8, all, shown));
+    try t.expectEqual(next, std.mem.count(u8, shown, "\n") + 1);
+    const on = try f.call(.read_file, try std.fmt.allocPrint(a, "{{\"path\":\"media/fake-abc.de.transcript.txt\",\"offset\":{d}}}", .{next}));
+    try t.expect(std.mem.startsWith(u8, all[shown.len..], on.text[0..40]));
+    // subtitles over the limit are read up to it, and the text says so
+    f.env.tool_output_bytes = 60_000;
+    const huge = try tr(&f, "huge?lang=de&subs=de", ",\"language\":\"de\"");
+    try t.expect(std.mem.endsWith(u8, huge.text, "\n[1:00] Zweite Zeile\n" ++ subtitles.cut_line ++ "\n"));
+    // no transcript is longer than read_file reads
+    try t.expect(transcript_max + subtitles.cut_line.len + 2 <= fetch_max);
+}
+
+test "a_transcript_of_an_earlier_run_is_outside_text_when_it_is_read" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try standIn(&f);
+    _ = try tr(&f, "talk?lang=de&subs=de", "");
+    _ = try tr(&f, "talk?lang=de&subs=de", "");
+    const one = try f.call(.read_file, "{\"path\":\"media/fake-abc.de.transcript.txt\"}");
+    try t.expectEqualStrings("document fake-abc.de.transcript.txt", one.outside);
+    const two = try f.call(.read_file, "{\"path\":\"media/fake-abc.de.transcript-2.txt\"}");
+    try t.expectEqualStrings("document fake-abc.de.transcript-2.txt", two.outside);
+    // the owner's own files are not, there and elsewhere
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/media/notes.txt", .data = "mine\n" });
+    try t.expectEqualStrings("", (try f.call(.read_file, "{\"path\":\"media/notes.txt\"}")).outside);
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/a.transcript.txt", .data = "mine\n" });
+    try t.expectEqualStrings("", (try f.call(.read_file, "{\"path\":\"a.transcript.txt\"}")).outside);
+}
+
+test "a_transcripts_two_calls_share_the_time_and_stop_together" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try standIn(&f);
+    // the first uses 1.2 s of the 3: the second has what is left
+    f.env.media.seconds = 3;
+    const t0 = Io.Clock.awake.now(t.io).nanoseconds;
+    const late = try tr(&f, "late/slow2?lang=de&subs=de", "");
+    const took = Io.Clock.awake.now(t.io).nanoseconds - t0;
+    try t.expect(late.is_error);
+    try t.expectEqualStrings("not finished after 3 s ([media] seconds)", late.text);
+    try t.expect(took < 4 * std.time.ns_per_s);
+    f.env.media.seconds = 1;
+    const first = try tr(&f, "slow?lang=de&subs=de", "");
+    try t.expectEqualStrings("not finished after 1 s ([media] seconds)", first.text);
+    // Stop in either call ends both
+    f.env.media.seconds = 60;
+    for ([_][]const u8{ "slow?lang=de&subs=de", "slow2?lang=de&subs=de" }) |path| {
+        f.stop.store(false, .release);
+        const th = try std.Thread.spawn(.{}, stopLater, .{&f.stop});
+        const o = try tr(&f, path, "");
+        th.join();
+        try t.expect(o.is_error);
+        try t.expectEqualStrings("stopped by the owner", o.text);
+    }
+    f.stop.store(false, .release);
+    try t.expectEqualStrings("", try mediaNames(&f));
+}
+
 test "download_says_when_yt_dlp_fails_saves_nothing_or_too_much" {
     var f: Fix = undefined;
     try f.init();
@@ -3344,7 +3822,9 @@ fn realDownload(f: *Fix, what: []const u8, url: []const u8, more: []const u8) !v
 // Not run unless asked: it goes to the real platforms with the real
 // yt-dlp and gallery-dl found on PATH. HARNESS_NET_TESTS=1 and any of
 // HARNESS_REAL_VIDEO, HARNESS_REAL_LIST, HARNESS_REAL_PHOTOS,
-// HARNESS_REAL_LIVE (addresses); HARNESS_REAL_FFMPEG: a path, or "none".
+// HARNESS_REAL_LIVE, HARNESS_REAL_TALK (its transcript),
+// HARNESS_REAL_TALK_DE (in German) (addresses); HARNESS_REAL_FFMPEG: a
+// path, or "none".
 test "download_runs_yt_dlp_in_a_sandbox_with_the_media_folder_and_a_door" {
     if (is_windows) return error.SkipZigTest;
     var f: Fix = undefined;
@@ -3396,6 +3876,8 @@ test "download_with_the_real_programs" {
     if (t.environ.getAlloc(a, "HARNESS_REAL_VIDEO")) |u| try realDownload(&f, "video", u, "") else |_| {}
     if (t.environ.getAlloc(a, "HARNESS_REAL_LIST")) |u| try realDownload(&f, "list", u, ",\"from\":2,\"count\":2,\"audio\":true") else |_| {}
     if (t.environ.getAlloc(a, "HARNESS_REAL_PHOTOS")) |u| try realDownload(&f, "photos", u, ",\"images\":true,\"count\":2") else |_| {}
+    if (t.environ.getAlloc(a, "HARNESS_REAL_TALK")) |u| try realDownload(&f, "transcript", u, ",\"transcript\":true") else |_| {}
+    if (t.environ.getAlloc(a, "HARNESS_REAL_TALK_DE")) |u| try realDownload(&f, "transcript in German", u, ",\"transcript\":true,\"language\":\"de\"") else |_| {}
     if (t.environ.getAlloc(a, "HARNESS_REAL_LIVE")) |u| {
         // left out without live, and the answer says how to ask
         const o = try dl(&f, u, "");

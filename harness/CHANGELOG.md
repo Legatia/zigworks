@@ -326,6 +326,13 @@ under `harness-vVERSION`.
   once"), where they had its number, and a model call's has the model's name
   beside the provider's.
 
+### Transcripts of videos
+
+- `download` with `transcript: true` saves what is said in a video as
+  text with times, made of its subtitles, and shows it; the video itself
+  isn't fetched. `language` picks another language than the video's own.
+  It needs yt-dlp and a video that has subtitles (docs/tools.md).
+
 ### Household members
 
 - A message a household member forwards is outside text now, as one the

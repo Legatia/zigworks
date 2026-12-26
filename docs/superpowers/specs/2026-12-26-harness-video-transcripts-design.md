@@ -108,7 +108,8 @@ I/O, linear in the input.
   automatic ones: what a person wrote twice was said twice.
 - A new line at the first cue 30 s or more after the line's start, with
   its time (`[1:02:03]` from an hour on).
-- Limits: 8 MB of subtitles, 2 MB of text; past that the text ends with a
+- Limits: 8 MB of subtitles, just under 1 MB of text (what `read_file`
+  can read); past that the text ends with a
   line that says it was cut. A file without a single cue is an error, not
   an empty transcript.
 

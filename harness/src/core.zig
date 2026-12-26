@@ -28547,6 +28547,7 @@ const t = std.testing;
 // speech in the house (Home Assistant's voice agent): their own tests
 test {
     _ = @import("speech.zig");
+    _ = @import("subtitles.zig");
     _ = @import("objections.zig");
     _ = @import("promises.zig");
     _ = @import("order.zig");
