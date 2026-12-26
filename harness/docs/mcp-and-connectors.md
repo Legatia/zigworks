@@ -17,7 +17,7 @@ Servers start together with `harness run`, `chat` and `task run` and on
 the time to start and list its tools), each program in a folder of its own
 (`state/mcp/NAME`, never the workspace), with only PATH, HOME, LANG, TERM
 and its named secrets (`harness secret add github`; `/reload` picks up
-one added meanwhile). Their tools appear as `github__list_issues` and ask
+one added or changed meanwhile). Their tools appear as `github__list_issues` and ask
 by default; a 24 h grant covers that tool with any input; rules match
 `mcp github/list_issues *` (the server, the tool, then the whole input as
 JSON). The input is matched, shown to you and sent to the server in one

@@ -2689,7 +2689,8 @@ pub const Core = struct {
         c.startProxy();
         // the calendar's server may be new: read it again at the next tick
         c.diary.next_read.store(0, .release);
-        try c.log.write(.config, false, .{ .event = if (kept == null) "reload" else "mail token in use" });
+        // (of a renewed mail token startMcp says itself whether it is in use)
+        if (kept == null) try c.log.write(.config, false, .{ .event = "reload" });
         // the desk's settings may have changed
         c.desk_feed.push("facts", "");
         return "Settings reloaded.";
@@ -9066,6 +9067,7 @@ pub const Core = struct {
             note.print(a, "{s} ({d} tools)\n{s}{s}", .{ name, offer.tools.len, offer.notes, env_warn }) catch {};
             warn.appendSlice(a, offer.notes) catch {};
             c.log.write(.config, false, .{ .event = "mcp started", .server = name, .tools = offer.tools.len, .notes = offer.notes }) catch {};
+            if (kept != null and std.mem.eql(u8, name, "mail") and c.mailTokenGiven(a, st)) c.log.write(.config, false, .{ .event = "mail token in use" }) catch {};
         }
         // caps and budgets of before: read past, said
         const retired = mcp.retiredNote(a, cfgs) catch "";
@@ -9718,7 +9720,7 @@ pub const Core = struct {
     }
 
     /// Where the providers' keys come from: omnigate's read at start (as
-    /// in 0.3), the others read at start or, stored since, now.
+    /// in 0.3), the others from the store, at start and at a /reload.
     fn keyLookup(c: *Core) model.KeyLookup {
         return .{ .ctx = c, .get = providerKey };
     }
@@ -9736,14 +9738,14 @@ pub const Core = struct {
         return c.secretValue(a, secret);
     }
 
-    /// A stored secret for an MCP server or a provider: one read at start,
-    /// else from the store now (a secret added since, picked up by
-    /// /reload), which is then masked like the others. Null when none is
-    /// stored.
+    /// A stored secret for an MCP server or a provider: from the store
+    /// now (one added or changed since harness started, a mail sign-in's
+    /// renewed token), which is then masked like the others; the one read
+    /// at start only when the store has none or can't be read. Null when
+    /// none is stored.
     fn secretValue(c: *Core, a: std.mem.Allocator, name: []const u8) ?[]const u8 {
-        if (c.secrets.get(name)) |v| return v;
-        const st = c.store orelse return null;
-        const v = (st.get(c.io, a, name) catch null) orelse return null;
+        const st = c.store orelse return c.secrets.get(name);
+        const v = (st.get(c.io, a, name) catch null) orelse return c.secrets.get(name);
         // never handed to a server unless it is masked from now on
         c.masks.add(name, v) catch return null;
         return v;
@@ -17779,6 +17781,22 @@ pub const Core = struct {
         };
         defer c.gpa.free(kept);
         _ = c.restartMcp(kept) catch {};
+    }
+
+    /// Whether `st` was started with the mailboxes' secrets the store has now.
+    fn mailTokenGiven(c: *Core, a: std.mem.Allocator, st: *const McpStart) bool {
+        const store = c.store orelse return false;
+        var given = false;
+        for (st.cfg.secrets, st.values) |es, v| {
+            const token = for ([_][]const u8{ "mine", "butler" }) |box| {
+                if (std.mem.eql(u8, es.secret, mail_mod.tokenSecret(box))) break true;
+            } else false;
+            if (!token) continue;
+            const stored = (store.get(c.io, a, es.secret) catch null) orelse return false;
+            if (!std.mem.eql(u8, stored, v)) return false;
+            given = true;
+        }
+        return given;
     }
 
     const mail_token_pasted = "That looks like a password, not an address: I kept nothing of it. Delete that message, and store passwords in a terminal where harness runs: harness secret add mail-butler (or mail-mine).";
@@ -43757,6 +43775,72 @@ test "a_renewed_mail_token_is_owed_to_mailmcp_until_it_has_it" {
     try expectHas(try mailServerSecret(&f), last);
     // the renewals themselves say nothing in the chat
     try t.expectEqual(0, f.rec.count("/reload, when nothing is running"));
+}
+
+test "a_server_starts_with_the_secret_stored_now_not_the_one_read_at_harness_s_start" {
+    const oauth = @import("oauth.zig");
+    const fake = @import("fake.zig");
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    f.core.store = st;
+    f.e.server.mcp.setExpiresIn(3600);
+    try t.expectEqualStrings("", try f.core.command(a, try std.fmt.allocPrint(a, "/setup mail signin mine google mail-client http://127.0.0.1:{d}", .{f.e.server.port})));
+    try f.rec.waitFor("Open this link in a browser");
+    const said = try lineWith(&f, "/auth/authorize?");
+    const link = said[std.mem.indexOf(u8, said, "http://127.0.0.1").?..];
+    _ = try fake.browse(t.io, a, std.mem.trim(u8, link[0 .. std.mem.indexOfAny(u8, link, " \n") orelse link.len], " \n"), .{});
+    try f.rec.waitFor("Signed in to Google for your mailbox.");
+    const program = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[mail]\ncommand = \"{s}\" --mcp\nsecret = FAKE_SECRET:mail-mine\n", .{program}) });
+    // harness is started again: the token of now is read with the secrets
+    const old = try a.dupe(u8, (try st.get(t.io, a, "mail-mine")).?);
+    f.core.close();
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .named = &.{.{ .name = "mail-mine", .value = old }} });
+    f.core.attach(f.rec.channel());
+    f.core.store = st;
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try expectHas(try mailServerSecret(&f), old);
+    // an hour later: renewed, and mailmcp has the new one
+    var soon = (try oauth.load(t.io, a, st, "oauth-mail-mine")).?;
+    soon.expires_at = util.nowSeconds(t.io) + 120;
+    try oauth.save(t.io, t.allocator, st, "oauth-mail-mine", soon);
+    f.core.poller_on = true;
+    f.core.mail_tokens_next.store(0, .release);
+    try mailTokensTick(&f);
+    const fresh = (try st.get(t.io, a, "mail-mine")).?;
+    try t.expect(!std.mem.eql(u8, fresh, old));
+    try expectHas(try mailServerSecret(&f), fresh);
+    try t.expectEqual(1, std.mem.count(u8, try logText(&f), "\"event\":\"mail token in use\""));
+    // both are masked
+    try t.expect(for (try f.core.masks.snapshot(a)) |m| {
+        if (std.mem.eql(u8, m.value, old)) break true;
+    } else false);
+    try t.expect(for (try f.core.masks.snapshot(a)) |m| {
+        if (std.mem.eql(u8, m.value, fresh)) break true;
+    } else false);
+    // an app password stored anew (`harness secret add mail-mine`)
+    try st.put(t.io, "mail-mine", "app-password-of-now");
+    try t.expectEqualStrings("app-password-of-now", f.core.secretValue(a, "mail-mine").?);
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    // (what a server prints is masked by whoever asks it, not here)
+    try expectHas(try mailServerSecret(&f), "app-password-of-now");
+    // the store has none any more: the one read at the start
+    _ = try st.remove(t.io, "mail-mine");
+    try t.expectEqualStrings(old, f.core.secretValue(a, "mail-mine").?);
+    // mailmcp doesn't start with a renewed one: not said to be in use
+    soon = (try oauth.load(t.io, a, st, "oauth-mail-mine")).?;
+    soon.expires_at = util.nowSeconds(t.io) + 120;
+    try oauth.save(t.io, t.allocator, st, "oauth-mail-mine", soon);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = "[mail]\ncommand = /nowhere/mailmcp\nsecret = FAKE_SECRET:mail-mine\n" });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    f.core.mail_tokens_next.store(0, .release);
+    try mailTokensTick(&f);
+    try t.expect(!f.core.mail_token_owed.load(.acquire));
+    try t.expectEqual(2, std.mem.count(u8, try logText(&f), "\"event\":\"mail token renewed\""));
+    try t.expectEqual(1, std.mem.count(u8, try logText(&f), "\"event\":\"mail token in use\""));
 }
 
 test "what_a_setup_wrote_counts_as_told_once_its_answer_says_so" {

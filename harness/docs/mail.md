@@ -116,6 +116,8 @@ or Microsoft):
   minutes of its end is renewed with its refresh token. mailmcp reads its
   token at start, so the MCP servers start again with the new one, as soon
   as nothing runs; until then it is owed, across a restart of harness too.
+  An app password stored anew (`harness secret add mail-mine`) is used by
+  the next `/setup mail`, and by mailmcp after `/reload`.
   No settings file is read for it: one changed by hand waits for its
   `/reload`.
   A renewal the provider refuses is said once: "The sign-in for your
