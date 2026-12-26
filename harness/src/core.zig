@@ -1408,6 +1408,8 @@ pub const Core = struct {
     out_mutex: Io.Mutex,
     out_jobs: std.ArrayList(*Outgoing),
     out_n: u64,
+    /// How long one tick waits for it, all its posts together.
+    tick_wait_ms: u32,
     out_stop: bool,
     out_active: std.atomic.Value(u32),
     /// What it runs with (SHA-256 over its address and each served
@@ -1997,6 +1999,7 @@ pub const Core = struct {
         c.out_mutex = .init;
         c.out_jobs = .empty;
         c.out_n = 0;
+        c.tick_wait_ms = 15_000;
         c.out_stop = false;
         c.out_active = .init(0);
         c.proxy_key = @splat(0);
@@ -3065,6 +3068,10 @@ pub const Core = struct {
     threadlocal var on_out: bool = false;
     /// What this thread posts is urgent: it waits for nothing the desk left.
     threadlocal var urgent_now: bool = false;
+    /// This thread is the tick's: how long it still waits for what the desk
+    /// left (`tick_wait_ms`). Null: another thread, which waits until that
+    /// has gone.
+    threadlocal var tick_left: ?i64 = null;
     /// The desk's message this thread wrote last, and the last one it drew
     /// that the channel then did not take (`keepDelivery`); 0: none.
     threadlocal var drew: u64 = 0;
@@ -3250,9 +3257,15 @@ pub const Core = struct {
     }
 
     /// Before a post goes to `chat`: what the desk showed before it for
-    /// that chat goes there first. An urgent one waits for nothing.
+    /// that chat goes there first. An urgent one waits for nothing, and the
+    /// tick, which alerts and reminders depend on, only so long: then its
+    /// post goes ahead.
     fn outWait(c: *Core, chat: i64) void {
         if (on_out or urgent_now) return;
+        const from = Io.Clock.awake.now(c.io).toMilliseconds();
+        defer if (tick_left) |*ms| {
+            ms.* -= Io.Clock.awake.now(c.io).toMilliseconds() - from;
+        };
         var upto: ?u64 = null;
         while (true) {
             {
@@ -3264,6 +3277,7 @@ pub const Core = struct {
                     if (j.chat == chat and j.n <= n) break;
                 } else return;
             }
+            if (tick_left) |ms| if (Io.Clock.awake.now(c.io).toMilliseconds() - from >= ms) return;
             c.io.sleep(.fromMilliseconds(5), .awake) catch {};
         }
     }
@@ -11878,6 +11892,9 @@ pub const Core = struct {
     /// file is refreshed, changed settings are noticed.
     pub fn tick(c: *Core) void {
         const now_s = c.now();
+        const left_was = tick_left;
+        tick_left = c.tick_wait_ms;
+        defer tick_left = left_was;
         c.stopTick();
         c.deskTick();
         c.liveTick();
@@ -43718,9 +43735,13 @@ const Emergency = struct {
     }
 
     /// What is due now: the household told in turn (and the speakers),
-    /// then a fallback.
+    /// then a fallback. All of it is urgent, what the owner is told of a
+    /// member who can't be reached too.
     fn due(c: *Core, now_s: i64) void {
         if (c.chan == null) return;
+        const was_urgent = Core.urgent_now;
+        Core.urgent_now = true;
+        defer Core.urgent_now = was_urgent;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -58034,6 +58055,52 @@ fn waitLogs(f: *Fix, needle: []const u8, n: usize) !void {
         if (ms > 5000) return error.TestTimedOut;
         t.io.sleep(.fromMilliseconds(20), .awake) catch {};
     }
+}
+
+test "an_alert_s_next_step_waits_for_nothing_the_desk_left" {
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = off\n[butler]\nescalate = 5m ben, 10m anna\n", "", "");
+    defer f.deinit();
+    try joinMember(&f, "anna", 77);
+    const t0 = try leakAlert(&f, "urgent = yes\n");
+    try leakReads(&f, "wet");
+    try f.rec.waitFor("[leak] Water under the kitchen sink.");
+    var hang: Recorder.Hang = .{};
+    try hangingQueue(&f, &hang);
+    // the first can't be told, which the owner reads; the second can
+    const th = try std.Thread.spawn(.{}, tickAt, .{ &f, t0 + 600 });
+    const got = [_]anyerror!void{ f.rec.waitIn("main", "I couldn't tell ben about it"), f.rec.waitIn("anna", "Nobody has answered this yet: Water under the kitchen sink.") };
+    const waits = f.rec.count("/inbox: what waits for you") == 0;
+    hang.letGo();
+    th.join();
+    for (got) |x| try x;
+    try t.expect(waits);
+}
+
+test "the_tick_waits_so_long_only_for_what_the_desk_left" {
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = off\n", "", "");
+    defer f.deinit();
+    f.core.tick_wait_ms = 50;
+    f.core.fixed_now = util.parseIso("2099-03-05T12:00:00Z").?;
+    // a notice Telegram did not take: the tick's to send again
+    f.rec.setFail(error.ConnectionClosed);
+    f.core.notice(Core.upgrade_by, "lists", "The old list was moved to lists.", false);
+    f.rec.setFail(null);
+    var hang: Recorder.Hang = .{};
+    try hangingQueue(&f, &hang);
+    // another thread's line keeps its place, however long that takes
+    const other = try std.Thread.spawn(.{}, saysIn, .{ &f, "main", "A line of a run's." });
+    const th = try std.Thread.spawn(.{}, tickAt, .{ &f, util.parseIso("2099-03-05T12:02:00Z").? });
+    const got = f.rec.waitFor("The old list was moved to lists.");
+    const waits = f.rec.count("/inbox: what waits for you") == 0 and f.rec.count("A line of a run's.") == 0;
+    hang.letGo();
+    th.join();
+    other.join();
+    try got;
+    try t.expect(waits);
+    try t.expectEqual(1, f.rec.count("The old list was moved to lists."));
+    try t.expectEqual(1, f.rec.count("A line of a run's."));
 }
 
 test "a_stop_waits_for_the_one_call_that_is_going_and_logs_the_rest" {
