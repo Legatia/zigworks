@@ -1914,6 +1914,8 @@
   // says there stands clear of it
   var covered = 0;
   var src = "";
+  // the frame's new address, once this page took a new link
+  var from = "";
   function ours() {
     return !!frame && !frame.getAttribute("data-app");
   }
@@ -1943,6 +1945,7 @@
   function stoodAt() {
     var word = { ended: shut, place: appAt };
     if (covered) word.under = covered;
+    if (from) word.from = from;
     tellApp(word);
   }
   function hear(e) {
@@ -1987,9 +1990,14 @@
   function seek() {
     fetch("/desk/api/events?after=0&wait=0")
       .then(function (r) {
-        misses = 0;
-        if (old && !r.ok) link(SIGNED_OUT, true);
-        if (!old || !r.ok) return;
+        // (only a 401 says that there is no session; harness may fail at this too)
+        if (r.status === 401) {
+          misses = 0;
+          if (old) link(SIGNED_OUT, true);
+          return;
+        }
+        if (!r.ok) unanswered();
+        if (!old) return;
         return fetch(ours() ? location.pathname + location.search : "/desk/apps/inbox")
           .then(function (r) {
             return r.ok ? r.text() : "";
@@ -1997,13 +2005,16 @@
           .then(function (html) {
             var page = new DOMParser().parseFromString(html, "text/html");
             var now = page.body && page.body.getAttribute("data-api");
-            if (!old || !now || now === api) return;
+            if (!old) return;
+            if (!now || now === api) unanswered();
+            misses = 0;
             api = now;
             old = false;
             if (ours()) {
               src = page.querySelector("body > .under > iframe").getAttribute("src");
+              from = src.replace(/\?.*$/, "");
               shut = "";
-              if (spoke) tellApp({ ended: "", from: src.replace(/\?.*$/, "") });
+              if (spoke) tellApp({ ended: "", from: from });
               else reload();
             } else if (frame) offerReload("This app is from an earlier start of harness.");
             load();
@@ -2257,6 +2268,7 @@
         misses += 1;
         if (e.final && /^\/desk\//.test(location.pathname)) {
           old = true;
+          misses = 0;
           seek();
         } else if (misses > 1 || e.final) link(e.message || AWAY, e.final);
       });

@@ -196,6 +196,9 @@
           d = JSON.parse(t);
         } catch (_) {}
         if (r.ok && d && fits(d)) return d;
+        // (the link this page asks by ended with an earlier start of harness: the
+        // page around it says so, and from where after that)
+        if (r.status === 404 && d === null) away();
         var own = !r.ok && d && typeof d.error === "string" ? d.error : "";
         var e = new Error(own || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
         e.failed = r.status >= 500;
@@ -1698,8 +1701,9 @@
       if (said.place !== undefined) given(said.place);
     });
   function setShut(why, from) {
-    if (/^\/a\/[\w-]+\/$/.test(from)) base = from;
-    if (why === shut) return;
+    var to = /^\/a\/[\w-]+\/$/.test(from) ? from : base;
+    if (why === shut && to === base) return;
+    base = to;
     shut = why;
     // (what was said stays until there is an answer)
     if (!shut)

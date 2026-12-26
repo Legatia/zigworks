@@ -2489,7 +2489,7 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
         try expectHas(js, "var said = (e.source === win.parent && e.data) || {};");
         try expectHas(js, "if (/^(system|bright|dark)$/.test(said.theme)) document.documentElement.setAttribute(\"data-theme\", said.theme);");
         // and where harness's calls are after a new start: an address of harness's own, no other
-        try expectHas(js, "if (/^\\/a\\/[\\w-]+\\/$/.test(");
+        try expectHas(js, "var to = /^\\/a\\/[\\w-]+\\/$/.test(");
     }
     // that page says where the app stands to the frame of harness's own apps alone, and takes that frame's word alone
     try expectHas(shell_js, "return !!frame && !frame.getAttribute(\"data-app\");");

@@ -566,6 +566,9 @@
       d = JSON.parse(t);
     } catch (_) {}
     if (r.ok && d && objects(d.items)) return d;
+    // (the link this page asks by ended with an earlier start of harness: the
+    // page around it says so, and from where after that)
+    if (r.status === 404 && d === null) away();
     var own = !r.ok && d && typeof d.error === "string" ? d.error : "";
     var e = new Error(own || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
     // harness could not answer (a 5xx): its page's header reads the
@@ -655,10 +658,13 @@
       if (/^(system|bright|dark)$/.test(said.theme)) document.documentElement.setAttribute("data-theme", said.theme);
       // (its line lies over this page's foot, so high: `p.lost` in style.css)
       if (typeof said.under === "number" && said.under >= 0 && said.under < 1000) document.documentElement.style.setProperty("--under", said.under + "px");
-      if (typeof said.ended === "string" && said.ended !== shut) {
-        if (/^\/a\/[\w-]+\/$/.test(said.from)) base = said.from;
-        shut = said.ended;
-        poll();
+      if (typeof said.ended === "string") {
+        var to = /^\/a\/[\w-]+\/$/.test(said.from) ? said.from : base;
+        if (said.ended !== shut || to !== base) {
+          base = to;
+          shut = said.ended;
+          poll();
+        }
       }
       if (said.place !== undefined && win.parent !== win) win.parent.postMessage({ place: { at: "", state: null } }, location.origin);
     });

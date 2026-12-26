@@ -1080,7 +1080,7 @@ await check('shell.js: a read that fails leaves the items; from the second in a 
   let mode = 'ok';
   const p = await bar([approval(11), approval(12)], () => ({ took: 'taken', said: '' }));
   const read = p.answer;
-  p.answer = (url, opts) => { if (mode === 'down') throw new Error('gone'); if (mode === 'error') return { status: 500, body: { error: 'OutOfMemory' } }; if (mode === 'old') return { status: 404, body: 'This link is from an earlier start of harness. Ask for the app again.' }; return read(url, opts); };
+  p.answer = (url, opts) => { if (mode === 'down') throw new Error('gone'); if (mode === 'error') return { status: 500, body: { error: 'OutOfMemory' } }; if (mode === 'old' && url.startsWith('/desk/api/')) return { status: 401, body: { error: 'signed out' } }; if (mode === 'old') return { status: 404, body: 'This link is from an earlier start of harness. Ask for the app again.' }; return read(url, opts); };
   const lost = () => p.el('header').querySelector('.lost');
   mode = 'down';
   await p.poll();
@@ -1127,9 +1127,12 @@ await check('shell.js: a read that fails leaves the items; from the second in a 
 // (the apps join a line's facts with " ·" and a no-break space: the dot stays with what follows)
 const plain = (s) => String(s).replace(/\u00a0/g, ' ');
 const item = (id, status, extra = {}) => ({ id, kind: 'approval', by: 'schedule:bills', status, conversation: 'main', created: '2026-12-20T19:34:28Z', title: 'Pay it? ' + id, body: 'Pay it? ' + id + '\nThe invoice is 184.20 PLN.', choices: [{ key: 'allow', label: 'Pay' }, { key: 'deny', label: 'Not yet' }], answer: null, count: 1, ...extra });
+// what a link of an earlier start is answered with, whatever is asked
+const OLD_LINK = { status: 404, body: 'This link is from an earlier start of harness. Ask for the app again.' };
 async function inbox(items, more = {}, search = '', ctx = {}) {
   const state = { items, down: false, error: '', ...more };
-  const p = page(INBOX, false, () => {
+  const p = page(INBOX, false, (asked) => {
+    if (state.old && !asked.startsWith('/a/')) return OLD_LINK;
     if (state.down) throw new Error('gone');
     if (state.failing) return { status: 500, body: { error: 'OutOfMemory' } };
     if (state.error) return { status: 403, body: { error: state.error } };
@@ -1523,22 +1526,29 @@ await check("shell.js: where harness's own app stands is kept with this page's a
   eq(h.told.join() + JSON.stringify(r.win.history.state), JSON.stringify({ app: at }), 'an owner\'s app is neither told nor heard:');
 });
 
+// harness after it was stopped and started again, as such a page finds it. `st`: `session` ('none', 'new',
+// or an answer that is neither), `page` (the answer for the page's own address), `down`
+function restarted(p, st) {
+  const read = p.answer;
+  p.answer = (url, opts) => {
+    if (st.down) throw new Error('gone');
+    if (url.startsWith('/shell/')) return { status: 404, body: 'This link is from an earlier start of harness. Ask for the app again.' };
+    if (url.startsWith('/s/two/api/app/')) return { version: 3 };
+    if (url.startsWith('/s/two/api/')) return read(url, opts);
+    if (typeof st.session === 'object') return st.session;
+    if (st.session === 'none') return { status: 401, body: url.startsWith('/desk/api/') ? { error: 'signed out' } : 'Open the desk from the Gweyn Harness app.' };
+    if (url.startsWith('/desk/api/')) return { seq: 1, reset: true, events: [] };
+    return st.page || { status: 200, body: '<!doctype html><html><body data-api="/s/two/api/"><iframe sandbox="allow-scripts" src="/a/' + (url === '/desk/apps/log' ? 'two' : 'other') + '/?in=page&amp;view=" title="Log"></iframe></body></html>' };
+  };
+}
+
 await check('shell.js: signed out, the app is told so; signed in again elsewhere, the page finds back by itself, and its app with it', async () => {
   const at = { at: '#run-9', state: { words: '', typed: '', all: false } };
   for (const own of [true, false]) {
-    const f = frameOf(own ? {} : { 'data-app': 'notes', 'data-version': '3' }), p = await appPage(f), read = p.answer;
+    const f = frameOf(own ? {} : { 'data-app': 'notes', 'data-version': '3' }), p = await appPage(f), st = { session: 'none' };
     if (own) p.says(at);
     f.told.length = 0;
-    let session = 'none', down = false;
-    p.answer = (url, opts) => {
-      if (down) throw new Error('gone');
-      if (url.startsWith('/shell/')) return { status: 404, body: 'This link is from an earlier start of harness. Ask for the app again.' };
-      if (url.startsWith('/s/two/api/app/')) return { version: 3 };
-      if (url.startsWith('/s/two/api/')) return read(url, opts);
-      if (session === 'none') return { status: 401, body: url.startsWith('/desk/api/') ? { error: 'signed out' } : 'Open the desk from the Gweyn Harness app.' };
-      if (url.startsWith('/desk/api/')) return { seq: 1, reset: true, events: [] };
-      return { status: 200, body: '<!doctype html><html><body data-api="/s/two/api/"><iframe sandbox="allow-scripts" src="/a/' + (url === '/desk/apps/log' ? 'two' : 'other') + '/?in=page&amp;view=" title="Log"></iframe></body></html>' };
-    };
+    restarted(p, st);
     const name = own ? 'Log' : 'an owner\'s app';
     await p.poll();
     eq(p.lost(), 'Signed out. Open the desk from the Gweyn Harness app.', name + ', the header:');
@@ -1551,14 +1561,14 @@ await check('shell.js: signed out, the app is told so; signed in again elsewhere
     await p.poll();
     eq(p.fetched.slice(n).join(' '), '/desk/api/events?after=0&wait=0 /desk/api/events?after=0&wait=0', name + ', it asks whether there is a session, not its dead link:');
     // harness gone meanwhile: the header says that, and the app with it
-    down = true;
+    st.down = true;
     await p.poll();
     await p.poll();
     eq(p.lost() + ' ' + f.told.slice(-1), "harness isn't answering. Trying again… " + (own ? '{"ended":""}' : ''), name + ', gone:');
-    down = false;
+    st.down = false;
     await p.poll();
     eq(p.lost() + ' ' + f.told.slice(-1), 'Signed out. Open the desk from the Gweyn Harness app. ' + (own ? '{"ended":"signed out."}' : ''), name + ', there again:');
-    session = 'new';
+    st.session = 'new';
     await p.poll();
     eq(p.lost(), '', name + ', signed in again:');
     eq(p.rows().length, 1, name + ', the list is as it was:');
@@ -1572,6 +1582,58 @@ await check('shell.js: signed out, the app is told so; signed in again elsewhere
     p.fetched.length = 0;
     await p.poll();
     eq(p.fetched[0], '/s/two/api/inbox', name + ', and it goes on with the new link:');
+  }
+});
+
+await check('shell.js: the app gets its new address also where it was never told "signed out.", and as it asks or is loaded after that', async () => {
+  const at = { at: '#run-9', state: { words: '', typed: '', all: false } };
+  // the owner signed in again before this page asked (it was out of view)
+  const f = frameOf(), p = await appPage(f);
+  p.says(at);
+  f.told.length = 0;
+  restarted(p, { session: 'new' });
+  await p.poll();
+  eq(f.told.join() + ' ' + p.lost(), '{"ended":"","from":"/a/two/"} ', 'at the first poll:');
+  // a page that came into the frame as that was said had no listener yet
+  f.told.length = 0;
+  f.load();
+  p.says(null);
+  eq([...new Set(f.told)].join(), JSON.stringify({ ended: '', place: at, from: '/a/two/' }), 'said again as it is loaded, and as it asks:');
+  // signed out, then harness gone, and a session as it is there again
+  const g = frameOf(), q = await appPage(g), st = { session: 'none' };
+  q.says(at);
+  restarted(q, st);
+  await q.poll();
+  st.down = true;
+  await q.poll();
+  await q.poll();
+  g.told.length = 0;
+  Object.assign(st, { session: 'new', down: false });
+  await q.poll();
+  eq(g.told.join() + ' ' + q.lost(), '{"ended":"","from":"/a/two/"} ', 'after harness was away:');
+});
+
+await check('shell.js: "Signed out" is said where there is no session, not of another answer', async () => {
+  for (const no of [{ status: 404, body: { error: 'not here' } }, { status: 500, body: { error: 'harness could not answer (OutOfMemory).' } }]) {
+    const f = frameOf(), p = await appPage(f), st = { session: no };
+    p.says({ at: '', state: null });
+    f.told.length = 0;
+    restarted(p, st);
+    await p.poll();
+    eq(p.lost() + f.told.join(), '', no.status + ', at first nothing is said:');
+    await p.poll();
+    eq(p.lost() + f.told.join(), "harness isn't answering. Trying again…", no.status + ', then what every page says:');
+    st.session = 'none';
+    await p.poll();
+    eq(p.lost() + ' ' + f.told.join(), 'Signed out. Open the desk from the Gweyn Harness app. {"ended":"signed out."}', no.status + ', no session:');
+    // a session, and an answer for this page that isn't one
+    Object.assign(st, { session: 'new', page: no });
+    await p.poll();
+    await p.poll();
+    eq(p.lost() + ' ' + f.told.slice(-1), "harness isn't answering. Trying again… {\"ended\":\"\"}", no.status + ', for the page itself:');
+    delete st.page;
+    await p.poll();
+    eq(p.lost() + ' ' + f.told.slice(-1), ' {"ended":"","from":"/a/two/"}', no.status + ', there:');
   }
 });
 
@@ -2462,6 +2524,7 @@ async function log(more = {}, hash = '', win = null) {
   const p = page(LOG, false, (asked) => {
     // (harness started again gives the page another address)
     const url = asked.replace(/^\/a\/\w+\//, '');
+    if (st.old && url === asked) return OLD_LINK;
     if (st.down || (st.off && st.off.test(url))) throw new Error('gone');
     if (st.error) return { status: 500, body: { error: st.error } };
     if (url.startsWith('api/log/runs')) return { runs: st.runs, utc_offset: 0, utc_changes: st.changes, conversations: [{ name: 'main', title: 'Main' }, { name: 'house-search', title: 'House search' }] };
@@ -3837,6 +3900,47 @@ await check('inbox/app.js: signed out it asks no more, and goes on from where ha
   page.say({ ended: '', from: '/a/two/' });
   await p.settle();
   eq(p.fetched.slice(n).join(), '/a/two/api/inbox?state=all', 'at once from there:');
+});
+
+await check("log/app.js, files/app.js, inbox/app.js: a new address that comes with nothing before it counts, and what waits is asked there at once", async () => {
+  const of = {
+    log: async (win) => { const p = await log({ down: true }, '', win); p.back = () => { p.st.down = false; }; return p; },
+    files: async (win) => { const tree = { '': { gone: true } }, p = await files(tree, win); p.back = () => { tree[''] = folder(['a.txt', 6]); }; return p; },
+    inbox: async (win) => { const p = await inbox([item(10, 'open')], {}, '', { window: win, location: win.location }); p.back = () => {}; return p; },
+  };
+  const first = { log: '/a/two/api/log/runs?', files: '/a/two/api/files?path=', inbox: '/a/two/api/inbox?state=all' };
+  for (const app of Object.keys(of)) {
+    const win = framed(), page = inPage(win), p = await of[app](win);
+    p.back();
+    const n = p.fetched.length;
+    page.say({ ended: '', from: '/a/two/' });
+    await p.settle();
+    eq(String(p.fetched[n]).startsWith(first[app]), true, app + ' asks there at once (' + p.fetched[n] + '):');
+    const m = p.fetched.length;
+    page.say({ ended: '', from: '/a/two/' });
+    await p.settle();
+    eq(p.fetched.length - m, 0, app + ', the same said again asks nothing:');
+  }
+});
+
+await check("log/app.js, files/app.js, inbox/app.js: what the old link was asked in vain is asked on, and the page round it says why", async () => {
+  const files_ = async (win) => { const tree = { '': folder(['a.txt', 6]), 'a.txt': { raw: OLD_LINK } }, p = await files(tree, win); await p.open('a.txt'); p.back = () => { tree['a.txt'] = { kind: 'file', size: 6, text: 'bytes\n' }; }; return p; };
+  for (const [app, what, open, id] of [
+    ['log', "The log didn't load", (win) => log({ old: true }, '', win), 'runsState'],
+    ['files', 'Not shown', files_, 'state'],
+    ['inbox', "The items didn't load", (win) => inbox([item(10, 'open')], { old: true }, '', { window: win, location: win.location }), 'state'],
+  ]) {
+    const win = framed(), page = inPage(win), p = await open(win), says = () => plain(p.el(id).textContent);
+    eq(says(), what + ": harness isn't answering. Trying again…", app + ':');
+    page.say({ ended: 'signed out.' });
+    await p.settle();
+    eq(says(), what + ': signed out.', app + ', signed out:');
+    if (p.back) p.back();
+    const n = p.fetched.length;
+    page.say({ ended: '', from: '/a/two/' });
+    await p.settle();
+    eq(p.fetched.length > n && !says().includes(what), true, app + ', signed in again (' + says() + '):');
+  }
 });
 
 await check("log/app.js, inbox/app.js: what they say at the foot stands above harness's page's line", async () => {
