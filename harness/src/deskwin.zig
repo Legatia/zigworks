@@ -425,19 +425,11 @@ pub const History = struct {
         return null;
     }
 
-    /// Message `id` is an item's line in main (`Msg.line`).
-    pub fn isLine(h: *History, id: u64) void {
-        h.mutex.lockUncancelable(h.io);
-        defer h.mutex.unlock(h.io);
-        for (h.convs.items) |c| for (c.msgs.items) |*m| if (id != 0 and m.id == id) {
-            m.line = m.text.len;
-        };
-    }
-
     /// Item `item` closed: every message that shows it, copied into `a` as
     /// it reads now: its line in main with `outcome` under it, any other
-    /// `whole` ("": as it was).
-    pub fn closed(h: *History, a: std.mem.Allocator, item: u64, whole: []const u8, outcome: []const u8) ![]const Found {
+    /// `whole` ("": as it was). `answered`: what a channel had of it is of
+    /// no use any more, and is not said.
+    pub fn closed(h: *History, a: std.mem.Allocator, item: u64, whole: []const u8, outcome: []const u8, answered: bool) ![]const Found {
         var out: std.ArrayList(Found) = .empty;
         h.mutex.lockUncancelable(h.io);
         defer h.mutex.unlock(h.io);
@@ -450,8 +442,7 @@ pub const History = struct {
             m.text = own;
             freeButtons(h.gpa, m.buttons);
             m.buttons = &.{};
-            // (answered, whatever a channel had of it)
-            m.note = .{};
+            if (answered) m.note = .{};
             try out.append(a, .{ .conv = try a.dupe(u8, c.name), .msg = try copyMsg(a, m.*) });
         };
         return out.items;
@@ -470,10 +461,11 @@ pub const History = struct {
 
     /// What a channel did with a message (`Msg.note`).
     pub const Went = union(enum) {
-        /// It did not take it. One kept as an item keeps its note: that
+        /// It did not take it. One harness sends again keeps its note: that
         /// was one more try.
         lost: struct { to: []const u8, answer: bool },
-        /// Kept as inbox item `item`; `again`: harness sends it again.
+        /// Kept, as inbox item `item` (0: elsewhere); `again`: harness
+        /// sends it again.
         kept: struct { item: u64, again: bool },
         /// It got through.
         through,
@@ -493,7 +485,7 @@ pub const History = struct {
             }) continue;
             const was = m.note;
             switch (how) {
-                .lost => |l| if (was.kept == 0) {
+                .lost => |l| if (was.kept == 0 and was.state != .yet) {
                     m.note = .{ .state = .lost, .to = l.to, .answer = l.answer };
                 },
                 .kept => |k| {

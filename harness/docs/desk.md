@@ -135,6 +135,10 @@ not delivered to Telegram yet." while harness still sends it again, and
 out, or waiting for you in the inbox. Its card under Needs you says the
 same. Once it got through, the line goes. The answer to a command is not
 sent again.
+A question Telegram didn't take says "Not delivered to Telegram.". With a
+desk page open it waits for your answer there, as long as any other
+question; with none open its call is not allowed, at once. An answer given
+on the desk counts whatever Telegram does with the question.
 What you type there is your turn, as if typed in Telegram; Telegram gets a
 quiet "You, on the desk: …" first, so the phone's thread reads right
 (`[desk] echo = off` turns that off). Enter sends and Shift+Enter starts a

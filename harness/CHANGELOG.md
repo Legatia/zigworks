@@ -83,6 +83,13 @@ under `harness-vVERSION`.
   "The answer was not delivered to Telegram." So does its card under Needs
   you. `/inbox` typed on the desk had no answer there at all until Telegram
   had taken it. Dropped, it says so at once; it did after a restart.
+- A question Telegram didn't take is answered on the desk, where it says "Not
+  delivered to Telegram.": with a desk page open the run waits for you. It
+  went on without an answer at once, also when you had just answered it on
+  the desk.
+- `/trigger`, a change of the settings and the desk no longer wait while
+  Telegram takes its time with a notice, a promise past its time or a paused
+  goal.
 - A message that answered an open question (it denies the call, the agent
   goes on with your words) stays in the desk's chat after a restart, and
   `/history` finds it. It was gone. In a private conversation its words were
