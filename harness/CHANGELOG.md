@@ -109,6 +109,8 @@ under `harness-vVERSION`.
   found at the next start, by the files' times, and Undo takes them back. It
   said "Too old to undo". Where that can't be known any more it says "Can't be
   undone: harness stopped before it kept what the run changed."
+- A conversation that begins in Telegram or another channel is listed on an
+  open desk at once, with its dot. It came with the next reload.
 - A schedule's or trigger's line at a limit or an error that is sent later
   still says what the run changed.
 - After a restart the desk's chat says how to undo a run ("Changed 1 file in

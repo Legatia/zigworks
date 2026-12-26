@@ -7,6 +7,7 @@ const std = @import("std");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
 const agents = @import("agents.zig");
+const deskwin = @import("deskwin.zig");
 const Io = std.Io;
 
 pub const max_name = 32;
@@ -215,6 +216,8 @@ pub const List = struct {
     /// Conversations read whose names start with `acp-`, made before
     /// that was a session's alone: kept.
     kept_reserved: u32 = 0,
+    /// The desk's feed: an open page is told of each change written.
+    feed: ?*deskwin.Feed = null,
 
     pub fn init(gpa: std.mem.Allocator, io: Io, path: []const u8) List {
         return .{ .gpa = gpa, .io = io, .path = path };
@@ -329,6 +332,7 @@ pub const List = struct {
             try out.appendSlice(l.gpa, "}\n");
         }
         try util.writeReplace(l.io, l.path, out.items);
+        if (l.feed) |f| f.push("topics", "");
     }
 
     pub fn find(l: *const List, name: []const u8) ?*Entry {

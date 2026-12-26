@@ -1910,6 +1910,7 @@ pub const Core = struct {
         c.switches = .{};
         c.loadSwitches();
         c.convs = .init(gpa, io, c.paths.conversations);
+        c.convs.feed = &c.desk_feed;
         errdefer c.convs.deinit();
         try c.convs.load();
         if (c.convs.kept_reserved > 0) c.log.write(.config, false, .{ .event = "conversations named acp- kept (new names can't start so: an editor's session's)", .count = c.convs.kept_reserved }) catch {};
@@ -55554,6 +55555,39 @@ test "an_urgent_alert_turns_the_desk_urgent_until_someone_is_on_it" {
     try expectHas(barCall(&f, .GET, "inbox", "").body, ",\"alerts\":0,\"theme\":");
     try t.expect(std.mem.endsWith(u8, appCall(&f, "inbox", .GET, "inbox", "state=all", "").body, ",\"alerts\":0}"));
     try expectHas(deskCall(&f, .GET, "events", try std.fmt.allocPrint(a, "after={d}&wait=0", .{mid}), "").body, "\"type\":\"facts\"");
+}
+
+test "desk_hears_at_once_of_a_new_conversation" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const Ev = struct {
+        fn since(x: *Fix, from: u64) ![]const u8 {
+            return deskCall(x, .GET, "events", try std.fmt.allocPrint(x.e.arena.allocator(), "after={d}&wait=0", .{from}), "").body;
+        }
+    };
+    // one begun in Telegram: the desk is told before its first message comes
+    var from = f.core.desk_feed.last();
+    try f.e.script(1, model.textReply("Two flats."));
+    try f.core.startWorker();
+    try f.core.handleIncoming(inTopic(5003, "House search", "Any news?"));
+    try f.rec.waitIn("house-search", "Two flats.");
+    waitIdle(f.core);
+    const got = try Ev.since(&f, from);
+    const told = std.mem.indexOf(u8, got, "\"type\":\"topics\"") orelse return error.TestUnexpectedResult;
+    try t.expect(told < (std.mem.indexOf(u8, got, "\"conv\":\"house-search\"") orelse return error.TestUnexpectedResult));
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "{\"name\":\"house-search\",\"title\":\"house-search\",\"topic\":true,\"private\":false,\"news\":true");
+    // from another channel, renamed, and removed
+    from = f.core.desk_feed.last();
+    _ = try f.core.ownChatConv(a, .whatsapp, 48600, "whatsapp");
+    try expectHas(try Ev.since(&f, from), "\"type\":\"topics\"");
+    from = f.core.desk_feed.last();
+    _ = try f.core.command(a, "/conversation rename house-search flats");
+    try expectHas(try Ev.since(&f, from), "\"type\":\"topics\"");
+    from = f.core.desk_feed.last();
+    _ = try f.core.command(a, "/conversation rm flats");
+    try expectHas(try Ev.since(&f, from), "\"type\":\"topics\"");
 }
 
 test "a_token_typed_on_the_desk_is_not_echoed_to_telegram" {

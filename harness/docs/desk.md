@@ -240,7 +240,8 @@ harness can't save that, it stays closed on this page and the desk says
 is open again.
 
 **Needs you** lists every open item, urgent ones first, then the oldest;
-**Conversations** has a dot for news since you last opened one on the desk
+**Conversations** lists a new one as soon as it begins, on whatever channel.
+It has a dot for news since you last opened one on the desk
 (`state/desk-seen`); **Lately** is the topics' cards' own lines.
 
 **Settings** (the sliders) has six tabs:
