@@ -30179,7 +30179,7 @@ test "the_log_says_how_many_files_of_a_message_arrived" {
     const sends = try sendLines(&f);
     // (these fields, in this form, are what test-app-pages.mjs gives the Log app)
     try expectHas(sends[0], "\"text\":\"Here are the quotes.\",\"after\":null,\"files\":\"a.pdf, b.pdf, c.pdf\",\"files_sent\":1,\"files_total\":3,\"buttons\":null,\"final\":false,\"implicit\":false,\"delivered\":false,");
-    try expectHas(sends[0], "\"parts\":1,\"why\":\"b.pdf was not delivered (TelegramRefused)\"");
+    try expectHas(sends[0], "\"parts\":1,\"rest\":null,\"why\":\"b.pdf was not delivered (TelegramRefused)\"");
     try expectHas(sends[1], "\"files\":\"b.pdf\",\"files_sent\":0,\"files_total\":1,");
     // one that arrived whole needs no count
     try expectHas(sends[2], "\"files\":\"c.pdf\",\"files_sent\":null,\"files_total\":null,");
