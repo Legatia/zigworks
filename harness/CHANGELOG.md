@@ -100,8 +100,8 @@ under `harness-vVERSION`.
   Routerkennwort?") is answered on its card only.
 - What the desk's message field sends does what the line over it said, or
   nothing: words for a question that closed in the meantime, or sent as an
-  approval opened, are back in the field ("Not sent: a question opened just
-  now. Read it first."). They were a message, or denied the approval unseen.
+  approval opened, are back in the field ("Not sent: a question waits
+  here. Read it first."). They were a message, or denied the approval unseen.
 - A message sent on the desk while a run waits for your answer says so:
   "Queued until you answer “Which colour?”; /stop cancels the current turn."
 - A conversation with news and nothing next says "New since you looked" on

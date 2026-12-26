@@ -226,7 +226,7 @@ What is sent does what that line said, or nothing. When the question closed
 in the meantime, or an approval opened just before you sent, the words are
 back in the field with the reason: "Not sent: that question is closed.",
 "Not sent: another question waits too. Answer it on its card.", "Not sent: a
-question opened just now. Read it first." Words whose reply was lost, sent
+question waits here. Read it first." Words whose reply was lost, sent
 again, are still for the question they were for. An app or another page
 names what its words are for with `POST send`: `answers` or `denies` (the
 item's number) and `created` (its time). Without them they are a message,

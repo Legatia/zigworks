@@ -23969,7 +23969,7 @@ pub const Core = struct {
             if (it.inWordsOnly()) questions += 1;
         }
         const named = switch (words) {
-            .message => return if (calls == 1) "a question opened just now. Read it first." else null,
+            .message => return if (calls == 1) "a question waits here. Read it first." else null,
             .answers, .denies => |n| n,
         };
         const it = c.inbox.find(named.id) orelse return question_closed;
@@ -56912,7 +56912,7 @@ test "the_desks_words_deny_only_the_call_their_page_named" {
     const one = try openApproval(&f, "main");
     const created = try deskCreated(&f, one);
     // it opened after the page last looked: nothing is denied by words that weren't for it
-    try deskRefuses(&f, "", 0, "", "wordsA", "\"error\":\"a question opened just now. Read it first.\"");
+    try deskRefuses(&f, "", 0, "", "wordsA", "\"error\":\"a question waits here. Read it first.\"");
     try deskRefuses(&f, "denies", one, "2026-01-02T03:04:05Z", "wordsB", "\"error\":\"that question is closed\"");
     try deskRefuses(&f, "denies", 77, created, "wordsC", "\"error\":\"that question is closed\"");
     // a question in words is no call to deny
