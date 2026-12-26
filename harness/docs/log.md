@@ -94,7 +94,11 @@ definition and who started it), `snapshot skipped` (folder, why, when
 and the run's rid; both have the run's `conversation`, and a helper's the
 `parent`, the run it worked for),
 `restore` (folder, id, the id that undoes it, files written and
-deleted), `undo` (run, folders, files put back, files left), `cut off` (at the
+deleted), `undo` (the `run`, its `folders`, and how many files were put back:
+`undone`; were changed since: `left`; have content no snapshot keeps: `kept`;
+were as before the run `already`; could not be put back: `failed`; `why` names
+the folders nothing was undone in, each with the reason; what is 0 isn't
+there), `cut off` (at the
 first start after harness was killed, or the first that finds files in the
 folder: the run it cut off, the folder, the
 run's "before" there, whether the files `differ` from it, are the `same`, or

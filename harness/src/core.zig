@@ -23787,7 +23787,7 @@ pub const Core = struct {
         fn read(u: *RunSnaps, v: std.json.Value, ev: []const u8) void {
             const eql = std.mem.eql;
             if (eql(u8, ev, "start")) u.old = u.list.items.len;
-            if (eql(u8, ev, "undo") and Unanswered.num(v, "undone") > 0 and Unanswered.num(v, "left") == 0) u.gone.append(u.a, std.math.cast(u64, Unanswered.num(v, "run")) orelse return) catch {};
+            if (eql(u8, ev, "undo") and Unanswered.num(v, "undone") > 0 and Unanswered.num(v, "left") + Unanswered.num(v, "kept") + Unanswered.num(v, "failed") == 0) u.gone.append(u.a, std.math.cast(u64, Unanswered.num(v, "run")) orelse return) catch {};
             const folder = jv.str(jv.get(v, "folder")) orelse return;
             if (eql(u8, ev, "snapshot")) {
                 const when = jv.str(jv.get(v, "when")) orelse return;
@@ -33970,7 +33970,7 @@ test "the_undo_button_needs_the_right_hmac_and_the_owner" {
     try t.expect(isIn(&f, notes, "old.md"));
     const want = try std.fmt.allocPrint(a, "EDIT {d}: Wrote a.\n\nChanged 1 file in notes/.\n\nUndid run {d}: removed notes/a.md.\n/restore notes 3 takes the undo back.", .{ u.msg, u.rid });
     try t.expectEqual(1, f.rec.count(want));
-    try t.expect(std.mem.indexOf(u8, try logText(&f), try std.fmt.allocPrint(a, "\"kind\":\"files\",\"event\":\"undo\",\"run\":{d},\"folders\":\"notes\",\"undone\":1,\"left\":0", .{u.rid})) != null);
+    try t.expect(std.mem.indexOf(u8, try logText(&f), try std.fmt.allocPrint(a, "\"kind\":\"files\",\"event\":\"undo\",\"run\":{d},\"folders\":\"notes\",\"undone\":1,\"prev\":", .{u.rid})) != null);
     // pressed again: undone already
     f.core.handleCallbackText(42, 42, 0, u.msg, u.data, text);
     const again = try std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{u.rid});
@@ -58314,6 +58314,36 @@ test "undo_doesn_t_pass_over_a_run_that_was_cut_off" {
     try t.expect(isIn(&f, notes, "a.md") and !isIn(&f, notes, "b.md"));
     try expectHas(try f.core.commandIn(a, "main", "/undo"), undid);
     try t.expect(!isIn(&f, notes, "a.md"));
+}
+
+test "a_run_taken_back_in_part_is_still_named_as_the_one_before" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, try writesNote(&f, "b"));
+    try f.e.script(3, model.textReply("Did both."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "Did both.");
+    turnsDone(&f);
+    const one = try changedRun(&f, "main");
+    // one of its files is left out of snapshots since
+    _ = try withNotes(&f, "[notes]\nsnapshots = on\nskip = b.md\n");
+    try reopenAlone(&f, null);
+    const undo_one = try std.fmt.allocPrint(a, "/undo {d}", .{one});
+    try expectHas(try f.core.command(a, undo_one), "removed notes/a.md.\nLeft as it is: notes/b.md (left out by skip now).");
+    _ = try killedWriting(&f, 2, 4, "c");
+    const before = try std.fmt.allocPrint(a, "\n/undo {d} takes back the run before it.", .{one});
+    try expectHas(try f.core.commandIn(a, "main", "/undo"), before);
+    // in snapshots again, it is taken back too, and the run named no more
+    _ = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try reopenAlone(&f, null);
+    try expectHas(try f.core.command(a, undo_one), "removed notes/b.md.");
+    try t.expect(!isIn(&f, notes, "a.md") and !isIn(&f, notes, "b.md"));
+    try expectLacks(try f.core.commandIn(a, "main", "/undo"), "takes back the run before it");
 }
 
 test "undo_passes_over_a_run_cut_off_that_changed_nothing_or_has_a_newer_one" {

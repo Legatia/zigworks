@@ -163,6 +163,9 @@ under `harness-vVERSION`.
   by skip now)." Its content of today was in no snapshot, so the restore
   couldn't be undone for it. Undo leaves such a file as it is too. A database
   goes back with its `-wal` file, or both stay.
+- An undo's line in the log says too how many files were undone already, have no
+  copy kept or could not be put back, and why a folder was not undone. A number
+  that is 0 isn't in it.
 - A run that no snapshot could be taken before says so: "Can't be undone: no
   snapshot was taken before the run (over 20000 files)."; after a kill the
   desk's chat says where it may have changed files. `/undo` said "too old

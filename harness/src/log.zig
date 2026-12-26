@@ -169,7 +169,8 @@ pub const Log = struct {
     }
 
     /// Appends one line. `fields` is a struct of strings, integers, bools
-    /// and optionals. When `private`, string fields other than the labels
+    /// and optionals: one that is null is written as null, or left out when
+    /// the struct has a `leave_out_null`. When `private`, string fields other than the labels
     /// (`tool`, `decision`, `why`, `run`, `conversation`, `by`, `agent`,
     /// `to`, `event`, `instance`, `step`) are stored as their size and
     /// keyed hash only, and `why` has none of the owner's words
@@ -231,8 +232,12 @@ pub const Log = struct {
             if (tg.queued != 0) try line.print(gpa, ",\"queued\":{d}", .{tg.queued});
         }
         inline for (info.field_names) |name| {
-            try line.print(gpa, ",\"{s}\":", .{name});
-            try value(&line, gpa, name, @field(fields, name), ctx);
+            const v = @field(fields, name);
+            const there = if (@hasDecl(T, "leave_out_null") and @typeInfo(@TypeOf(v)) == .optional) v != null else true;
+            if (there) {
+                try line.print(gpa, ",\"{s}\":", .{name});
+                try value(&line, gpa, name, v, ctx);
+            }
         }
         // a gate line's outside text: where it came from, never the text
         if (tag) |tg| if (tg.outside.len > 0) {
@@ -467,6 +472,28 @@ test "lines_chain_and_verify" {
     try t.expect(std.mem.indexOf(u8, text, "\"seq\":1,") != null);
     try t.expect(std.mem.indexOf(u8, text, "\"arg\":\"ls -l\"") != null);
     try t.expect(std.mem.indexOf(u8, text, "\"note\":null") != null);
+}
+
+test "a_line_can_leave_out_what_is_null" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const path = try tmpPath(&tmp, arena.allocator());
+    var l = try Log.open(t.allocator, t.io, path);
+    const Line = struct {
+        event: []const u8,
+        n: ?usize = null,
+        why: ?[]const u8 = null,
+
+        pub const leave_out_null = {};
+    };
+    try l.write(.files, false, Line{ .event = "a", .n = 2 });
+    try l.write(.files, false, Line{ .event = "b", .why = "because" });
+    l.close();
+    const text = try Io.Dir.cwd().readFileAlloc(t.io, path, arena.allocator(), .unlimited);
+    for ([_][]const u8{ "\"event\":\"a\",\"n\":2,\"prev\":", "\"event\":\"b\",\"why\":\"because\",\"prev\":" }) |want| try t.expect(std.mem.indexOf(u8, text, want) != null);
+    try t.expectEqual(null, (try verify(t.io, path)).broken_at);
 }
 
 test "a_runs_lines_carry_its_id_and_its_first_line_says_who_started_it" {

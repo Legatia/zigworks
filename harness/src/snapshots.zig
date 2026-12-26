@@ -503,8 +503,12 @@ pub const Store = struct {
         var pruned: std.ArrayList([]const u8) = .empty;
         var cut: std.ArrayList(Cut) = .empty;
         var seen: std.ArrayList([]const u8) = .empty;
+        var line: UndoLine = .{ .run = rid };
         var undone: usize = 0;
         var left: usize = 0;
+        var kept: usize = 0;
+        var failed: usize = 0;
+        var why: std.ArrayList(u8) = .empty;
         for (pairs) |p| {
             const fdir = try s.folderDir(arena, p.name);
             const b: ?Snap = if (p.before) |id| s.load(arena, fdir, id) catch null else null;
@@ -516,15 +520,49 @@ pub const Store = struct {
             }
             const uf = (try s.undoFolder(arena, rid, workspace, f, p.name, b.?, af.?, &out.already)) orelse continue;
             undone += uf.undone.len;
-            left += uf.left.len + keptFiles(uf.kept);
+            left += uf.left.len;
+            kept += keptFiles(uf.kept);
+            failed += uf.failed.len;
+            if (uf.refused) |w| try notUndone(&why, arena, p.name, w);
             try done.append(arena, uf);
             try seen.append(arena, p.name);
         }
         out.folders = done.items;
         out.pruned = pruned.items;
         out.cut = cut.items;
-        if (out.found) s.logLine(.{ .event = "undo", .run = rid, .folders = try std.mem.join(arena, ", ", seen.items), .undone = undone, .left = left });
+        // (why there is no "after" is not known here: `Cut.why`)
+        for (pruned.items) |n| try notUndone(&why, arena, n, "its snapshots were pruned");
+        for (cut.items) |x| try notUndone(&why, arena, x.name, "no snapshot was taken after the run");
+        if (seen.items.len > 0) line.folders = try std.mem.join(arena, ", ", seen.items);
+        for ([_]*?usize{ &line.undone, &line.left, &line.kept, &line.already, &line.failed }, [_]usize{ undone, left, kept, out.already, failed }) |to, n| {
+            if (n > 0) to.* = n;
+        }
+        if (why.items.len > 0) line.why = why.items;
+        if (out.found) s.logLine(line);
         return out;
+    }
+
+    /// An undo's line in the log; what is 0 or empty isn't in it.
+    const UndoLine = struct {
+        event: []const u8 = "undo",
+        run: u64,
+        folders: ?[]const u8 = null,
+        /// The files put back; those changed since; those left because no
+        /// snapshot holds what is there now (`UndoFolder.kept`); those that
+        /// were as before the run already; those that couldn't be put back.
+        undone: ?usize = null,
+        left: ?usize = null,
+        kept: ?usize = null,
+        already: ?usize = null,
+        failed: ?usize = null,
+        /// The folders nothing was undone in, each with harness's reason.
+        why: ?[]const u8 = null,
+
+        pub const leave_out_null = {};
+    };
+
+    fn notUndone(why: *std.ArrayList(u8), arena: std.mem.Allocator, name: []const u8, reason: []const u8) !void {
+        try why.print(arena, "{s}{s}: {s}", .{ if (why.items.len > 0) "; " else "", if (std.mem.eql(u8, name, "/")) "the workspace" else name, reason });
     }
 
     /// The undo of one folder the run snapshotted; null when the run
@@ -2280,13 +2318,14 @@ test "undo_takes_back_only_that_runs_changes" {
     try t.expectEqual(.hand, last.when);
     try t.expectEqualStrings("before undoing run 41", last.label);
     try t.expectEqualStrings("owner", last.by);
-    try expectHas(try f.logText(), try std.fmt.allocPrint(a, "\"event\":\"undo\",\"run\":41,\"folders\":\"src\",\"undone\":{d},\"left\":0", .{uf.undone.len}));
+    try expectHas(try f.logText(), try std.fmt.allocPrint(a, "\"event\":\"undo\",\"run\":41,\"folders\":\"src\",\"undone\":{d},\"prev\":", .{uf.undone.len}));
     // again: undone already, and nothing is snapshotted for it
     const again = try f.store.undo(a, 41, f.root, null);
     try t.expect(again.found);
     try t.expectEqual(uf.undone.len, again.already);
     try t.expectEqual(0, again.folders[0].undone.len);
     try t.expectEqual(0, again.folders[0].snapshot);
+    try expectHas(try f.logText(), try std.fmt.allocPrint(a, "\"event\":\"undo\",\"run\":41,\"folders\":\"src\",\"already\":{d},\"prev\":", .{again.already}));
     try t.expectEqual(infos.len, (try f.store.list(a, "src")).len);
     // a helper's own number finds nothing: its changes are its run's
     try t.expect(!(try f.store.undo(a, 44, f.root, null)).found);
@@ -2319,7 +2358,7 @@ test "a_file_changed_since_is_left_and_listed" {
     try t.expectEqualStrings("3, by hand", try f.get("b.md"));
     try t.expectEqualStrings("made again by hand", try f.get("r.md"));
     try t.expect(f.gone("src/m.md"));
-    try expectHas(try f.logText(), "\"event\":\"undo\",\"run\":41,\"folders\":\"src\",\"undone\":1,\"left\":2");
+    try expectHas(try f.logText(), "\"event\":\"undo\",\"run\":41,\"folders\":\"src\",\"undone\":1,\"left\":2,\"already\":1,\"prev\":");
     // a link where the run left a file is changed since, never written through
     if (posix) {
         _ = try runSnap(&f, .before, 60, 0);
@@ -2414,7 +2453,7 @@ test "an_undo_leaves_what_its_own_snapshot_leaves_out" {
         \\
     , uf.kept);
     try t.expect(uf.snapshot > 0);
-    try expectHas(try f.logText(), "\"event\":\"undo\",\"run\":41,\"folders\":\"src\",\"undone\":2,\"left\":3");
+    try expectHas(try f.logText(), "\"event\":\"undo\",\"run\":41,\"folders\":\"src\",\"undone\":2,\"kept\":3,\"prev\":");
     // nothing but those: no snapshot to take it back with
     const again = (try f.store.undo(a, 41, f.root, &fs)).folders[0];
     try t.expectEqual(0, again.undone.len);
@@ -2464,6 +2503,63 @@ test "a_run_whose_after_was_refused_says_why_it_can_t_be_undone" {
     try t.expectEqualStrings("src", res.cut[0].name);
     try t.expectEqual(1, res.cut[0].before);
     try expectHas(try f.logText(), "\"event\":\"snapshot skipped\",\"folder\":\"src\",\"why\":\"over 1 files\",\"when\":\"after\",\"rid\":61");
+}
+
+test "an_undo_s_line_says_what_was_not_undone_and_why" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const names = [_][]const u8{ "cut", "link", "old", "site", "src" };
+    const taken = struct {
+        fn of(fx: *Fx, name: []const u8, when: When, rid: u64) !void {
+            const al = fx.arena.allocator();
+            _ = try fx.store.take(al, try sourceFor(al, t.io, &fx.store, fx.root, null, name), .{ .when = when, .by = .{ .rid = rid, .run = "chat", .agent = "main" } });
+        }
+    }.of;
+    for (names) |n| {
+        try f.tmp.dir.createDirPath(t.io, try std.fs.path.join(a, &.{ n, "d" }));
+        for ([_][]const u8{ "a.md", "d/b.md" }) |p| try f.tmp.dir.writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ n, p }), .data = "1" });
+        try taken(&f, n, .before, 41);
+    }
+    for (names) |n| {
+        try f.tmp.dir.writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ n, "a.md" }), .data = "2" });
+        try f.tmp.dir.deleteTree(t.io, try std.fs.path.join(a, &.{ n, "d" }));
+        if (!std.mem.eql(u8, n, "cut")) try taken(&f, n, .after, 41);
+    }
+    // a link in the folder's place, a "before" pruned, and a folder of
+    // src/ that can't be written in
+    if (posix) {
+        try f.tmp.dir.rename("link", f.tmp.dir, "moved", t.io);
+        try f.tmp.dir.symLink(t.io, "moved", "link", .{ .is_directory = true });
+    }
+    try f.tmp.dir.createDirPath(t.io, "src/d");
+    var shut = try f.tmp.dir.openDir(t.io, "src/d", .{ .iterate = true });
+    defer shut.close(t.io);
+    if (posix) try shut.setPermissions(t.io, .fromMode(0o555));
+    defer if (posix) shut.setPermissions(t.io, .fromMode(0o755)) catch {};
+    const gone = try f.store.folderDir(a, "old");
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ gone, "1" }));
+    // site/ is as before the run
+    try f.tmp.dir.createDirPath(t.io, "site/d");
+    for ([_][]const u8{ "site/a.md", "site/d/b.md" }) |p| try f.tmp.dir.writeFile(t.io, .{ .sub_path = p, .data = "1" });
+    const u = try f.store.undo(a, 41, f.root, null);
+    try expectNames(&.{"src/a.md"}, u.folders[u.folders.len - 1].undone);
+    if (posix) try expectHas(try f.logText(), "\"event\":\"undo\",\"run\":41,\"folders\":\"cut, link, old, site, src\",\"undone\":1,\"already\":2,\"failed\":1,\"why\":\"link: it is a symbolic link; old: its snapshots were pruned; cut: no snapshot was taken after the run\",\"prev\":");
+    // a folder too big to be snapshotted first; the workspace by its name
+    try f.put("a.md", "2");
+    f.store.max_files = 0;
+    _ = try f.store.undo(a, 41, f.root, null);
+    try expectHas(try f.logText(), "src: it is over 0 files, so the undo could not be taken back; ");
+    f.store.max_files = 20_000;
+    try taken(&f, "/", .before, 60);
+    _ = try f.store.undo(a, 60, f.root, null);
+    try expectHas(try f.logText(), "\"run\":60,\"folders\":\"/\",\"why\":\"the workspace: no snapshot was taken after the run\",\"prev\":");
+    // a run that changed nothing: its number alone
+    try taken(&f, "src", .before, 70);
+    try taken(&f, "src", .after, 70);
+    _ = try f.store.undo(a, 70, f.root, null);
+    try expectHas(try f.logText(), "\"event\":\"undo\",\"run\":70,\"prev\":");
 }
 
 test "how_a_folder_stands_beside_a_snapshot" {
