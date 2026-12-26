@@ -14,7 +14,7 @@
   var asked = 0;
   // the path shown (null: none yet), and where the reader was in each one
   var here = null;
-  var places = {};
+  var places = Object.create(null);
   // harness gave no answer for that path: its place in the page is not the reader's
   var unread = false;
   // the picture drawn last
@@ -115,6 +115,11 @@
   function say(words, bad) {
     bidi.text(put(state, words), "label");
     state.className = bad ? "state bad" : "state";
+  }
+  // A screen reader says what the reader's own opening brings to that line, not
+  // what a reading by the page itself finds (a file that grows, every 20 s).
+  function aloud(on) {
+    state.setAttribute("aria-live", on ? "polite" : "off");
   }
 
   // an answer that takes long is said (after the desk's 300 ms), and what is
@@ -282,14 +287,20 @@
     var on = document.activeElement;
     return on && entries.contains(on) ? on : null;
   }
+  // (one left behind out of view, as after Back, is not where the reader is)
+  function seen(on) {
+    if (!on || !win) return false;
+    var box = on.getBoundingClientRect();
+    return box.bottom > 0 && box.top < win.innerHeight;
+  }
 
   // What the reader has before them: the row under the pointer, the one with
-  // the focus, else the first row or line in view (at the page's top none: that
-  // top stays).
+  // the focus where it is in view, else the first row or line in view (at the
+  // page's top none: that top stays).
   function reading() {
     if (!win) return null;
     var first = win.scrollY > 0 ? inView(text.hidden ? entries.querySelectorAll("button") : text.children) : null;
-    return entries.querySelector("button:hover") || focused() || first;
+    return entries.querySelector("button:hover") || (seen(focused()) ? focused() : null) || first;
   }
 
   // `change` is made, and `now` stands where `was` stood in the window. Where
@@ -353,6 +364,7 @@
     }
     var at = reading();
     var on = focused();
+    var still = !seen(on);
     keep(at, instead(at), function () {
       var other = false;
       Object.keys(had).forEach(function (name) {
@@ -381,7 +393,8 @@
       tell(facts.filter(Boolean).join(SEP) || "This folder is empty.");
       return other;
     });
-    if (on && document.activeElement !== on && document.hasFocus()) go(instead(on) || mark, false);
+    // (nothing is scrolled for a row that was out of view)
+    if (on && document.activeElement !== on && document.hasFocus()) go(instead(on) || mark, still);
   }
 
   function numbered(line, no) {
@@ -458,6 +471,8 @@
       image.src = "data:" + data.mime + ";base64," + data.data;
       image.alt = plain(data.path || "");
       image.hidden = false;
+      // (it may have been said that the one before could not be drawn)
+      note.hidden = true;
       tell(size(data.size));
     } else outside("Not shown here: " + (data.kind === "big" ? "over 1 MB" : "not text"), data, false);
   }
@@ -527,6 +542,7 @@
     var from = here;
     if (from !== null && win && !unread) places[from] = win.scrollY;
     waits = true;
+    aloud(true);
     ask(path, how, from, ++asked, false);
   }
 
@@ -564,10 +580,17 @@
     return d.kind === "big" || d.kind === "binary";
   }
 
-  // What harness answers for a path: as it came, and read.
+  // What harness answers for a path: as it came, and read. One that isn't
+  // there after a minute is given up, so a request that never ends holds up no
+  // later one.
   function read(path) {
-    return fetch("api/files?path=" + encodeURIComponent(path)).then(function (r) {
+    var stop = new AbortController();
+    var limit = setTimeout(function () {
+      stop.abort();
+    }, 60000);
+    return fetch("api/files?path=" + encodeURIComponent(path), { signal: stop.signal }).then(function (r) {
       return r.text().then(function (t) {
+        clearTimeout(limit);
         return { raw: t, data: answered(r, t) };
       }, away);
     }, away);
@@ -667,6 +690,7 @@
   // where that is of another kind, or there is nothing, as if come back to.
   function renew(got) {
     if (got.raw === raw && !trouble) return;
+    aloud(false);
     if (shown && shown.kind === got.data.kind) {
       raw = got.raw;
       shown = got.data;
@@ -684,6 +708,7 @@
   function lost(e) {
     barred = e.barred;
     if (e.message === trouble) return;
+    aloud(false);
     trouble = e.message;
     var at = reading();
     keep(at, at, function () {
@@ -720,16 +745,20 @@
     var path = pathOf();
     if (places[path] == null && entry && typeof entry.y === "number") places[path] = entry.y;
   }
+  function stay() {
+    clearTimeout(keeping);
+    if (here === null || unread || pathOf() !== here) return;
+    try {
+      win.history.replaceState({ y: win.scrollY }, "");
+    } catch (_) {}
+  }
   if (win) {
     win.addEventListener("scroll", function () {
       clearTimeout(keeping);
-      keeping = setTimeout(function () {
-        if (here === null || unread || pathOf() !== here) return;
-        try {
-          win.history.replaceState({ y: win.scrollY }, "");
-        } catch (_) {}
-      }, 200);
+      keeping = setTimeout(stay, 200);
     });
+    // (left within those 200 ms)
+    win.addEventListener("pagehide", stay);
     win.addEventListener("popstate", function (e) {
       left(e.state);
       open(pathOf(), "back");

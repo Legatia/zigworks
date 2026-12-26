@@ -1980,7 +1980,7 @@ test "the_built_in_apps_say_what_failed_in_its_colour_and_what_hides_text_as_its
             try expectHas(js, "put(el(\"span\", \"name\"), e.name)");
             try expectHas(js, "put(el(\"span\", \"here\"), label)");
             try expectHas(js, "put(el(\"span\"), line)");
-            try expectHas(js, "fetch(\"api/files?path=\" + encodeURIComponent(path))");
+            try expectHas(js, "fetch(\"api/files?path=\" + encodeURIComponent(path), { signal: stop.signal })");
             try expectHas(js, "c.setAttribute(\"data-is\", hidden);");
             try expectHas(js, "(e.gone ? \" Trying again…\" : \"\")");
         } else if (std.mem.eql(u8, b.name, "log")) {
@@ -2427,6 +2427,8 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     // what is open is read again, but not a path that is refused: each such call is a line of the log
     try expectHas(files_js, "if (here === null || waits || barred || rereads === asked || document.hidden) return;");
     try expectHas(files_js, "setInterval(reread, 20000);");
+    // rows that moved because the line over them wraps wait as well
+    try expectHas(files_js, "if (page || other || entries.getBoundingClientRect().top !== first) hold(page);");
     // runs that started since are offered, and the open run's row is among those shown
     try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
     try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid) || r.rid === opening;");
