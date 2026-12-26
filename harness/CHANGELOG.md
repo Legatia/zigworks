@@ -569,6 +569,12 @@ under `harness-vVERSION`.
 - The page "Apps" fits its header again when you change the browser's text
   spacing, and an open list over an app never gives the page scroll bars.
 - In the Log no dividing line stands under "No line matches."
+- "Verify the log" says when lines are missing from the end of the log, or all
+  of it, and how many are left. It said that all lines were as harness wrote
+  them.
+- A log whose last lines are gone when harness starts gets a line that says so,
+  and harness says it in main. Before, the notice sent you to
+  `harness log verify`, which found nothing by then.
 - Changes of Settings that weren't saved: the line under the chat names one
   that is still open and how many more there are, until none is left. It
   went on naming one that was saved since, or none at all.

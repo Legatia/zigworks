@@ -172,7 +172,7 @@
     return objects(d.lines) && typeof d.last === "number";
   }
   function checked(d) {
-    return typeof d.ok === "boolean" && typeof d.lines === "number" && (d.ok || d.broken_at > 0);
+    return typeof d.ok === "boolean" && typeof d.lines === "number" && (d.ok || d.broken_at > 0 || (d.missing === true && typeof d.wrote === "number"));
   }
 
   // harness's answer to `path`, whole and as `fits` needs it; a failure in its
@@ -674,7 +674,9 @@
     var d = found.d;
     var at = "Checked at " + when(found.at, false) + ": ";
     verified.className = d.ok ? "" : "bad";
-    if (!d.ok) verified.textContent = at + "line " + d.broken_at + ", or one before it, was changed, removed or reordered.";
+    // (the lines left have whole chains: what is gone was cut off their end)
+    if (d.missing) verified.textContent = at + (d.lines === 0 ? "all " + d.wrote + " lines harness wrote are missing." : "lines are missing from the end of the log." + (d.lines < d.wrote ? " It has " + d.lines + (d.lines === 1 ? " line" : " lines") + ", harness wrote " + d.wrote + "." : ""));
+    else if (!d.ok) verified.textContent = at + "line " + d.broken_at + ", or one before it, was changed, removed or reordered.";
     else verified.textContent = at + (d.lines === 0 ? "the log has no lines yet." : d.lines === 1 ? "its 1 line is as harness wrote it." : "all " + d.lines + " lines are as harness wrote them.");
   }
 

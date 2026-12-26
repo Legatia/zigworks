@@ -80,7 +80,13 @@ deleted), `undo` (run, folders, files put back, files left) and `prune`
 (snapshots and objects deleted). Each line carries the
 SHA-256 of the line before it; `harness log verify` finds the first line
 that was changed, removed or reordered, and also lines cut from the end,
-by the last line named in `state/status`. Harness warns at start if the
-log does not end where it left it. Stored secrets are masked in every
+by the last line named in `state/status`; the Log app's "Verify the log"
+goes by the last line the running harness wrote. If the log no longer has
+the line named in `state/status` when harness starts, because its end was
+cut off or never reached the disk, the first line of that start is a
+`config` line `lines missing before this one` (`why`, `expected`: the hash
+of the line named), and harness says it in `main`: "The log ends before the
+last line harness noted: lines are missing." A log that has grown past that
+line is as it should be. Stored secrets are masked in every
 field, what you type included. `harness receipt N` signs one tool call's
 lines so they can be handed to someone else ([Receipts](security-and-injection.md#receipts-harness-receipt)).

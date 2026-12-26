@@ -3133,6 +3133,16 @@ await check('log/app.js: the check says when it was made and what it found; harn
   await p.settle();
   eq(/^Checked at \d\d:\d\d: line 17, or one before it, was changed, removed or reordered\.$/.test(p.el('verified').textContent), true, 'broken: ' + p.el('verified').textContent);
   eq(p.el('verified').className, 'bad', 'as a failure:');
+  // its last lines cut off, or all of them: the chain of those left is whole
+  for (const [lines, wrote, says] of [[9, 12, 'lines are missing from the end of the log. It has 9 lines, harness wrote 12.'], [1, 12, 'lines are missing from the end of the log. It has 1 line, harness wrote 12.'], [12, 12, 'lines are missing from the end of the log.'], [0, 12, 'all 12 lines harness wrote are missing.']]) {
+    p.st.verify = { ok: false, lines, broken_at: 0, missing: true, wrote };
+    p.press(p.el('verify'));
+    await p.settle();
+    eq(p.el('verified').textContent.replace(/^Checked at \d\d:\d\d: /, '') + ' ' + p.el('verified').className, says + ' bad', 'cut short:');
+  }
+  p.st.verify = { ok: false, lines: 9, broken_at: 17 };
+  p.press(p.el('verify'));
+  await p.settle();
   // at midnight its time takes its date, like the times beside it
   p.later(24 * 3600 * 1000);
   await p.next();

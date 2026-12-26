@@ -122,8 +122,8 @@ pub const Log = struct {
         l.scrubber = sc;
     }
 
-    /// Whether some line near the end of the log hashes to `h`: the log
-    /// only grew since `h` was its last line.
+    /// Whether some line of the log hashes to `h`: the log only grew since
+    /// `h` was its last line. Its end is looked at first.
     pub fn contains(l: *Log, h: *const [64]u8) !bool {
         l.mutex.lockUncancelable(l.io);
         defer l.mutex.unlock(l.io);
@@ -138,13 +138,29 @@ pub const Log = struct {
             const lh = hashLine(line);
             if (std.mem.eql(u8, &lh, h)) return true;
         }
+        if (tail_len == l.offset) return false;
+        // grown by more than that, or not there: the whole of it
+        const buf = try l.gpa.alloc(u8, 256 * 1024);
+        defer l.gpa.free(buf);
+        var r = l.file.reader(l.io, buf);
+        while (try r.interface.takeDelimiter('\n')) |line| {
+            const lh = hashLine(line);
+            if (std.mem.eql(u8, &lh, h)) return true;
+        }
         return false;
     }
 
-    pub fn lastHash(l: *Log) [64]u8 {
+    /// The last line written: its number and its hash.
+    pub const Last = struct { seq: u64, hash: [64]u8 };
+
+    pub fn lastLine(l: *Log) Last {
         l.mutex.lockUncancelable(l.io);
         defer l.mutex.unlock(l.io);
-        return l.last;
+        return .{ .seq = l.seq, .hash = l.last };
+    }
+
+    pub fn lastHash(l: *Log) [64]u8 {
+        return l.lastLine().hash;
     }
 
     /// Appends one line. `fields` is a struct of strings, integers, bools
@@ -795,5 +811,11 @@ test "a_log_that_only_grew_contains_the_old_end" {
     defer l2.close();
     try t.expect(try l2.contains(&mid));
     const other: [64]u8 = @splat('f');
+    try t.expect(!try l2.contains(&other));
+    // however far it has grown past that line
+    const long: [max_field]u8 = @splat('x');
+    for (0..2200) |_| try l2.write(.chat, false, .{ .text = @as([]const u8, &long) });
+    try t.expect(l2.offset > 4 * 1024 * 1024);
+    try t.expect(try l2.contains(&mid));
     try t.expect(!try l2.contains(&other));
 }
