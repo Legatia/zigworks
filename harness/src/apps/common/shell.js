@@ -26,7 +26,7 @@
   var moved = 0;
   // when the browser last scrolled the list by itself, and what had the focus then (see shown)
   var rolled = { at: 0, to: null };
-  var movedTimer = 0;
+  var movedTimer = null;
   // the list has been drawn once
   var drawn = false;
   // how many of harness's urgent alerts nobody is on yet (they may have no item)
@@ -37,6 +37,8 @@
   // the other answers are off while its field holds text
   var AWAY = "harness isn't answering.";
   var UNREACHED = "The answer didn't reach harness.";
+  // the desk's own sentence for a session that is over
+  var SIGNED_OUT = "Signed out. Open the desk from the Gweyn Harness app.";
   var WORDED = "Send your words, or clear the field to use the other answers.";
   // said to a press on an answer that allows something, and why it isn't taken
   var UNSEEN = "Its text isn't in view.";
@@ -230,16 +232,76 @@
   // `quiet`: the same hold, not shown (the page's first drawing, with the
   // list closed).
   function settle(quiet) {
-    moved = Date.now();
+    fromShown(function (at) {
+      moved = at;
+    });
     if (!quiet) dim();
   }
   function dim() {
     bar.classList.add("settling");
-    clearTimeout(movedTimer);
-    movedTimer = setTimeout(function () {
-      bar.classList.remove("settling");
-    }, 500);
+    fromShown(function (at) {
+      if (movedTimer) movedTimer();
+      movedTimer = at === Infinity ? null : halfSecond(function () {
+        bar.classList.remove("settling");
+      });
+    });
   }
+  // `done` half a second from now: by a timer, or by the first frame after it
+  // where that comes sooner (a busy browser's timers come late, and answers
+  // that can be pressed again would still look held). Returns what calls it
+  // off.
+  function halfSecond(done) {
+    var from = Date.now();
+    var frame = 0;
+    var timer = setTimeout(end, 500);
+    function off() {
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+    }
+    function end() {
+      off();
+      done();
+    }
+    frame = requestAnimationFrame(function look() {
+      if (Date.now() - from >= 500) end();
+      else frame = requestAnimationFrame(look);
+    });
+    return off;
+  }
+  // The half second of every hold counts from the first frame that shows what
+  // it is for, and has no end until then (Infinity): in a hidden window, or
+  // before a frame that comes late, it would run out with nothing of it seen,
+  // and the next press would go to an answer the reader hasn't seen move.
+  // `set` is given when it began: now Infinity, the time in that frame.
+  var unshown = [];
+  function fromShown(set) {
+    set(Infinity);
+    unshown.push(set);
+    if (unshown.length === 1) requestAnimationFrame(function () {
+      var all = unshown;
+      var now = Date.now();
+      unshown = [];
+      all.forEach(function (s) {
+        s(now);
+      });
+    });
+  }
+  function young(at) {
+    return Date.now() - at < 500;
+  }
+  // (a window hidden before the half second is over: it counts anew when the
+  // window is seen again)
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) return;
+    if (young(moved)) settle(bar.hidden);
+    if (young(rolled.at)) rolls(rolled.to);
+    if (young(newerAt)) newerNow();
+    if (young(rowsAt)) rowsNow();
+    every(function (b) {
+      if (young(b.since)) pause(b);
+      if (young(b.goneAt)) goes(b);
+    });
+  });
 
   // ---- nobody allows what wasn't in view (as on the desk and in its floating window) ----
 
@@ -420,12 +482,14 @@
 
   // one item's answers held for the half second, and shown so
   function pause(b) {
-    b.since = Date.now();
     b.row.classList.add("held");
-    clearTimeout(b.timer);
-    b.timer = setTimeout(function () {
-      b.row.classList.remove("held");
-    }, 500);
+    fromShown(function (at) {
+      b.since = at;
+      if (b.timer) b.timer();
+      b.timer = at === Infinity ? null : halfSecond(function () {
+        b.row.classList.remove("held");
+      });
+    });
   }
 
   // "Show all" goes. Had it the focus, that goes to the item's box, never to
@@ -652,9 +716,16 @@
   }
   function shown() {
     if (!frames || !stood || !went(stood)) return;
-    rolled = { at: Date.now(), to: document.activeElement };
+    rolls(document.activeElement);
     jumps += 1;
     stood = places();
+  }
+  // the list was scrolled by the browser itself, to `to`: held, and shown so
+  function rolls(to) {
+    var it = rolled = { at: 0, to: to };
+    fromShown(function (at) {
+      it.at = at;
+    });
     dim();
   }
   function shows() {
@@ -899,7 +970,9 @@
     });
     return some;
   }
-  // The layer as it should be: over the frame, open or not.
+  // The layer as it should be: over the frame, open or not. It ends where the
+  // app does to the fraction of a pixel, which a browser's zoom leaves: rounded
+  // up it would be wider than the page, and the page would scroll.
   function cover() {
     if (!layer) return;
     setHidden(layer, bar.hidden);
@@ -907,8 +980,10 @@
     if (bar.hidden || app.hidden) return;
     layer.style.top = app.offsetTop + "px";
     layer.style.left = app.offsetLeft + "px";
-    layer.style.width = app.offsetWidth + "px";
-    layer.style.height = app.offsetHeight + "px";
+    var end = app.getBoundingClientRect();
+    var from = layer.getBoundingClientRect();
+    layer.style.width = end.right - from.left + "px";
+    layer.style.height = end.bottom - from.top + "px";
   }
   // The list opened or closed: closed, the app is there again as it was.
   function guard() {
@@ -1052,8 +1127,9 @@
   // harness's answer, whole and as `fits` needs it. A refusal is thrown in
   // harness's own words (`said`): an {"error": …}, or one plain sentence, as
   // a link from an earlier start gets; then `final`: asking again would get
-  // the same. Whatever else comes (a page of something between, another
-  // shape) is said in the desk's words, and nothing of it is shown.
+  // the same. (An app of the desk was opened by no link: there the session is
+  // over.) Whatever else comes (a page of something between, another shape)
+  // is said in the desk's words, and nothing of it is shown.
   function read(r, fits) {
     return r.text().then(function (t) {
       var d = null;
@@ -1062,11 +1138,12 @@
       } catch (_) {}
       if (r.ok && d && fits(d)) return d;
       var line = d === null && /^[^<\n]{1,300}\.$/.test(t);
-      var own = r.ok ? "" : d && typeof d.error === "string" ? d.error : line ? t : "";
+      var final = line && r.status === 404;
+      var own = r.ok ? "" : d && typeof d.error === "string" ? d.error : final && /^\/desk\//.test(location.pathname) ? SIGNED_OUT : line ? t : "";
       var e = new Error(plain(own) || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
       e.said = e.message;
       e.own = !!own;
-      e.final = line && r.status === 404;
+      e.final = final;
       throw e;
     }, unanswered);
   }
@@ -1193,9 +1270,15 @@
     return away;
   }
 
+  function goes(b) {
+    fromShown(function (at) {
+      b.goneAt = at;
+    });
+  }
+
   function close(b) {
     b.gone = true;
-    b.goneAt = Date.now();
+    goes(b);
     b.awayAt = 0;
     b.pressed = null;
     b.box.classList.add("gone");
@@ -1550,7 +1633,9 @@
         b.read = b.read || old.read;
         b.all.hidden = b.read || old.all.hidden;
         if (old.box.classList.contains("part")) b.box.classList.add("part");
-        b.since = old.since;
+        // (one still held is held anew, with its new row)
+        if (young(old.since)) pause(b);
+        else b.since = old.since;
       }
       put(b, old.note.textContent, old.note.className !== "note");
       b.awayAt = old.awayAt;
@@ -1758,7 +1843,7 @@
       if (strip()) room = lost.style.minHeight = frame.style.marginBottom;
     } else {
       var at = newer.lastChild.getBoundingClientRect();
-      if (!newerWas || shifted(at, newerWas)) newerAt = Date.now();
+      if (!newerWas || shifted(at, newerWas)) newerNow();
       newerWas = at;
       if (strip()) room = newer.getBoundingClientRect().height + "px";
     }
@@ -1774,6 +1859,11 @@
   // the app. (An app taken away has no new version: nothing is said.)
   var newer = null;
   var newerAt = 0;
+  function newerNow() {
+    fromShown(function (at) {
+      newerAt = at;
+    });
+  }
   var newerWas = null;
   function newVersion() {
     var name = !newer && frame && frame.getAttribute("data-app");
@@ -1884,7 +1974,8 @@
   // (the header's height as it was fitted: when it changes by itself, the
   // reader's own spacing or a font that came late did it, and it is fitted
   // again; the way back's width tells it where the height stays as it is)
-  var way = header.querySelector("a") || header.firstElementChild;
+  // (the page of apps has no way back: there its name tells it)
+  var way = header.querySelector("a") || header.querySelector("h1");
   var fitted = "";
   function sized() {
     return header.offsetHeight + " " + (way ? way.offsetWidth : 0);
@@ -1964,6 +2055,11 @@
   var saves = [];
   var readRows = 0;
   var rowsAt = 0;
+  function rowsNow() {
+    fromShown(function (at) {
+      rowsAt = at;
+    });
+  }
   function rows(items) {
     if (!part || part.className === "review") return;
     var open = items.filter(function (it) {
@@ -2000,7 +2096,7 @@
         next.forEach(function (li, i) {
           if (was.children[i] !== li) was.insertBefore(li, was.children[i] || null);
         });
-        rowsAt = Date.now();
+        rowsNow();
         // (the row that had the focus, in its new words)
         if (on && !was.contains(document.activeElement)) go(was.querySelector('a[href="' + on + '"]') || part);
       })

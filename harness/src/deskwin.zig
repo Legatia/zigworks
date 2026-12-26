@@ -11,6 +11,7 @@ const markdown = @import("markdown.zig");
 const config = @import("config.zig");
 const aloud = @import("aloud.zig");
 const inbox = @import("inbox.zig");
+const session = @import("session.zig");
 const apps = @import("apps.zig");
 const Io = std.Io;
 
@@ -363,14 +364,27 @@ pub const History = struct {
         return null;
     }
 
-    /// The message the channel knows as `chan` (not 0): its text `text`
-    /// when given, its buttons gone (pressed, or answered elsewhere);
-    /// returned with its conversation, copied into `a`. Null: not kept.
-    pub fn edit(h: *History, a: std.mem.Allocator, chan: i64, text: ?[]const u8) !?Found {
-        if (chan == 0) return null;
+    /// The message the channel knows as `chan` (not 0), or the one that
+    /// shows an item in a conversation.
+    pub const Which = union(enum) {
+        chan: i64,
+        item: struct { conv: []const u8, id: u64 },
+
+        fn is(w: Which, conv: []const u8, m: Msg) bool {
+            return switch (w) {
+                .chan => |n| n != 0 and m.chan == n,
+                .item => |i| i.id != 0 and m.item == i.id and std.mem.eql(u8, conv, i.conv),
+            };
+        }
+    };
+
+    /// Message `which`: its text `text` when given, its buttons gone
+    /// (pressed, or answered elsewhere); returned with its conversation,
+    /// copied into `a`. Null: not kept.
+    pub fn edit(h: *History, a: std.mem.Allocator, which: Which, text: ?[]const u8) !?Found {
         h.mutex.lockUncancelable(h.io);
         defer h.mutex.unlock(h.io);
-        for (h.convs.items) |c| for (c.msgs.items) |*m| if (m.chan == chan) {
+        for (h.convs.items) |c| for (c.msgs.items) |*m| if (which.is(c.name, m.*)) {
             if (text) |x| {
                 const own = try h.gpa.dupe(u8, util.cut(x, max_text));
                 h.gpa.free(m.text);
@@ -551,21 +565,18 @@ pub fn stateOf(f: Facts) State {
     return .resting;
 }
 
-/// The status card's label of a run: the owner's own message's first
-/// line, else what started it.
-pub fn runLabel(a: std.mem.Allocator, by: []const u8, text: []const u8) ![]const u8 {
-    if (std.mem.eql(u8, by, "owner")) {
-        const first = std.mem.trim(u8, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len], " \t\r");
-        if (first.len <= 80) return a.dupe(u8, first);
-        return std.fmt.allocPrint(a, "{s}…", .{std.mem.trimEnd(u8, util.cut(first, 80), " ")});
-    }
-    const colon = std.mem.indexOfScalar(u8, by, ':') orelse return std.fmt.allocPrint(a, "Run: {s}", .{by});
-    const kind = by[0..colon];
-    var name = by[colon + 1 ..];
-    name = name[0 .. std.mem.indexOfScalar(u8, name, '/') orelse name.len];
-    const word: ?[]const u8 = if (std.mem.eql(u8, kind, "schedule")) "Routine" else if (std.mem.eql(u8, kind, "trigger")) "Trigger" else if (std.mem.eql(u8, kind, "workflow")) "Workflow" else if (std.mem.eql(u8, kind, "app")) "App" else if (std.mem.eql(u8, kind, "goal")) "Goal" else null;
-    if (word) |w| return std.fmt.allocPrint(a, "{s}: {s}", .{ w, name });
+/// The status card's label of a run: the first words of the owner's own
+/// message ("Private message" for a private one), else what started it.
+pub fn runLabel(a: std.mem.Allocator, by: []const u8, text: []const u8, private: bool) ![]const u8 {
+    if (std.mem.eql(u8, by, "owner")) return (session.Start{ .label = "chat", .by = by, .text = text, .private = private }).title(a, null);
+    // (a workflow's without its step)
+    if (session.Started.of(by)) |s| return std.fmt.allocPrint(a, "{s}: {s}", .{ s.word, s.name[0 .. std.mem.indexOfScalar(u8, s.name, '/') orelse s.name.len] });
     return std.fmt.allocPrint(a, "Run: {s}", .{by});
+}
+
+/// Whether that label is the words of the owner's message.
+pub fn runSaid(a: std.mem.Allocator, by: []const u8, text: []const u8, private: bool) !bool {
+    return std.mem.eql(u8, by, "owner") and try (session.Start{ .label = "chat", .by = by, .text = text, .private = private }).says(a);
 }
 
 // ---- files ----
@@ -897,16 +908,20 @@ test "run_labels_name_who_started_it" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try t.expectEqualStrings("Find me a two-bedroom near Kazimierz", try runLabel(a, "owner", "Find me a two-bedroom near Kazimierz\nunder 4000"));
-    const long: [120]u8 = @splat('y');
-    const cut = try runLabel(a, "owner", &long);
-    try t.expect(std.mem.endsWith(u8, cut, "…"));
-    try t.expect(cut.len <= 80 + "…".len);
-    try t.expectEqualStrings("Routine: morning", try runLabel(a, "schedule:morning", "Check the price."));
-    try t.expectEqualStrings("Trigger: leak", try runLabel(a, "trigger:leak", "x"));
-    try t.expectEqualStrings("Workflow: water", try runLabel(a, "workflow:water/ask", "x"));
-    try t.expectEqualStrings("App: notes", try runLabel(a, "app:notes", "x"));
-    try t.expectEqualStrings("Run: member:anna", try runLabel(a, "member:anna", "x"));
+    try t.expectEqualStrings("Find me a two-bedroom near Kazimierz", try runLabel(a, "owner", "Find me a two-bedroom near Kazimierz\nunder 4000", false));
+    try t.expectEqualStrings("Look up the price of a two-bedroom flat near Kazimierz,…", try runLabel(a, "owner", "Look up the price of a two-bedroom flat near Kazimierz, please, today", false));
+    try t.expectEqualStrings("chat", try runLabel(a, "owner", " \n", false));
+    try t.expectEqualStrings("Private message", try runLabel(a, "owner", "Find me a two-bedroom near Kazimierz", true));
+    try t.expectEqualStrings("Schedule: morning", try runLabel(a, "schedule:morning", "Check the price.", false));
+    try t.expectEqualStrings("Trigger: leak", try runLabel(a, "trigger:leak", "x", false));
+    try t.expectEqualStrings("Workflow: water", try runLabel(a, "workflow:water/ask", "x", false));
+    try t.expectEqualStrings("App: notes", try runLabel(a, "app:notes", "x", false));
+    try t.expectEqualStrings("Run: member:anna", try runLabel(a, "member:anna", "x", false));
+    // only the owner's words are said to be theirs
+    try t.expect(try runSaid(a, "owner", "Private message", false));
+    try t.expect(!try runSaid(a, "owner", "Private message", true));
+    try t.expect(!try runSaid(a, "owner", " \n", false));
+    try t.expect(!try runSaid(a, "schedule:morning", "Check the price.", false));
 }
 
 test "desk_json_names_binary_port_home_version" {
@@ -956,7 +971,7 @@ test "buttons_are_kept_labels_shown_and_an_edit_drops_them" {
     const found = (try h.find(a, id)).?;
     try t.expectEqual(900, found.msg.chan);
     try t.expectEqualStrings("mtok:taken", found.msg.buttons[0][1]);
-    const edited = (try h.edit(a, 900, "Taken at 08:01.")).?;
+    const edited = (try h.edit(a, .{ .chan = 900 }, "Taken at 08:01.")).?;
     try t.expectEqualStrings("main", edited.conv);
     try t.expectEqual(id, edited.msg.id);
     const again = (try h.list(a, "main"))[0];
@@ -967,8 +982,8 @@ test "buttons_are_kept_labels_shown_and_an_edit_drops_them" {
     try t.expect(std.mem.indexOf(u8, out.items, "\"buttons\"") == null);
     // a clear keeps the text
     _ = try h.add("main", .{ .from = .harness, .text = "Pick one.", .at = 101, .chan = 901, .buttons = &.{.{ "Yes", "r1-x:1" }} });
-    _ = (try h.edit(a, 901, null)).?;
+    _ = (try h.edit(a, .{ .chan = 901 }, null)).?;
     try t.expectEqualStrings("Pick one.", (try h.list(a, "main"))[1].text);
-    try t.expectEqual(null, try h.edit(a, 902, null));
-    try t.expectEqual(null, try h.edit(a, 0, null));
+    try t.expectEqual(null, try h.edit(a, .{ .chan = 902 }, null));
+    try t.expectEqual(null, try h.edit(a, .{ .chan = 0 }, null));
 }

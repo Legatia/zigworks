@@ -3,7 +3,7 @@
 //! call (`state/earned.jsonl`).
 //!
 //! A line allowed often, on several days, and not refused since, is said
-//! so in its next question: "Always would end the asking." That is all:
+//! so in its next question: '"Always" would end the asking.' That is all:
 //! harness adds no rule and widens nothing by itself. The owner presses
 //! Always or goes on being asked, and one refusal starts the count again.
 //! `/record` shows the counts.
@@ -51,7 +51,7 @@ pub const Totals = struct {
 
 /// What a question says of a line that is earned.
 pub fn hint(a: std.mem.Allocator, e: Earned) ![]const u8 {
-    return std.fmt.allocPrint(a, "\nYou have allowed this {d} times on {d} days and not refused it since: Always would end the asking.", .{ e.allowed, e.days });
+    return std.fmt.allocPrint(a, "\nYou have allowed this {d} times on {d} days and not refused it since: \"Always\" would end the asking.", .{ e.allowed, e.days });
 }
 
 pub const Store = struct {
@@ -276,7 +276,7 @@ test "a_line_is_earned_by_five_yeses_on_three_days_and_one_refusal_starts_it_aga
         // a call "Always" was not offered for counts in the totals alone
         try s.allowed("agent:main", null, 103);
         try t.expectEqual(Totals{ .allowed = 11, .refused = 0, .since = 100 }, s.totalsNow());
-        try t.expectEqualStrings("\nYou have allowed this 7 times on 3 days and not refused it since: Always would end the asking.", try hint(a, s.earned("agent:main", ls).?));
+        try t.expectEqualStrings("\nYou have allowed this 7 times on 3 days and not refused it since: \"Always\" would end the asking.", try hint(a, s.earned("agent:main", ls).?));
         try t.expectEqualStrings("Allowed often and not refused since (Always in its next question would end the asking):\n- allow shell@host ls *  [agent:main]: 7 times on 3 days\n", try s.listing(a));
     }
     // it is in the file

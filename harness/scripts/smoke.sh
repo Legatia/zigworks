@@ -136,7 +136,7 @@ check "help lists the commands" '"$H" help >"$T/help.out" && grep -qF "secret ad
 check "init writes the data folder" '"$H" init >/dev/null && [ -f "$HARNESS_HOME/config.ini" ] && [ -d "$HARNESS_HOME/workspace" ]'
 check "health fails when nothing runs" '! "$H" health >"$T/health.out" && grep -qxF "not running" "$T/health.out"'
 # init's config.ini has no omnigate url, and no key is stored yet
-check "a command says when no omnigate key or url is set" '"$H" memory list >/dev/null 2>"$T/notes.err" && grep -qF "no omnigate key stored" "$T/notes.err" && grep -qF "no omnigate url" "$T/notes.err"'
+check "a command says when no omnigate key or url is set" '"$H" memory list >/dev/null 2>"$T/notes.err" && grep -qF "No omnigate key is stored: model calls are refused." "$T/notes.err" && grep -qF "No omnigate address is set: model calls are refused." "$T/notes.err"'
 # a key in the environment and no provider: init writes Anthropic and its
 # models, says where the key comes from, and nothing holds the key itself
 KH="$T/keyed"
@@ -1301,7 +1301,7 @@ desk_has() {
 }
 check "the desk is entered with no pairing, and says once why it is the only way in" '[ -n "$ACOOKIE" ] && desk_has main "The desk is the only way in." && [ "$(grep -o "\"text\":\"No bot token is stored" "$T/ahist.out" | wc -l | tr -d " ")" = 1 ]'
 check "a scheduled task's result arrives on the desk" 'desk_has main "[check] Price is flat." 15'
-check "what start found reaches the desk too, not only stderr" 'grep -qF "no anthropic key stored" "$T/arun.out" && desk_has main "no anthropic key stored under"'
+check "what start found reaches the desk too, not only stderr" 'grep -qF "No anthropic key is stored" "$T/arun.out" && desk_has main "No anthropic key is stored: model calls are refused."'
 
 reply "$(text_reply 'Three flats match.')"
 check "a message sent on the desk is a turn, and its reply comes back to the desk" '"$F" --desk-api "$AH" "$ACOOKIE" POST send "{\"conv\":\"main\",\"text\":\"Find flats\"}" >/dev/null && desk_has main "Three flats match." 15'

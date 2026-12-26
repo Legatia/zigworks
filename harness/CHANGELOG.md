@@ -72,6 +72,46 @@ under `harness-vVERSION`.
 
 ### Clearer words
 
+- A message harness never answered, because it stopped or was ended, says so
+  under it in the desk's chat after the restart: "Not answered: harness
+  stopped.", or "Not answered: harness stopped before you answered." where a
+  question was open. It stood there without a word. A message that still
+  waited in line stays in the chat too, with the same line; it was gone. One
+  whose answer did not get through says "The answer is not delivered yet."
+  while harness still sends it again, else "The answer was not delivered."
+- An answer that got through later, sent again by harness or with "Send
+  again", is still in the desk's chat after a restart. It was gone.
+- What harness answered itself is still in the desk's chat after a restart:
+  an error, "Stopped at the step limit (20). Say continue to go on.", "The
+  model gave an empty answer.", or that a rule stopped the answer. The
+  message stood there without a word. "Changed 1 file in notes/." stands
+  behind it, and so does a schedule's or trigger's "[check] Step limit
+  reached for this turn.". In the log it is a line of kind `send` with
+  `after` and no `text`; `harness log session` shows it.
+- A schedule's or trigger's line at a limit or an error that is sent later
+  still says what the run changed.
+- After a restart the desk's chat says how to undo a run ("Changed 1 file in
+  notes/. /undo 4186"), while it can still be undone. Its Undo button was
+  gone without a word. In the log a post has the number of files its run
+  changed, `changed`.
+- A message you edited while it was answered is still in the desk's chat when
+  harness stops before it answers it again. It was gone.
+- A waiting message you changed keeps its place in the desk's chat after a
+  restart. It stood behind those sent after it.
+- The Log page, left open, shows the words of a waiting message that was
+  dropped. They came only when you opened the page again.
+- The report of a job for later is no longer shown as your message in the
+  desk's chat after a restart.
+- A helper's task no longer stands in the desk's chat as your message after a
+  restart.
+- Quiet hours like 07:00-07:00 are refused with "The two times are the
+  same.", in Settings and with `/quiet`. A model's name that is too long says
+  that: "A model's name is up to 100 characters."
+- What a schedule posted keeps its name in front ("[check] …") in the desk's
+  chat after a restart, and its lines on what was skipped or changed. The
+  same goes for harness's line behind any long answer: a limit, or a reply
+  that was cut. In the log such lines stand in a field of their own,
+  `after`.
 - A one-time schedule is shown with its weekday: "At 13:30 on 2026-12-25
   (fri), once". A wrong day shows before you allow it.
 - The list of triggers says what a reminder will say, where it had "says a
@@ -93,6 +133,38 @@ under `harness-vVERSION`.
   separators, marks that turn text round, zero-width and tag characters. It
   is part of the agent's instructions. Joiners and form selectors that a
   script needs to spell a name still pass.
+- A question for approval puts its buttons' names in quotation marks:
+  '"Always" allows it from now on, adding this rule: …'. Once it is closed,
+  its message and its item leave these lines out.
+- In the desk's chat a long question is one message, and a closed one no
+  longer starts with "Allow this? [15]". With Telegram connected the desk's
+  chat shows how it closed as well.
+- A reply that stops at the model's output limit says so after it: "The
+  reply was cut at the model's output limit." It read like a whole answer. An
+  app's run and a workflow's agent step say so too.
+- The question about a new goal says "The first run is due now." when it is,
+  and the agent is told the same. `/goal add` says it too.
+- The language of the personality is a real code (ISO 639-1, or three
+  letters), in any case: "EN" is kept as "en". "English" and "xx" were
+  saved too, and the agent was told to write in "the language with the code
+  English".
+- What start says of a missing key or address is a sentence with what to do:
+  "No omnigate key is stored: model calls are refused. Add it with harness
+  secret add omnigate." The desk's chat adds where the provider is chosen.
+- A schedule's run has one name, "Schedule: morning", on the desk's card, in
+  the log's page and in `harness log runs`, where it was "Routine: morning"
+  and "task morning". Goals, triggers, workflows and apps likewise. A run
+  you start with `/trigger run`, `/brief` or `/goal run` is started by you
+  there; the gate still takes it for the schedule's.
+- A conversation's run is called by the first words of its message in the
+  log's page, in `harness log runs` and on the desk's card, where every one
+  was "chat"; a private conversation's is "Private message". A character that
+  nobody sees or that turns text round is written as its code there. `harness
+  log runs`, the desk and the floating window put a message's words in
+  quotation marks, and no other title.
+- The log's lines about an item have its title and the answer ("allowed
+  once"), where they had its number, and a model call's has the model's name
+  beside the provider's.
 
 ### Household members
 
@@ -104,8 +176,9 @@ under `harness-vVERSION`.
 - An answer that allows something, and "Send" of a draft, takes no press
   until the first and the last line of the item's title, text and draft
   have been in view: on the desk, in the bar and in the floating window.
-  "Show all" leads to them. What was read stays read. "Deny" can always be
-  pressed.
+  "Show all" leads to them. What was read stays read, on the desk also when
+  the window changes its size and the text is wrapped otherwise. "Deny" can
+  always be pressed.
 - On the desk a line counts as in view once it stands in the part of the
   window you see, zoomed in too. Blank lines around a text are no line of
   it.
@@ -425,8 +498,6 @@ under `harness-vVERSION`.
   not to have reached it.
 - The small window reads harness's state again 4 seconds after a read that
   failed; it could take 25.
-- In "Name" and "Addresses you as" the limit is said at the first letter
-  that doesn't go in, also in a field that was full already.
 - Connectors with a number in their title are in the order of the numbers.
 - In a very small window the first lines of "Your own words" in Settings, and
   what is typed there, stay below the tabs, and the lower edge of an "i"
@@ -438,6 +509,91 @@ under `harness-vVERSION`.
 - When harness stops answering while "This app has a new version." stands
   under an app, the line that says so fills the same strip. A dark band was
   left between the two.
+- The half second in which a new answer, or one that has moved, takes no
+  press counts from the first frame that shows it, on the desk, in the bar,
+  in the floating window and in the desk app's own questions. It counted
+  from the moment the page had made it: in a window that was hidden, or slow
+  to draw, a click already on its way could land on an answer nobody had
+  seen yet. The answers look ready the moment they can be pressed again,
+  also on a busy computer.
+- When the window changes its size, or a phone is turned, the field or
+  button you are at stays in view, or else the item or line you were
+  reading; making the window as it was brings back what it showed. The page
+  kept its number of pixels and showed another place.
+- The button for the avatar's size stays where it was pressed when the page
+  is scrolled.
+- An avatar that loads during a live session has the pose of a harness at
+  work at once. It stood at rest until something else changed.
+- What is said under an item ("Not answered: ...") no longer covers the edge
+  of its field or its answers at the foot of the side panel.
+- Words typed but not sent are there again after a visit to the Inbox app.
+- A window that was signed out says so of a message it couldn't send, and no
+  longer that harness isn't answering.
+- A question that waits stands in the conversation from the start, and what
+  harness says after the answer comes below it.
+- Lately is hidden while it is empty, and the note under "Deny" says what a
+  deny does.
+- In the Log every line says what it is about: an item by its number, title
+  and answer, a model call by its model, a command as you typed it, a message
+  with the "[check]" in front of it. Many said only their kind.
+- A schedule has one name in the Log, "Schedule: check", in the list of runs,
+  over the open run and in its lines; so have goals and triggers. The filter
+  finds a line by these words and by the log's own.
+- "130 new runs" in the Log goes once the newest runs are shown. With more
+  than 100 of them it stayed, whatever you pressed.
+- A run that ended, or was cut off when harness stopped, no longer says
+  "Running" in a Log that was left open.
+- In the Log a run's title stands in quotation marks where it is the words of
+  your own message, as it does on the desk.
+- Harness's own lines behind a message (what a schedule skipped, a limit, a
+  reply that was cut) are in the Log's line of it as "added by harness: …", also
+  when the message is long, and the filter finds them. A long text opened with
+  "Show all" keeps its paragraphs.
+- Back or Forward to a run while harness isn't answering opens it by itself
+  once harness is back, unless you have typed in the filter or pressed
+  something else since.
+- Files and the Log stand where you left them when you come back from another
+  page: the Log at the line or run you were reading, whatever was written
+  meanwhile, with the filter's words and all runs if they were shown. In
+  Files, Back to a folder whose file is gone puts the focus on the row in its
+  place; it was on "Workspace", out of view.
+- Files reads the open folder or file again when you come back to it, and
+  every 20 seconds while you see it. What you read stays in its place, and a
+  screen reader is told only of what you opened yourself.
+- In the Log and in Files a list drawn in a hidden window takes no press at
+  the moment the window is back: its half second counts from the first frame
+  you see.
+- An app opened on the desk says "Signed out. Open the desk from the Gweyn
+  Harness app." when its session is over. It said that its link was from an
+  earlier start, though no link had opened it.
+- The page "Apps" fits its header again when you change the browser's text
+  spacing, and an open list over an app never gives the page scroll bars.
+- In the Log no dividing line stands under "No line matches."
+- Changes of Settings that weren't saved: the line under the chat names one
+  that is still open and how many more there are, until none is left. It
+  went on naming one that was saved since, or none at all.
+- A refusal counts as seen only when it was in view for a second with
+  nothing over it, and what harness was away for keeps its "Not saved." until
+  then.
+- What is said of a refused choice goes once harness has that value after
+  all, set elsewhere; with another value than before, once it was seen.
+- A theme or a size refused in the top bar is said until harness is back,
+  whatever Settings has open; it no longer takes the place of an older one
+  there.
+- Escape in Settings keeps a value harness refused, as Close does, and
+  Enter sends it again.
+- A change that couldn't be undone keeps its own words; the reason stands in
+  the line of its number and time.
+- No field of Settings cuts what is typed or pasted. Over 40 letters the
+  limit stands under "Name" and "Addresses you as", and harness's answer
+  comes with the refusal. A very long text pasted into "Your own words" no
+  longer holds the page up for seconds.
+- A photo refused after "Your own portrait" was folded opens it.
+- When the control with the keyboard's focus goes, the focus stays in its
+  tab: Model and Voice, as replies are switched off elsewhere; "Show all" of
+  a change that couldn't be undone; a portrait that is gone.
+- System shows the workspace folder, and says when the provider in use has no
+  address set.
 
 ### Times
 

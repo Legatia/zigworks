@@ -390,11 +390,20 @@ const setup_script =
     \\  // Its room is kept on the page, so its coming moves nothing.
     \\  function watch(w, f, due) {
     \\    var timer = 0, since = 0, seen = false;
+    \\    // (counted from the first frame that shows it: a hidden window draws none; and anew where the window is hidden
+    \\    // before its second is over)
+    \\    function count() { if (since === Infinity && !covered(w)) since = Date.now(); }
+    \\    document.addEventListener("visibilitychange", function () {
+    \\      if (!document.hidden || Date.now() - since >= 1000) return;
+    \\      since = Infinity;
+    \\      requestAnimationFrame(count);
+    \\    });
     \\    function show(yes) {
     \\      clearTimeout(timer);
     \\      if (w.hidden !== yes) return;
     \\      w.hidden = !yes;
-    \\      since = covered(w) ? Infinity : Date.now();
+    \\      since = Infinity;
+    \\      requestAnimationFrame(count);
     \\      seen = false;
     \\      f.classList[yes ? "add" : "remove"]("risk");
     \\      describe(f, w.id, yes);
@@ -938,7 +947,7 @@ test "a_plain_address_elsewhere_is_said_on_the_page" {
     try t.expect(has(far, "return Date.now() - since < 1000 || !(seen || (r.top >= 0 && r.bottom <= window.innerHeight));"));
     try t.expect(has(far, "if (a || b) return (a ? warn : pwarn).bring();"));
     // and the second it is to be seen for is one with no bubble over it
-    try t.expect(has(far, "since = covered(w) ? Infinity : Date.now();"));
+    try t.expect(has(far, "since = Infinity;\n      requestAnimationFrame(count);"));
     try t.expect(has(far, "if (!over && since === Infinity) since = Date.now();"));
     try t.expect(has(far, "if (over && Date.now() - since < 1000 && covered(w)) since = Infinity;"));
 }

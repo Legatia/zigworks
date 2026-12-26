@@ -44,7 +44,8 @@ runs out. The app opens
 `/enter?code=…`, and harness answers with a session cookie (HttpOnly,
 SameSite=Strict, no expiry) that it keeps in memory only: a restart of
 harness ends every session, and the app enters again on its own. Nothing
-reusable is written to disk.
+reusable is written to disk. Without a session every address of the desk
+says "Signed out. Open the desk from the Gweyn Harness app."
 
 A limit: a program running as you on this computer could read the code
 file within its 60 s, or talk to harness the way the app does. That's the
@@ -91,6 +92,11 @@ under Needs you, and its title stays in view while the rest of the item
 scrolls beneath it. A new item too tall for the chat is shown from its
 title on.
 
+When the window changes its size, or a phone is turned, what you are at
+stays in view: the field or button with the focus, or else the item or line
+at the top of what you had scrolled to. Making the window as it was brings
+back what it showed.
+
 **What allows is read first.** An answer that allows something ("Allow
 once", "Always allow", "Approve", "Send" of a draft) is taken only when
 the first and the last line of the item's title, of its text and of its
@@ -110,8 +116,11 @@ had the keyboard. When the answers move under a press, the item says
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
-going (your message's first line, or "Routine: NAME"), its helpers and how
-long; the app a live session is in and until when ("Safari until
+going (your message's first words, "Private message" in a private
+conversation, or "Schedule: NAME", "Goal: NAME" and so
+on for one that started by itself; `said` in the state's `runs` is true
+for your words only),
+its helpers and how long; the app a live session is in and until when ("Safari until
 14:02"; with the small avatar "Until 14:02"); how many items are open ("2
 open items", "1 urgent item"), or "Nothing needs you."; the next thing
 coming. When the chosen avatar can't be loaded or drawn, the stage says
@@ -162,7 +171,8 @@ run stopped."), and only "It is closed." when it is not among the last
 twenty of the past hour, or when your own answer from here had no reply and
 may have been the one. A press on an item that has closed is told how, as in
 Telegram and the terminal: "Already answered: allowed once, 14:03." What
-comes after it is held for half a second, as every new item is. One without
+comes after it is held for half a second, as every new item is (counted from
+the first frame that shows it, and anew if the window is hidden within it). One without
 a title is titled by its kind. A title is the first line of its item's text;
 where harness cut that line (at 200 bytes) the title ends at its last whole
 word with "…" and the text goes on from there, so no word stands twice, here
@@ -171,7 +181,21 @@ answered while harness isn't answering. Words typed while one approval
 waits in that conversation answer it as a message in Telegram would (it is
 denied, the agent goes on with your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
 from the log at start; a private conversation's are never on disk, so
-after a restart its history starts empty and the desk says so. An open
+after a restart its history starts empty and the desk says so. A message
+that harness never answered, because it stopped or was ended, has a line
+under it after the restart: "Not answered: harness stopped.", or "Not
+answered: harness stopped before you answered." where a question was open.
+A message that still waited in line is there too, with the first line under
+it; only a voice note that waited is not, since it has no words yet. One
+whose answer did not get through has "The answer is not delivered yet."
+while harness still sends it again, and "The answer was not delivered." where
+it does not: dropped, run out, or waiting for you in the inbox. Once it got
+through, the answer stands where it came. What
+you stopped yourself has no such line. What harness answered itself (an
+error, a limit, an empty answer) stands there again, with what the run
+changed. A message's Undo button is gone after a restart; while the run can
+still be undone, `/undo RUN` stands behind it ("Changed 1 file in notes/.
+/undo 4186"). Send it to undo the run. An open
 page keeps up to 200 while you read further up; where older ones are left
 out it says "Earlier messages aren't shown." The
 microphone ("Record a message") shows when `[voice]` is set: what you say
@@ -189,7 +213,10 @@ the top bar: the app and desktop it is on, until when, its last action, and
 **Stop session**. A new reply is read
 once, whole, to a screen reader (a polite live region); an item's message
 there leaves out the chat's "(Reply with text …)" line, since the item has
-its own field. With Telegram off, harness says so in main the first time it
+its own field. A question is one message there, however long; once it is
+closed the message is its text and how it closed, without "Allow this?
+[15]" and without the lines on what its buttons would have added, with
+Telegram connected too. With Telegram off, harness says so in main the first time it
 starts that way, not at every start (`state/said-at-start`).
 The **Deep research** switch at the chat's head shows whether the agent may
 offer a research run in that conversation, and sends `/deep on` or `/deep
@@ -219,13 +246,28 @@ is open again.
   JPEG or PNG, up to 10 MB, with the line "This is me, someone who agreed,
   or a made-up character." ticked first, and stays in `avatars/NAME/`).
   A one-line field is saved when you leave it or press Enter; Escape
-  drops the edit and saves nothing. Your own words are several lines, so
+  drops the edit and saves nothing. One harness refused stays in its
+  field, with Escape as with Close, and Enter sends it again. No field cuts what is typed or
+  pasted: over 40 letters the limit is said under the name and how it
+  addresses you, and harness's own answer comes with the refusal. Your
+  own words are several lines, so
   they have **Save words**, and Settings stays open over words that are
   not saved until you save or discard them; closed while they are being
   saved, it closes once harness has taken them. After a reload of the
   page they stand there again, not saved. A change harness refused
-  is said at its setting, or under the chat when Settings is closed; a
-  sentence too long for the room there is cut, with "Show all". A
+  is said at its setting; a
+  sentence too long for the room there is cut, with "Show all". Until it
+  was in view for a second, with nothing over it (what "Show all" holds
+  back isn't waited for), its tab is marked, and
+  with Settings closed the line under the chat names one such change and
+  how many more there are ("Not saved: … 1 more in Settings."); it follows
+  as they are read or saved, until none is left. If harness was only
+  away, "Not saved." (or a change's "Not undone") stays without the
+  reason: at a field until it is saved, elsewhere until you have seen it
+  since harness is back, or tried again. A refused choice's sentence goes
+  once harness has that value after all, set elsewhere; with another value
+  than before, once you have seen it. A photo refused after "Your own
+  portrait" was folded opens it. A
   personality's portrait is a change of its own, asked for once harness
   has taken the personality (by the next desk in the tab, when the page
   was left before that): refused, that is said under Portrait, and the
@@ -250,7 +292,9 @@ is open again.
   confirms, from half a second after the question ("Press again to
   undo."; Escape lets it go). The row says "Undoing…" until harness has
   answered, also in a list opened again meanwhile, and then what came of
-  it (when it was undone, or why harness did nothing). The row keeps
+  it, in the line of number and time: when it was undone, or "Not undone"
+  and why, cut to one line with "Show all" where the row has no room for
+  all of it. The change's own words stand. The row keeps
   its height then, so no other row moves; undone, its words have the
   button's room, and a narrow window breaks the line of number and times
   between them, inside one only where it doesn't fit whole. A day of
@@ -262,9 +306,19 @@ is open again.
 - **System:** the provider and the three models (the agent's, the
   helpers', memory's), written to `[model]` in `config.ini` and in use at
   once; while something runs, harness applies them by itself when it ends.
-  Quiet hours, as `/quiet` sets them (empty is off); the version and the data folder. A provider
-  whose key isn't stored says so; keys go in with `harness secret add`.
+  Quiet hours, as `/quiet` sets them (empty is off); the version, the
+  data folder and the workspace folder. A provider
+  whose key isn't stored or whose address isn't set says so (`key` and
+  `address` of its line in `GET /desk/api/state`); keys go in with
+  `harness secret add`.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
+
+When the control with the keyboard's focus goes (Model and Voice, once
+harness says that replies aren't read aloud; "Show all", once its sentence
+fits; a portrait that is gone), the focus goes to the one above it in the
+same tab. In a list of changes loaded anew it stays with its change: on
+Undo, else on the line of number and time. A field with an edit that isn't
+saved stays.
 
 An option chosen with the arrow keys (the theme, a personality, a
 portrait, or a provider in its list) is saved 0.6 s after the last arrow,
@@ -418,6 +472,7 @@ Google's reason when it gave one).
 For the desk apps (harness's side, on the app server's port):
 
 - `GET /alive`: 200 and the word `harness` while harness runs.
+- `GET /`: 303 to `/desk`; without a session the same page as `/desk`'s.
 - `GET /enter?code=CODE`: 303 to `/desk` with the session cookie, or 403.
 - `/desk` (the page), `/desk/static/F` (its files, in the binary),
   `/desk/avatars/NAME/F` (`avatars/`), `/desk/assets/P` (the fit's
@@ -430,7 +485,9 @@ For the desk apps (harness's side, on the app server's port):
   `POST answer`, `POST seen`, `POST settings`, `POST voice?conv=` and
   `POST upload?avatar=&part=&consent=yes` (10 MB), `POST speech`,
   `GET connectors`, `GET changes`, `POST change-undo`, `POST system`. A
-  lost session answers 401 `{"error":"signed out"}`.
+  lost session answers 401 `{"error":"signed out"}`; a page of the desk's
+  asked for without one is 401 "Signed out", and what a page loads gets
+  that page's sentence as plain text.
 - `POST answer` names the item by its number and its `created`. Another
   item can have the number when harness was started on an empty or restored
   folder while a page stayed open: such an answer is for no item

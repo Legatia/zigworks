@@ -290,9 +290,9 @@ log`, `git show`, `ls`, `pwd`, `wc`, `du`, `df`, `whoami`, `uname` and
 options a `*` never stands for (above). Not `git diff`: given a path
 outside the repository it compares any file (`git diff /etc/hosts
 /dev/null`), so it is covered exactly. When the day grants
-more than the call shown, the question says what ("Allow 24 h also
+more than the call shown, the question says what ('"Allow 24 h" also
 allows, for 24 hours: shell@host git status * (commands that start the
-same way)"; for a page "… fetch example.com, any address on that host";
+same way)'; for a page "… fetch example.com, any address on that host";
 for an MCP tool "… mcp mail/mail_send with any arguments", whatever the
 arguments the question shows). A question names a
 definition other than `main` and `helper` (`[researcher] Run a command
@@ -304,8 +304,9 @@ covers. `/grants` lists them with who they cover and until when; `/grant
 rm N` removes one.
 
 **Always** adds a line to `rules` and allows the call: the question shows
-the line first ("Always allows it from now on, adding this rule: allow
-shell@host git status *").
+the line first ('"Always" allows it from now on, adding this rule: allow
+shell@host git status *'). Once a question is closed its message and its
+item leave these two lines out.
 It is a command as a grant takes it (its first words with ` *` for one
 that only reads, else the whole command; in the environment it was asked
 in), an address's scheme and host with `/*` (`allow fetch

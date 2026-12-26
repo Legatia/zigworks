@@ -193,6 +193,13 @@ pub fn outsideTool(tool: []const u8) bool {
     return roleOf(tool[0..sep], &.{}) != .home;
 }
 
+/// Whether log line `v` begins a run on a job's report: its text is
+/// harness's note of it, not the message of who the run is by.
+pub fn ofJob(a: Allocator, v: ?jv.Value) bool {
+    for (ofLine(a, v) catch return false) |n| if (std.mem.eql(u8, n, "job")) return true;
+    return false;
+}
+
 /// The strings of a log line's `outside` (a private line's are none).
 pub fn ofLine(a: Allocator, v: ?jv.Value) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;

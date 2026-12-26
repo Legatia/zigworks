@@ -6,22 +6,48 @@ memory changes, briefs, tasks, settings changes, posts. Each line of a
 run (a chat turn, a task, a brief, a helper's task) carries `rid`, the
 run's id (the `seq` of its first line), `conversation`, where it reports
 (a helper's is its parent's), and `run`, its label (`chat`, `task NAME`,
-`brief NAME`, `chat/h1`). Its first line also names who started it,
+`brief NAME`, `chat/h1`); where runs are listed a `chat` is called by the
+first words of its message. Its first line also names who started it,
 `by` (`owner`, or `schedule:NAME` for a task or brief; a helper has its
 parent's), its definition, `agent` (`main`, `helper` or another), and for a
 helper `parent`, the rid of the run that delegated it; gate and tool
 lines carry `agent` too, a `shell` call that names `dir` carries it on
 both, and tool lines carry the output's whole size, `bytes`.
+A message that waits in line has a line of kind `chat` of its own,
+`queued` (`conversation`, `text`; none in a private conversation): the
+first line of its turn has its words again and names that line's `seq` as
+`queued`, as does the line it is changed in, and `dropped`, written when
+you stop it first, or `turn failed` (`why`), when its turn could not begin.
+A turn's last line has its `answer`, `steps` and, where the model did not
+end it itself, `ended_by` (`limit_s`: the time limit it reached, in
+seconds). A turn that ends in an error has a last line `failed` (`why`) in
+place of its answer. `harness log tail` and the Log app then show the later
+line only; the file keeps both.
 A post is a line of kind `send`: `to`, `event` (`sent`, `refused`,
-`held`, `kept`, `failed`), `bytes`, `text`, `files`, `buttons`, `final`,
-`implicit`, `delivered`, the first message's id, the number of messages,
-and the item a post that did not get through is kept as. A definition
+`held`, `kept`, `failed`), `bytes`, `tag` (what stands in front of the
+text, "[check]"), `text` (what the agent wrote; where a schedule or trigger
+had nothing to say but skipped calls, the list of them), `after` (harness's
+own lines behind it: what a schedule skipped, what the run changed, the
+limit it ended at, a reply that was cut; `null` when there are none; up to
+2,048 bytes, as every field), `files`, `buttons`, `final`, `implicit`,
+`delivered`, the first message's id, the number of messages, the item a
+post that did not get through is kept as, and `changed` (how many files the
+run changed, where the post says so; else `null`). Harness's own line at a run's end
+(a limit, an error) is a line `sent` of that run with `after` and without
+`text`, once it got through; it is not `final`. Once a kept post got
+through, sent again by harness or by you, it has a line of its own, `sent`
+with its `text`, `after` and `item`, of no run; harness's own line, kept, is
+its `text` there. A definition
 saved or removed is a line of kind `agent`: `saved` (`name`, `by`,
 `agent`, `item`, `widens`, `sha256` of the new file) or `removed`
-(`name`, `by`). Inbox items are lines of kind `inbox`: `open` (`item`,
-`type`, `conversation`, `rid`, `title`), `shown`, `answered` (`item`,
-`key`, `via`, the size of its text), `expired`, `void`, `withdrawn`,
-`done`, `remind`; gate lines name the item ("allowed once by the owner
+(`name`, `by`). Lines of kind `config` with `event` `signal` (`signal`) or
+`ending` come before the runs that harness's own stop ends; `start` and
+`stop` are its first and last. A `model` line has the `provider` and its `model`. Inbox
+items are lines of kind `inbox`, each with the `item` and its `title`:
+`open` (`type`, `conversation`, `rid`), `shown`, `answered` (`key`, `via`,
+`answer` in words, as "allowed once" or "denied with your reason", and the
+size of a text typed for it), `expired`, `void`, `withdrawn`, `done`; and
+`remind`; gate lines name the item ("allowed once by the owner
 (item 41)"). Triggers are lines of kind `trigger` (`name`, `event`):
 `poll` (status, bytes, new, queued, why), `check` (events, yes, tokens),
 `start` (the run, event ids), `done`, `dropped`, `paused`, `resumed`,

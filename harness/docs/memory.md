@@ -322,7 +322,9 @@ that run's steps (16 KB, as `/session` does). What a run may search:
 | where others read (a group) | nothing: it has no `history` |
 
 What was said with `/private on` keeps only sizes and hashes in the log,
-so it is never found, and a private run's steps are not shown. You search
+so it is never found, and a private run's steps are not shown. (The
+switch holds for what is sent after it: a message sent before it, even one
+that still waits in line, is in the log with its words.) You search
 the same way with `/history WORDS` (one message) and `harness log search
 WORDS` (every conversation; an argument with spaces is a phrase; it works
 while harness runs). A `delegate` task gets `history` when it names it

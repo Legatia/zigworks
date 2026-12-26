@@ -809,13 +809,16 @@ fn routeCarryOf(arena: std.mem.Allocator, all: []const Line) !RouteCarry {
     return r;
 }
 
+/// What is said of quiet hours that start when they end.
+pub const same_times = "The two times are the same.";
+
 /// "22:00-07:00" (spaces and an en dash too) → quiet hours.
-pub fn parseQuiet(v: []const u8) error{BadQuiet}!Quiet {
+pub fn parseQuiet(v: []const u8) error{ BadQuiet, SameTimes }!Quiet {
     const dash = std.mem.indexOf(u8, v, "–") orelse std.mem.indexOfScalar(u8, v, '-') orelse return error.BadQuiet;
     const width: usize = if (std.mem.startsWith(u8, v[dash..], "–")) "–".len else 1;
     const start = parseClock(std.mem.trim(u8, v[0..dash], " \t")) catch return error.BadQuiet;
     const end = parseClock(std.mem.trim(u8, v[dash + width ..], " \t")) catch return error.BadQuiet;
-    if (start == end) return error.BadQuiet;
+    if (start == end) return error.SameTimes;
     return .{ .start = start, .end = end };
 }
 

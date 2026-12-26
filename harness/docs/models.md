@@ -75,12 +75,17 @@ Name: value` (up to 8; not `Authorization`, `x-api-key`, `x-goog-api-key`, `Host
 Anthropic-compatible gateways that take a bearer token. The `openai`
 preset sends `max_completion_tokens`, the others `max_tokens`
 (`[model] max_tokens`, default 32000: the most one reply may be, so a long
-file fits in one `write_file`).
+file fits in one `write_file`). A reply that ends the turn at that limit is
+posted with "The reply was cut at the model's output limit." after it; so
+is what an app's run and a workflow's agent step answer (`answer json`
+aside).
 
 Keys are stored like every secret: `harness secret add openrouter`. They
 are masked in all output and never logged. A provider whose key is not
 stored refuses its calls with one line naming the secret to add, and
-commands say so at start. `/status` lists each provider in use, its format
+commands say so at start ("No openrouter key is stored: model calls are
+refused. Add it with harness secret add openrouter."), as does the desk's
+chat. `/status` lists each provider in use, its format
 and whether its key is stored; `harness secret list` lists their keys.
 
 Errors read the same for every provider and name it (omnigate's as
@@ -349,8 +354,10 @@ real Ollama.
 ## Private conversations
 
 `/private on` keeps a conversation out of memory and keeps only sizes and
-hashes of it in the log; its words still go to the model's provider. With
-`private_model` they go to a model you name, and to no other:
+hashes of it in the log; its words still go to the model's provider. It
+holds for what is sent after it: a message sent before it, even one that
+still waits in line, is in the log with its words. With
+`private_model` a private conversation goes to a model you name, and to no other:
 
 ```ini
 [model]
