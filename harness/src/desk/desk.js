@@ -6383,11 +6383,13 @@ retry("chgAgain", loadChanges, "tabChanges");
  * when the pane is opened next). Refused, it says "Not undone" and why, cut
  * to the room there is with "Show all" (cutRow). When the answer broke off
  * (`ok` is null) only that stands there, until the list says it (undoAsk).
+ * A change the list has as undone stays so, whatever comes after.
  */
 function undoSaid(n, said, ok, at = Date.now() / 1000) {
   const c = changes && (changes.changes || []).find((x) => x.n === n);
   // (a list read since the press may say so already)
   const known = !!c && !!c.undone_at;
+  if (known && !ok) [said, ok] = ["Undone.", true];
   if (ok && c && !known) c.undone_at = at;
   const li = chgRow(n);
   if (ok && c && li) drawnFrom.set(li, changeFrom(c));
@@ -6460,7 +6462,9 @@ function undoAsk(n) {
     // (pressed again meanwhile: what comes of that is said)
     if (!undoLost.delete(n)) return;
     const li = chgRow(n);
-    if (li && c && c.undone_at) undoSaid(n, "Undone.", true, c.undone_at);
+    // (the list that is shown may be newer than this answer)
+    const at = [c, ...((changes && changes.changes) || [])].map((x) => x && x.n === n && x.undone_at).find(Boolean);
+    if (li && at) undoSaid(n, "Undone.", true, at);
     else if (li && c) notUndone(li);
     else if (li) undoClear(li);
     lookAgain();
@@ -6472,7 +6476,7 @@ function undoClear(li) {
   if (li.offsetHeight) li.style.height = li.offsetHeight + "px";
   if (rowWords) rowWords.observe(li.querySelector(".chg-text"));
   li.classList.remove("refused", "whole");
-  for (const e of li.querySelectorAll(".came, .more")) e.remove();
+  for (const e of li.querySelectorAll(".more")) e.remove();
   const p = $("chgSaid" + li.dataset.n);
   p.classList.remove("cut");
   note(p.id, "");
