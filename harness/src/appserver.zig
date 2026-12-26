@@ -3700,7 +3700,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "r.settledAt = Infinity;\n  if (shown) dim(r);\n  fromShown(r);");
     try expectHas(js, "if (unshown.size === 1) requestAnimationFrame(nowShown);");
     try expectHas(js, "if (r[at] === Infinity) r[at] = now;");
-    try expectHas(js, "if (!document.hidden) return;\n  for (const r of document.querySelectorAll(\".choices, .actions, .away\")) {");
+    try expectHas(js, "if (!document.hidden) return;\n  for (const r of document.querySelectorAll(\".choices, .actions, .away, #chgList li\")) {");
     // (what a new size of the window moved on the screen as well, sideways too and zoomed into; not the reader's pinch)
     try expectHas(js, "windowIs = [page.clientWidth, page.clientHeight].join();");
     try expectHas(js, "const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs) || glides;");

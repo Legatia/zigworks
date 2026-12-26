@@ -526,11 +526,11 @@ function nowShown() {
 // window is seen again)
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return;
-  for (const r of document.querySelectorAll(".choices, .actions, .away")) {
+  for (const r of document.querySelectorAll(".choices, .actions, .away, #chgList li")) {
     const young = ["settledAt", "rolledAt"].filter((at) => Date.now() - r[at] < 500);
     for (const at of young) r[at] = Infinity;
     if (!young.length) continue;
-    if (S.drawn && !r.matches(".away")) dim(r);
+    if (S.drawn && !r.matches(".away, li")) dim(r);
     fromShown(r);
   }
 });
@@ -6318,7 +6318,7 @@ let changesAsked = 0;
 // What a new answer changes in a list waits while a press is down on it,
 // and while an Undo asks in a list too short to scroll: no row moves from
 // under the hand. A row that moved all the same, or is new in the list, takes
-// no press for half a second (`cameAt`: from when).
+// no press for half a second (hold).
 const listWaits = new Map();
 let listPressed = false;
 const chgRow = (n) => $("chgList").querySelector('li[data-n="' + n + '"]');
@@ -6347,7 +6347,7 @@ function drawList(list, quiet, draw) {
   const now = (li) => (li.isConnected ? li : rowIn(list, li.dataset.n));
   const held = were.has(own) && now(own) ? own : [on, ...first].find((li) => li && li.isConnected) || first.find(now);
   if (held && now(held).getClientRects().length) pane.scrollTop += now(held).getBoundingClientRect().top - were.get(held);
-  if (were.size) for (const li of list.children) if (!were.has(li) || Math.abs(li.getBoundingClientRect().top - were.get(li)) > 1) li.cameAt = performance.now();
+  if (were.size) for (const li of list.children) if (!were.has(li) || Math.abs(li.getBoundingClientRect().top - were.get(li)) > 1) hold(li);
 }
 const rowIn = (list, n) => [...list.children].find((li) => li.dataset.n === String(n));
 /** The rows of `list`, one for each of `all` (`key`: which it is, `from`: what it is drawn from, `make`: draws it). One that is the same stays the element it is. */
@@ -6597,7 +6597,7 @@ function undoButton(c, what) {
   b.addEventListener("keydown", (e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); });
   b.addEventListener("click", (e) => once(b, async () => {
     // (a pointer's press, on its way as the rows moved, was meant for another)
-    if (!armed && e.detail && performance.now() - b.closest("li").cameAt < 500) return;
+    if (!armed && e.detail && tooSoon(b.closest("li").settledAt)) return;
     if (!armed) {
       if ($("chgSaid" + c.n).textContent === NOT_UNDONE) {
         undoClear(b.closest("li"));
