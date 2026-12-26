@@ -95,7 +95,11 @@ title on.
 When the window changes its size, or a phone is turned, what you are at
 stays in view: the field or button with the focus, or else the item or line
 at the top of what you had scrolled to. Making the window as it was brings
-back what it showed.
+back what it showed. In one column an item is answered under Needs you: the
+focus goes from its answer or its field in the chat to the same one there,
+the words and the caret with it, or to "Answer under Needs you", and back to
+the chat's copy when the window is wide again. The answers take no press for
+the first half second there either.
 
 **What allows is read first.** An answer that allows something ("Allow
 once", "Always allow", "Approve", "Send" of a draft) is taken only when

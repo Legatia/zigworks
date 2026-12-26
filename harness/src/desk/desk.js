@@ -3202,9 +3202,9 @@ function renderChat(mine) {
 
 // In one column the chat's copy of an item has no field (desk.css): the words
 // typed in it go into the one under Needs you as the window is made narrow.
-matchMedia("(max-width: 900px)").addEventListener("change", (e) => {
+function handWords() {
   const boxes = [...$("log").querySelectorAll(".item")].filter(typed);
-  if (!e.matches || !boxes.length) return;
+  if (!boxes.length) return;
   wordsLeft.push(...wordsOf(boxes));
   for (const box of boxes) {
     box.querySelector(".answer input").value = "";
@@ -3215,6 +3215,73 @@ matchMedia("(max-width: 900px)").addEventListener("change", (e) => {
   }
   renderNeeds();
   renderChat();
+}
+// Nor has it its answers there: the focus goes from one of them, or from the
+// field, to the same control under Needs you, or to the card's "Answer under
+// Needs you" where there is none. Wide again that link goes, and the focus
+// goes from it to the card. What came from the card goes back to it, words
+// and all, while the focus is still on it (`carried`: the control it went to,
+// which of its item's that is, whether words went with it, and where the side
+// panel stood).
+let carried = null;
+let sideAt = 0;
+const controls = (box) => [...box.querySelectorAll(".choices button, .choices input, .said .away")];
+const boxesOf = (list, it) => [...list.querySelectorAll(".item")].filter((x) => keyOf(x.it) === keyOf(it));
+// (the browser may have let go of a control that isn't drawn any more just
+// before the page hears of its new layout)
+let lastOn = null;
+let lostAt = 0;
+addEventListener("focusin", (e) => { lastOn = e.target; lostAt = Infinity; }, true);
+addEventListener("focusout", (e) => { lostAt = e.target.getClientRects().length ? 0 : performance.now(); }, true);
+/** The page's new layout takes the focus to `to`: it is in view, the caret where it was in its words, and its row is held as one that moved. */
+function carry(to, caret) {
+  const row = to.closest(".choices");
+  to.focus({ preventScroll: true });
+  if (caret) to.setSelectionRange(...caret);
+  spot = { a: to, e: to, at: null, gone: 0, top: topOf(to) };
+  toSpot();
+  if (row) holdMoved(row, S.drawn);
+}
+matchMedia("(max-width: 900px)").addEventListener("change", (e) => {
+  const on = document.activeElement;
+  const had = on && on !== document.body ? on : performance.now() - lostAt < 500 ? lastOn : null;
+  const box = had && had.closest("#needs .item, #log .item");
+  const nth = box ? controls(box).indexOf(had) : -1;
+  const caret = nth >= 0 && had.matches("input") ? [had.selectionStart, had.selectionEnd, had.selectionDirection] : null;
+  const came = carried;
+  carried = null;
+  if (!e.matches) {
+    if (had && had.matches("#log .to-needs")) {
+      box.tabIndex = -1;
+      return carry(box);
+    }
+    if (!came || came.to !== had) return;
+    const card = boxesOf($("log"), box.it).find((x) => !x.classList.contains("gone"));
+    const to = card && controls(card)[came.nth];
+    if (!to || typed(card)) return;
+    if (came.words) {
+      card.querySelector(".answer input").value = box.querySelector(".answer input").value;
+      box.querySelector(".answer input").value = "";
+      worded(card);
+    }
+    heldRows(() => { document.querySelector(".side").scrollTop = came.side; }, S.drawn);
+    return carry(to, caret);
+  }
+  const card = nth >= 0 && $("log").contains(box);
+  const [shut, words, long] = card ? [box.classList.contains("gone"), typed(box), caret && had.value.length] : [];
+  const there = () => card && boxesOf($("needs"), box.it).find((x) => x.classList.contains("gone") === shut);
+  const own = there() && typed(there());
+  handWords();
+  if (!card) return;
+  const to = there() && controls(there())[nth];
+  if (!to) {
+    const link = boxesOf($("log"), box.it).map((x) => x.querySelector(".to-needs")).find((x) => x && x.getClientRects().length);
+    return carry(link || $("needsH"));
+  }
+  // (its words stand behind those that were in the field already)
+  const by = words && caret ? to.value.length - long : 0;
+  carry(to, caret && [caret[0] + by, caret[1] + by, caret[2]]);
+  if (!shut && !own) carried = { to, nth, words, side: sideAt };
 });
 
 // The newest messages kept in the log (as many as harness gives of a
@@ -7577,6 +7644,7 @@ function spotNow() {
 function noteSpot() {
   if (performance.now() < spotEnd || (spotSize && spotSize !== windowSize())) return;
   spotSize = windowSize();
+  if (!oneColumn.matches) sideAt = document.querySelector(".side").scrollTop;
   const a = document.activeElement;
   if (spot && spot.e.isConnected && Math.abs(topOf(spot.e) - spot.top) < 2 && (spot.a ? spot.a === a : !midSeen(a))) return;
   spot = spotNow();

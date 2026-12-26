@@ -520,6 +520,10 @@ under `harness-vVERSION`.
   button you are at stays in view, or else the item or line you were
   reading; making the window as it was brings back what it showed. The page
   kept its number of pixels and showed another place.
+- When the window is made narrow while you are at an answer or at the field
+  of a question in the chat, the keyboard goes with the words to the same
+  one under Needs you, and back when it is wide again. It was at the top of
+  the page then, and the next letters went nowhere.
 - The button for the avatar's size stays where it was pressed when the page
   is scrolled.
 - An avatar that loads during a live session has the pose of a harness at
