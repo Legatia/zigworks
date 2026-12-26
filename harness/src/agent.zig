@@ -218,6 +218,7 @@ pub const Delivery = struct {
     /// The first message's id (for the log), and how many messages.
     message: i64 = 0,
     parts: u32 = 0,
+    /// How many of its files arrived.
     files: u32 = 0,
     /// Why it was not sent, in words.
     why: []const u8 = "",
@@ -7351,6 +7352,8 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
     // harness's own lines in a field of their own: a long text is cut in
     // the log, and they stand at its end
     const own = p.ownPart(words);
+    // a post whose files didn't all arrive: how many did
+    const short = d.status == .failed and p.files.len > 0;
     try r.logRun(.send, private, .{
         .to = target.name,
         .event = @tagName(d.status),
@@ -7359,6 +7362,8 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
         .text = own,
         .after = linesBehind(words, own),
         .files = files,
+        .files_sent = if (short) d.files else null,
+        .files_total = if (short) p.files.len else null,
         .buttons = buttons,
         .final = p.final,
         .implicit = p.implicit,

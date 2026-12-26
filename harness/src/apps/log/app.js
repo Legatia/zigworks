@@ -499,8 +499,14 @@
       drop("cache_read");
       drop("cache_write");
     } else if (l.kind === "send") {
-      // (its words went out before a file of it didn't)
-      if (event === "failed" && left.parts > 0) head = Array.isArray(left.files) && left.files.length > 1 ? "Sent without all its files" : "Sent without its file";
+      // (its words went out before a file of it didn't: harness counts those
+      // that arrived; an older line has no count)
+      if (event === "failed" && left.parts > 0) {
+        var of_it = left.files_total;
+        if (!(of_it > 0)) head = "Sent, but not whole";
+        else if (left.files_sent > 0) head = "Sent with " + left.files_sent + " of " + of_it + " files";
+        else head = of_it > 1 ? "Sent without its files" : "Sent without its file";
+      }
       // (what stood in front of it, "[check]")
       if (left.tag != null) head += ": " + take("tag");
       of = take("text");

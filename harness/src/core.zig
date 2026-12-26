@@ -26529,6 +26529,8 @@ const Recorder = struct {
     audio: []const u8 = "OggS-test-audio",
     fetched: usize = 0,
     file_fail: ?anyerror = null,
+    /// The document that is refused while set, by its name.
+    doc_refused: ?[]const u8 = null,
     /// How often "typing" was shown.
     typed: usize = 0,
     /// Called with each text sent (send and rich), once it is recorded and
@@ -26730,6 +26732,7 @@ const Recorder = struct {
         r.mutex.lockUncancelable(t.io);
         defer r.mutex.unlock(t.io);
         if (r.fail) |e| return e;
+        if (r.doc_refused) |n| if (std.mem.eql(u8, n, name)) return error.TelegramRefused;
         try r.note(place, try std.fmt.allocPrint(t.allocator, "DOC {s} ({d} bytes)", .{ name, data.len }));
         r.next_text += 1;
         return r.next_text;
@@ -27795,6 +27798,49 @@ test "an_attachment_outside_the_workspace_or_holding_a_stored_secret_is_refused"
         t.io.sleep(.fromMilliseconds(20), .awake) catch {};
     } else "";
     try t.expect(std.mem.indexOf(u8, last, "\"files\":\"flats.csv\"") != null);
+}
+
+test "the_log_says_how_many_files_of_a_message_arrived" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    for ([_][]const u8{ "a.pdf", "b.pdf", "c.pdf" }) |n| try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.workspace, n }), .data = "%PDF" });
+    // the second is refused: the third isn't sent either
+    f.rec.doc_refused = "b.pdf";
+    try f.e.script(1, model.toolReply("tu_1", "send", "{\"text\":\"Here are the quotes.\",\"files\":[\"a.pdf\",\"b.pdf\",\"c.pdf\"]}"));
+    try f.e.script(2, model.toolReply("tu_2", "send", "{\"text\":\"Here is the quote.\",\"files\":[\"b.pdf\"]}"));
+    try f.e.script(3, model.toolReply("tu_3", "send", "{\"text\":\"The other one.\",\"files\":[\"c.pdf\"]}"));
+    try f.e.script(4, model.textReply("That is all."));
+    try f.core.startWorker();
+    try f.core.handleText("send me the quotes");
+    try f.rec.waitFor("That is all.");
+    const sends = try sendLines(&f);
+    // (these fields, in this form, are what test-app-pages.mjs gives the Log app)
+    try expectHas(sends[0], "\"text\":\"Here are the quotes.\",\"after\":null,\"files\":\"a.pdf, b.pdf, c.pdf\",\"files_sent\":1,\"files_total\":3,\"buttons\":null,\"final\":false,\"implicit\":false,\"delivered\":false,");
+    try expectHas(sends[0], "\"parts\":1,\"why\":\"b.pdf was not delivered (TelegramRefused)\"");
+    try expectHas(sends[1], "\"files\":\"b.pdf\",\"files_sent\":0,\"files_total\":1,");
+    // one that arrived whole needs no count
+    try expectHas(sends[2], "\"files\":\"c.pdf\",\"files_sent\":null,\"files_total\":null,");
+    try expectHas(sends[2], "\"delivered\":true");
+}
+
+test "the_count_of_the_files_that_arrived_is_said_of_a_private_message_too" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    for ([_][]const u8{ "a.pdf", "b.pdf" }) |n| try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.workspace, n }), .data = "%PDF" });
+    f.rec.doc_refused = "b.pdf";
+    _ = try f.core.command(a, "/private on");
+    try f.e.script(1, model.toolReply("tu_1", "send", "{\"text\":\"Here are the quotes.\",\"files\":[\"a.pdf\",\"b.pdf\"]}"));
+    try f.e.script(2, model.textReply("That is all."));
+    try f.core.startWorker();
+    try f.core.handleText("send me the quotes");
+    try f.rec.waitFor("That is all.");
+    const sends = try sendLines(&f);
+    try expectHas(sends[0], "\"files\":{\"bytes\":12,");
+    try expectHas(sends[0], "\"files_sent\":1,\"files_total\":2,");
 }
 
 test "a_file_in_a_folder_the_run_may_not_read_is_not_posted" {

@@ -147,7 +147,9 @@ own lines behind it as "added by harness: …", its files, whom it went to, why
 it did not go and the item it is kept as; its other fields (how it was cut and
 handed over) are left out. "Not sent yet" is a message kept to be sent again,
 "Held" one over its conversation's hourly limit, "Sent without its file" one
-whose words arrived alone. Where the event is what was tried, the row says
+whose words arrived alone, "Sent with 1 of 3 files" one that arrived with some
+of them ("Sent, but not whole" in a log of before 0.5.2, which has no count).
+Where the event is what was tried, the row says
 first what came of it: "Alert 2 not placed", "Workflow message not delivered",
 "Still not sent". Such a line isn't found by its event (`rang`). A
 long text opened with "Show all" keeps its paragraphs; harness's own lines are

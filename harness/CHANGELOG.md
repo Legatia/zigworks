@@ -572,7 +572,8 @@ under `harness-vVERSION`.
 - The Log says first what happened, also where it didn't: "Alert 2 not placed",
   "Workflow message not delivered", "Still not sent". It said "Alert 2 rang",
   "Workflow told" and "Held before, sent" with "no" further on in the line. A
-  message whose file didn't arrive is "Sent without its file", not "Failed".
+  message whose file didn't arrive is "Sent without its file", not "Failed",
+  and one that arrived with some of them "Sent with 1 of 3 files".
 - A message kept to be sent again is "Not sent yet" in the Log, with the number
   of its item, which failed ones have too. It said "Kept", without the item.
 - "Verify the log" names the line it found by its time too, "line 51 (08:23:36)",
