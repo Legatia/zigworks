@@ -1229,6 +1229,8 @@ await check('inbox/app.js: closed items say how they ended in words, in a fixed 
   eq(p.el('closedTitle').hidden, true, 'no heading over nothing:');
   p.state.items = [
     item(6, 'answered', { kind: 'question', choices: [], answer: { key: null, text: 'Family', at: '2026-12-21T06:20:00Z', via: 'telegram' } }),
+    item(4, 'answered', { kind: 'question', choices: [], answer: { key: 'text', text: 'the blue one', at: '2026-12-21T06:10:00Z', via: 'bar' } }),
+    item(5, 'answered', { kind: 'question', choices: [], answer: { key: 'text', text: '(withheld)', at: '2026-12-21T06:15:00Z', via: 'bar' } }),
     item(7, 'answered', { answer: { key: 'deny', text: 'wait for the invoice', at: '2026-12-21T06:24:28Z', via: 'terminal' } }),
     item(8, 'answered', { answer: { key: 'allow', text: { bytes: 64 }, at: '2026-12-21T06:25:28Z', via: 'bar' } }),
     item(9, 'expired', { expires: '2026-12-21T07:00:00Z', answer: { key: null, text: null, at: '2026-12-21T07:00:00Z', via: 'harness' } }),
@@ -1238,9 +1240,9 @@ await check('inbox/app.js: closed items say how they ended in words, in a fixed 
   p.state.offset = 0;
   await p.poll();
   eq(p.el('closedTitle').hidden, false, 'the heading shows:');
-  eq(p.el('closed').querySelectorAll('h3').map((h) => h.textContent).join(', '), 'Answered (3), Expired (1), Cancelled (1)', 'the groups, in their order:');
+  eq(p.el('closed').querySelectorAll('h3').map((h) => h.textContent).join(', '), 'Answered (5), Expired (1), Cancelled (1)', 'the groups, in their order:');
   const text = plain(p.el('closed').textContent);
-  for (const want of ['Answered: “Family” · 21 Dec 06:20 · in Telegram', 'Answered: Not yet (“wait for the invoice”) · 21 Dec 06:24 · in the terminal', 'Answered: Pay · Private, 64 bytes · 21 Dec 06:25 · under Needs you', 'Expired · 21 Dec 07:00', 'Cancelled: harness restarted · 21 Dec 08:00', 'started by the schedule “bills”']) if (!text.includes(want)) throw new Error('the closed items lack ' + JSON.stringify(want) + ' in ' + JSON.stringify(text));
+  for (const want of ['Answered: “Family” · 21 Dec 06:20 · in Telegram', 'Answered: “the blue one” · 21 Dec 06:10', 'Answered: (withheld) · 21 Dec 06:15 · under Needs you', 'Answered: Not yet (“wait for the invoice”) · 21 Dec 06:24 · in the terminal', 'Answered: Pay · Private, 64 bytes · 21 Dec 06:25 · under Needs you', 'Expired · 21 Dec 07:00', 'Cancelled: harness restarted · 21 Dec 08:00', 'started by the schedule “bills”']) if (!text.includes(want)) throw new Error('the closed items lack ' + JSON.stringify(want) + ' in ' + JSON.stringify(text));
   for (const raw of ['[9]', '2026-12-2', 'schedule:bills', 'via terminal', 'void', 'in main', 'in the bar', 'by harness', '"wait', 'Answer it under']) if (text.includes(raw)) throw new Error('the closed items show ' + JSON.stringify(raw) + ' in ' + JSON.stringify(text));
 });
 

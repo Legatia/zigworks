@@ -290,6 +290,10 @@ under `harness-vVERSION`.
 - An answer sent with `/answer N` stays out of the log, and out of the
   desk's "You, on the desk: …" in Telegram, where the conversation or the
   item is private or the item asks for a password or a code.
+- A password or a code an agent asks you for goes to that agent alone: the
+  log and the Inbox say "(withheld)" for it, and `state/inbox` keeps only its
+  size. All had the words, and the Inbox app wrote "Answered: text" before
+  any answer in words.
 - The floating window you close stays closed when harness can't save that;
   the desk says "Not changed" instead of nothing.
 - In the setup pages the reason beside a field goes once you change that

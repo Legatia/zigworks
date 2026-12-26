@@ -671,8 +671,11 @@ where the owner gave it (`telegram`, `whatsapp`, `imessage`, `terminal`,
 question nobody was on, answered by harness: see Emergencies). Texts are masked as in the log (a
 stored secret shows as `[secret:NAME]`, in the message too); a private
 conversation's item keeps its texts while open, then only their sizes and
-keyed hashes (`{"bytes":N,"hmac":"…"}`). `state/inbox` is rewritten whole
-before anyone acts on a change; its first line keeps the next number.
+keyed hashes (`{"bytes":N,"hmac":"…"}`). An answer in words to a question that
+asks for a password or a code is `"(withheld)"` as `text`, in the log too, and
+only its size in the file; the agent that asked gets the words. `state/inbox`
+is rewritten whole before anyone acts on a change; its first line keeps the
+next number.
 Harness 0.3's `state/approvals` gives the first number and is then
 removed.
 

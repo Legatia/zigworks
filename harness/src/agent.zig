@@ -125,6 +125,9 @@ pub const Reply = struct {
     text: []const u8 = "",
     /// The inbox item it was asked in; 0: none was made.
     item: u64 = 0,
+    /// The question asked for a password, a code or the like: the words are
+    /// the agent's alone, never the log's.
+    secret: bool = false,
 };
 
 /// Tells the owner something beside the answer, at once.
@@ -7264,6 +7267,7 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
     if (size > max_question) return .{ .text = try std.fmt.allocPrint(a, "refused: too long to ask the owner ({d} bytes; a question and its draft are at most {d})", .{ size, max_question }), .is_error = true };
     if (try decideAndAsk(r, a, .ask_owner, "ask_owner", question, "", r.now())) |why|
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+    var secret = false;
     const out: tools.Output = out: {
         const asker = r.asker orelse break :out .{ .text = "no one to ask", .is_error = true };
         if (r.deadline_s > 0 and r.deadline_s * 1000 - util.nowMs(r.io) < 100) break :out .{ .text = "no time left in the turn to ask the owner", .is_error = true };
@@ -7288,7 +7292,10 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
         break :out switch (got.answer) {
             .answered => if (draft != null)
                 (if (eql(u8, got.key, "drop")) tools.Output{ .text = "dropped" } else if (got.text.len > 0) tools.Output{ .text = try std.fmt.allocPrint(a, "draft replaced by the owner: {s}", .{got.text}) } else tools.Output{ .text = "draft used as it is" })
-            else if (eql(u8, got.key, "text")) tools.Output{ .text = try std.fmt.allocPrint(a, "wrote: {s}", .{got.text}) } else tools.Output{ .text = try std.fmt.allocPrint(a, "chose: {s}", .{got.text}) },
+            else if (eql(u8, got.key, "text")) wrote: {
+                secret = got.secret;
+                break :wrote tools.Output{ .text = try std.fmt.allocPrint(a, "wrote: {s}", .{got.text}) };
+            } else tools.Output{ .text = try std.fmt.allocPrint(a, "chose: {s}", .{got.text}) },
             .timeout => .{ .text = "no answer in time", .is_error = true },
             .unsent => .{ .text = "the question could not be sent to the owner", .is_error = true },
             .withdrawn => .{ .text = if (r.env.stop.load(.acquire)) "stopped by the owner" else "no one is left to answer", .is_error = true },
@@ -7297,7 +7304,7 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
             .deferred => .{ .text = "no answer now", .is_error = true },
         };
     };
-    try r.logRun(.tool, r.isPrivate(), .{ .tool = "ask_owner", .arg = question, .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
+    try r.logRun(.tool, r.isPrivate(), .{ .tool = "ask_owner", .arg = question, .is_error = out.is_error, .output = if (secret) "wrote: (withheld)" else out.text, .bytes = out.text.len });
     return out;
 }
 

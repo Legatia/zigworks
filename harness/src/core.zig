@@ -6333,7 +6333,7 @@ pub const Core = struct {
 
     /// An item's title for its log lines; null once a private item's is gone.
     fn logTitle(it: *const inbox_mod.Item) ?[]const u8 {
-        return if (it.hidden == null) it.title else null;
+        return if (it.titleGone()) null else it.title;
     }
 
     fn logClosed(c: *Core, it: *const inbox_mod.Item) void {
@@ -6351,7 +6351,8 @@ pub const Core = struct {
     }
 
     /// The run's reply once its item closed (a private item's texts go once
-    /// it is read); null while it is open.
+    /// it is read, as does what was given for a secret); null while it is
+    /// open.
     fn replyOf(c: *Core, a: std.mem.Allocator, id: u64) ?agent.Reply {
         const eql = std.mem.eql;
         c.inbox.mutex.lockUncancelable(c.io);
@@ -6373,11 +6374,10 @@ pub const Core = struct {
             },
             // the owner's words, or a question's chosen label
             .text = a.dupe(u8, ans.text orelse if (eql(u8, it.kind, "question")) it.choiceLabel(key) orelse "" else "") catch "",
+            .secret = it.asksSecret(),
         };
-        if (it.private) {
-            c.inbox.hide(it);
-            c.saveInbox();
-        }
+        c.inbox.hide(it);
+        if (c.inbox.hid) c.saveInbox();
         return reply;
     }
 
@@ -6538,7 +6538,8 @@ pub const Core = struct {
         const a = arena.allocator();
         c.inbox.mutex.lockUncancelable(c.io);
         defer c.inbox.mutex.unlock(c.io);
-        var any = false;
+        // (what the file still had of closed ones goes too)
+        var any = c.inbox.hid;
         for (c.inbox.items.items) |it| {
             if (it.status != .open or !it.isRun()) continue;
             const closed = c.closeLocked(a, it, .void, .{ .text = restarted_why, .at = c.now(), .via = .harness });
@@ -14390,10 +14391,8 @@ pub const Core = struct {
     fn hideItem(c: *Core, id: u64) void {
         c.inbox.mutex.lockUncancelable(c.io);
         defer c.inbox.mutex.unlock(c.io);
-        const it = c.inbox.find(id) orelse return;
-        if (!it.private or it.status == .open or it.hidden != null) return;
-        c.inbox.hide(it);
-        c.saveInbox();
+        c.inbox.hide(c.inbox.find(id) orelse return);
+        if (c.inbox.hid) c.saveInbox();
     }
 
     /// An open item a step's label waits on (made before a crash let the
@@ -56983,8 +56982,10 @@ test "words_answered_by_command_to_a_private_question_or_one_for_a_secret_are_in
     f.core.inbox.mutex.lockUncancelable(t.io);
     defer f.core.inbox.mutex.unlock(t.io);
     try t.expectEqual(6, f.core.inbox.find(1).?.hidden.?.answer.?.bytes);
-    for ([_]u64{ 2, 3, 4 }, [_][]const u8{ "wordsC", "green", "wordsD" }) |id, x|
+    for ([_]u64{ 3, 4 }, [_][]const u8{ "green", "wordsD" }) |id, x|
         try t.expectEqualStrings(x, f.core.inbox.find(id).?.answer.?.text.?);
+    // (the one for a password was read at once: only its size)
+    try t.expectEqual(6, f.core.inbox.find(2).?.hidden.?.answer.?.bytes);
 }
 
 /// `text` sent from `conv`'s message field, naming no item.
@@ -57188,6 +57189,40 @@ test "the_desks_message_field_never_answers_a_question_that_asks_for_a_secret" {
     const body = try std.fmt.allocPrint(a, "{{\"id\":1,\"created\":\"{s}\",\"key\":\"\",\"text\":\"open sesame\"}}", .{try deskCreated(&f, 1)});
     try expectHas(deskCall(&f, .POST, "answer", "", body).body, "\"took\":\"taken\"");
     _ = try waitDesk(&f, "history", "conv=main", "Thanks.");
+}
+
+test "a_password_an_agent_asked_for_is_given_to_it_and_kept_nowhere_else" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"What is the password of the router?\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(3, model.textReply("Thanks."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"set it up\"}");
+    for ([_][]const u8{ "open sesame", "the blue one" }, 1..) |words, id| {
+        _ = try waitDesk(&f, "history", "conv=main", try std.fmt.allocPrint(a, "\"item\":{d}", .{id}));
+        const body = try std.fmt.allocPrint(a, "{{\"id\":{d},\"created\":\"{s}\",\"key\":\"\",\"text\":\"{s}\"}}", .{ id, try deskCreated(&f, id), words });
+        try expectHas(deskCall(&f, .POST, "answer", "", body).body, "\"took\":\"taken\"");
+    }
+    _ = try waitDesk(&f, "history", "conv=main", "Thanks.");
+    try expectHas(try f.e.request(2), "wrote: open sesame");
+    const lt = try logText(&f);
+    try expectHas(lt, "\"output\":\"wrote: (withheld)\"");
+    try expectHas(lt, "\"output\":\"wrote: the blue one\"");
+    var app: std.ArrayList(u8) = .empty;
+    {
+        f.core.inbox.mutex.lockUncancelable(t.io);
+        defer f.core.inbox.mutex.unlock(t.io);
+        for (f.core.inbox.items.items) |it| try inbox_mod.render(&app, a, it, .page);
+    }
+    try expectHas(app.items, "\"key\":\"text\",\"text\":\"(withheld)\",\"at\"");
+    for ([_][]const u8{ lt, app.items, try inboxFile(&f) }) |x| {
+        try expectNot(x, "sesame");
+        try expectHas(x, "What is the password of the router?");
+        try expectHas(x, "the blue one");
+    }
 }
 
 test "an_approval_beside_a_question_in_words_takes_the_desks_message" {
