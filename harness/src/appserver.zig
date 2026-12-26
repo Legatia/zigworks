@@ -4446,6 +4446,7 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     try t.expect(std.mem.indexOf(u8, css, ".chg-what { display: none; }") == null);
     try expectHas(css, "#chgList .outcome.cut { display: block; padding-right: 66px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }");
     // (refused with Settings closed it is said under the chat: until that same Undo is taken)
+    try expectHas(js, "if (!li) return;\n  undoClear(li);");
     try expectHas(js, "// (taken after all: what the desk says of it no longer holds)\n  lookAgain();");
     // that harness was away for it is over: only "Not undone" stands, until it was read
     try expectHas(js, "untilRead(\"chgSaid\" + n, \"Change \" + n, \"Not undone: \", () => undoClear(chgRow(n)));");
@@ -4454,8 +4455,9 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     // the first click only asks (a tag on the row, the button's size and
     // place as they were); the second posts, and what harness said is shown
     try expectHas(js, "      return ask(true);\n    }");
-    // a double click, or Enter held down, is no second press
     const ask = std.mem.indexOf(u8, js, "      return ask(true);\n    }").?;
+    try t.expect(std.mem.indexOf(u8, js, "    if (!armed) {\n      if ($(\"chgSaid\" + c.n).textContent === NOT_UNDONE) {").? < ask);
+    // a double click, or Enter held down, is no second press
     const held = std.mem.indexOfPos(u8, js, ask, "if (performance.now() - askedAt < 500) return;").?;
     try t.expect(held < std.mem.indexOfPos(u8, js, ask, "post(\"change-undo\"").?);
     try expectHas(js, "if (e.repeat && e.key === \"Enter\") e.preventDefault();");
@@ -4491,8 +4493,11 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     // a dropped field posts nothing, whatever fires as it loses the focus,
     // until it has the focus again or is typed in
     try expectHas(js, "if (dropped || (v === going && !lost)) return;");
+    try expectHas(js, "dropOf.set(input, () => {\n    dropped = true;");
     try expectHas(js, "if (!edited(input) && input.getAttribute(\"aria-invalid\") === \"true\") return;\n    input.value = now();");
     try expectHas(js, "input.addEventListener(\"focus\", () => { dropped = false; input.title = \"\"; });");
+    // (Settings open still, over words on their way: Enter there is an attempt)
+    try expectHas(js, "if (e.key !== \"Enter\" || composing(e)) return;\n    dropped = false;\n    commit();");
     // a dialog's own cancel is refused and answered the same way, once
     try expectHas(js, "$(\"settings\").addEventListener(\"cancel\", (e) => {\n  e.preventDefault();\n  if (performance.now() - escapeAt > 250) escapeSettings();");
     // Close, Escape and a press beside the dialog all close through one
@@ -4601,11 +4606,16 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     const own = html[std.mem.indexOf(u8, html, "id=\"settings\"").?..];
     try t.expect(std.mem.indexOf(u8, own, "maxlength") == null);
     try expectHas(js, "const most = { whoName: 40, whoAddress: 40 };");
+    // (counted as harness counts them: an emoji is one)
+    try expectHas(js, "$(input.id + \"Hint\").hidden = v.length <= n || (v.length <= 2 * n && [...v].length <= n);");
     // a photo refused in the shut fold opens it, and a press on its way then does nothing
     try expectHas(js, "if (!own && fold && !fold.open) unfold(fold);");
     try expectHas(js, "if (!tooSoon(unfolded)) return;\n  e.preventDefault();");
     // the focus of a control that goes stays in its pane, and keys meant for that one do nothing
     try expectHas(js, "if (!had || !dlg.open || there(had.on)");
+    try expectHas(js, "handedAt = performance.now();\n    to.focus({ preventScroll: true });\n  };\n  new MutationObserver(handOn).observe(dlg,");
+    // (one taken out of the page too; one the owner left does not call the focus back)
+    try expectHas(js, "if (had || left.on.isConnected || document.activeElement !== document.body) return;\n      had = left;\n      handOn();");
     try expectHas(js, "if (e.target !== handed || performance.now() - handedAt > 500");
     // a portrait refused once Settings is closed is said under the chat
     try expectHas(js, "alsoOnDesk(at, refusal(e, \"\"), unless(e, \"Portrait not saved: \"));");
@@ -4649,6 +4659,30 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     try expectHas(html, "<dt hidden>Workspace folder</dt><dd class=\"mono\" id=\"sysWorkspace\" hidden></dd>");
     try expectHas(css, "@media (max-width: 680px) { .setting.roomy { --said: 40px; --lines: 2; } }");
     try expectHas(css, "@media (max-width: 360px) { .setting.roomy { --said: 58px; --lines: 3; } }");
+}
+
+test "a_refusal_in_settings_is_said_until_it_was_in_view_for_a_second" {
+    const js = deskFile("desk.js").?;
+    // the time it is in view starts anew once it isn't, or once something lies over it
+    try expectHas(js, "const READ = 1000;");
+    try expectHas(js, "r.top < view.bottom - 20)) && uncovered(p, view);");
+    try expectHas(js, "if (!there) u.since = 0;");
+    try expectHas(js, "else if (now - u.since >= READ) wasRead(id, u);");
+    // (the lines that "Show all" leaves out are not waited for)
+    try expectHas(js, "if (Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top) < r.height / 2) continue;");
+    // the desk says the latest and how many more there are, and what is left as one goes
+    try expectHas(js, "ended(text) + (others ? \" \" + others + \" more in Settings.\" : \"\");");
+    try expectHas(js, "if (deskSaid.own) sayOnDesk(deskSaid.at, deskSaid.raw, deskSaid.what, true);\n    else sayLeft();");
+    // one of the top bar is none of Settings': it goes as harness is back, and leaves an older one there alone
+    try expectHas(js, "const own = !here || $(at).hidden || !$(at).classList.contains(\"bad\");\n  if (!own) {\n    unseen.delete(at);");
+    try t.expectEqual(2, std.mem.count(u8, js, "unless(e, \"Not saved: \"), here);"));
+    try expectHas(js, "const others = unseen.size - (!own && unseen.has(at) ? 1 : 0);");
+    try expectHas(js, "if (deskStands() && deskSaid.own && only(deskSaid.raw) && !deskSaid.text.endsWith(AWAY)) sayLeft();");
+    // "Not saved." of a choice, harness back, stands until it was read from then on
+    try expectHas(js, "if (choice) untilRead(id, name, \"Not saved: \", () => tell(id, \"\"));");
+    // a choice's goes once harness has that value, and with another one than it had once it was seen
+    try expectHas(js, "wanted.set(at, { to, has, had: has() });");
+    try expectHas(js, "if (now !== to && u) {\n      u.over = goes;\n      continue;");
 }
 
 test "zoomed_into_the_desk_a_box_at_its_end_lets_the_view_move" {

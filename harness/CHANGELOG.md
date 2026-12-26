@@ -575,7 +575,13 @@ under `harness-vVERSION`.
 - A refusal counts as seen only when it was in view for a second with
   nothing over it, and what harness was away for keeps its "Not saved." until
   then.
-- Escape in Settings keeps a value harness refused, as Close does.
+- What is said of a refused choice goes once harness has that value after
+  all, set elsewhere; with another value than before, once it was seen.
+- A theme or a size refused in the top bar is said until harness is back,
+  whatever Settings has open; it no longer takes the place of an older one
+  there.
+- Escape in Settings keeps a value harness refused, as Close does, and
+  Enter sends it again.
 - A change that couldn't be undone keeps its own words; the reason stands in
   the line of its number and time.
 - No field of Settings cuts what is typed or pasted. Over 40 letters the
@@ -583,8 +589,9 @@ under `harness-vVERSION`.
   comes with the refusal. A very long text pasted into "Your own words" no
   longer holds the page up for seconds.
 - A photo refused after "Your own portrait" was folded opens it.
-- When replies are switched off elsewhere, the keyboard's focus stays in the
-  Voice tab as Model and Voice go.
+- When the control with the keyboard's focus goes, the focus stays in its
+  tab: Model and Voice, as replies are switched off elsewhere; "Show all" of
+  a change that couldn't be undone; a portrait that is gone.
 - System shows the workspace folder, and says when the provider in use has no
   address set.
 

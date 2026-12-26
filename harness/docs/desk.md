@@ -247,7 +247,7 @@ is open again.
   or a made-up character." ticked first, and stays in `avatars/NAME/`).
   A one-line field is saved when you leave it or press Enter; Escape
   drops the edit and saves nothing. One harness refused stays in its
-  field, with Escape as with Close. No field cuts what is typed or
+  field, with Escape as with Close, and Enter sends it again. No field cuts what is typed or
   pasted: over 40 letters the limit is said under the name and how it
   addresses you, and harness's own answer comes with the refusal. Your
   own words are several lines, so
@@ -257,13 +257,16 @@ is open again.
   page they stand there again, not saved. A change harness refused
   is said at its setting; a
   sentence too long for the room there is cut, with "Show all". Until it
-  was in view for a second, with nothing over it, its tab is marked, and
+  was in view for a second, with nothing over it (what "Show all" holds
+  back isn't waited for), its tab is marked, and
   with Settings closed the line under the chat names one such change and
   how many more there are ("Not saved: … 1 more in Settings."); it follows
   as they are read or saved, until none is left. If harness was only
   away, "Not saved." (or a change's "Not undone") stays without the
   reason: at a field until it is saved, elsewhere until you have seen it
-  since harness is back, or tried again. A photo refused after "Your own
+  since harness is back, or tried again. A refused choice's sentence goes
+  once harness has that value after all, set elsewhere; with another value
+  than before, once you have seen it. A photo refused after "Your own
   portrait" was folded opens it. A
   personality's portrait is a change of its own, asked for once harness
   has taken the personality (by the next desk in the tab, when the page
@@ -311,8 +314,11 @@ is open again.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
 When the control with the keyboard's focus goes (Model and Voice, once
-harness says that replies aren't read aloud), the focus goes to the one
-above it in the same tab. A field with an edit that isn't saved stays.
+harness says that replies aren't read aloud; "Show all", once its sentence
+fits; a portrait that is gone), the focus goes to the one above it in the
+same tab. In a list of changes loaded anew it stays with its change: on
+Undo, else on the line of number and time. A field with an edit that isn't
+saved stays.
 
 An option chosen with the arrow keys (the theme, a personality, a
 portrait, or a provider in its list) is saved 0.6 s after the last arrow,
