@@ -1217,8 +1217,6 @@ pub const Core = struct {
     grants: gate.Grants,
     gate: gate.Gate,
     log: log_mod.Log,
-    /// The last line (its seq) of the log as this start found it.
-    log_began: u64,
     /// Where runs' `history` reads the log.
     history_src: history_mod.Source,
     mem: memory.Store,
@@ -1840,7 +1838,6 @@ pub const Core = struct {
         try Io.Dir.cwd().createDirPath(io, c.paths.log_dir);
         c.log = try log_mod.Log.open(gpa, io, c.paths.log);
         errdefer c.log.close();
-        c.log_began = c.log.seq;
         try c.log.setSecrets(c.secret_list);
         // persona.md: never stops harness (it falls back and says why)
         c.persona = .{};
@@ -2173,7 +2170,6 @@ pub const Core = struct {
         if (Io.Dir.cwd().statFile(io, c.paths.snapshots, .{})) |_| {
             var scratch: std.heap.ArenaAllocator = .init(gpa);
             defer scratch.deinit();
-            c.finishLostRuns(scratch.allocator()) catch |e| c.log.write(.files, false, .{ .event = "runs cut off not finished", .why = @errorName(e) }) catch {};
             if (c.snaps.prune(scratch.allocator(), c.folderRoles())) |_| {} else |e| c.log.write(.files, false, .{ .event = "prune failed", .why = @errorName(e) }) catch {};
         } else |_| {}
         // the desk: what the owner last opened there, and the history of
@@ -23299,54 +23295,6 @@ pub const Core = struct {
         const text = buf[0..got];
         if (len == want) return text;
         return text[(std.mem.indexOfScalar(u8, text, '\n') orelse return null) + 1 ..];
-    }
-
-    /// At start: a run harness was cut off in (killed, a power cut) has its
-    /// folders' "before" snapshot and no "after". It gets it now, as of when
-    /// harness was last at work, so what it changed is known and can be
-    /// undone. (Harness's own stop waits until its runs have theirs.)
-    fn finishLostRuns(c: *Core, a: std.mem.Allocator) !void {
-        const f = c.folderRoles() orelse return;
-        const text = c.logTail(a) orelse return;
-        // the lines since harness's last start, up to this one's
-        var from: usize = 0;
-        var at: usize = 0;
-        while (at < text.len) {
-            const end = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse text.len;
-            if ((log_mod.seqOf(text[at..end]) orelse 0) > c.log_began) break;
-            if (std.mem.indexOf(u8, text[at..end], "\"kind\":\"config\",\"event\":\"start\"") != null) from = at;
-            at = end + 1;
-        }
-        var it = std.mem.tokenizeScalar(u8, text[from..@min(at, text.len)], '\n');
-        var lost: snapshots_mod.Lost = .{ .since = log_mod.seqOf(it.peek() orelse return) orelse return };
-        var last: i64 = 0;
-        var calls: std.AutoHashMapUnmanaged(i64, void) = .empty;
-        var skipped: std.ArrayList([]const u8) = .empty;
-        var runs: std.ArrayList(snapshots_mod.By) = .empty;
-        while (it.next()) |line| {
-            const v = jv.parse(a, line) orelse continue;
-            const str = struct {
-                fn of(o: std.json.Value, key: []const u8) []const u8 {
-                    return jv.str(jv.get(o, key)) orelse "";
-                }
-            }.of;
-            last = @max(last, util.parseIso(str(v, "time")) orelse 0);
-            const kind = str(v, "kind");
-            const rid = Unanswered.num(v, "rid");
-            if (std.mem.eql(u8, kind, "files") and std.mem.eql(u8, str(v, "event"), "snapshot skipped")) try skipped.append(a, str(v, "folder"));
-            if (std.mem.eql(u8, kind, "gate") and !std.mem.eql(u8, str(v, "decision"), "deny")) try calls.put(a, rid, {});
-            if (std.mem.eql(u8, kind, "tool")) _ = calls.remove(rid);
-            if (std.mem.eql(u8, kind, "turn") and Unanswered.num(v, "seq") == rid) try runs.append(a, .{ .rid = @intCast(rid), .run = str(v, "run"), .agent = str(v, "agent"), .by = str(v, "by"), .conversation = str(v, "conversation") });
-        }
-        // state/status says each half minute that harness is there; a call
-        // still going then may have gone on until the next time
-        var buf: [256]u8 = undefined;
-        const status = Io.Dir.cwd().readFile(c.io, c.paths.status, &buf) catch "";
-        if (std.mem.indexOf(u8, status, "\ntick ")) |i| last = @max(last, util.parseIso(std.mem.sliceTo(status[i + 6 ..], '\n')) orelse 0);
-        lost.until = @as(i128, last + @as(i64, if (calls.count() > 0) 32 else 2)) * std.time.ns_per_s;
-        lost.skipped = skipped.items;
-        lost.runs = runs.items;
-        try c.snaps.finishLost(a, c.workspace, f, lost);
     }
 
     /// At start: the history of conversations that aren't private, from
@@ -56346,16 +56294,14 @@ test "desk_alone_what_a_task_skipped_stands_in_its_result_after_a_restart_too" {
 
 /// Harness stopped and started again, the desk alone attached. With
 /// `killed` as if its process was killed when the log (`.log`) and
-/// state/inbox (`.inbox`) were as given, state/status too (`.status`) and
-/// without the file `.gone`.
-fn reopenAlone(f: *Fix, killed: ?struct { log: []const u8, inbox: []const u8, status: []const u8 = "", gone: []const u8 = "" }) !void {
+/// state/inbox (`.inbox`) were as given, and without the file `.gone`.
+fn reopenAlone(f: *Fix, killed: ?struct { log: []const u8, inbox: []const u8, gone: []const u8 = "" }) !void {
     const a = f.e.arena.allocator();
     f.core.close();
     if (killed) |k| {
         const p = try Paths.init(a, f.home);
         try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.log, .data = k.log });
         try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.home, "state", "inbox" }), .data = k.inbox });
-        if (k.status.len > 0) try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.status, .data = k.status });
         if (k.gone.len > 0) try Io.Dir.cwd().deleteFile(t.io, k.gone);
     }
     f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
@@ -56868,7 +56814,19 @@ fn notesSnapshot(f: *Fix, id: u64) ![]const u8 {
     return std.fs.path.join(a, &.{ f.core.paths.snapshots, "folders", &snapshots_mod.folderKey("notes"), try std.fmt.allocPrint(a, "{d}", .{id}) });
 }
 
-test "desk_alone_a_run_a_kill_cut_off_says_what_it_changed_and_can_be_undone" {
+/// The newest "before" snapshot of notes/ the log has: its run and its id.
+fn lastBefore(f: *Fix) !struct { rid: u64, id: u64 } {
+    const a = f.e.arena.allocator();
+    var it = std.mem.splitBackwardsScalar(u8, try logText(f), '\n');
+    while (it.next()) |line| {
+        if (std.mem.indexOf(u8, line, "\"when\":\"before\"") == null) continue;
+        const v = jv.parse(a, line) orelse continue;
+        return .{ .rid = @intCast(jv.int(jv.get(v, "rid")) orelse continue), .id = @intCast(jv.int(jv.get(v, "id")) orelse continue) };
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "desk_alone_a_run_a_kill_cut_off_can_t_be_undone" {
     var f: Fix = undefined;
     try f.initAlone("", "");
     defer f.deinit();
@@ -56879,44 +56837,14 @@ test "desk_alone_a_run_a_kill_cut_off_says_what_it_changed_and_can_be_undone" {
     try f.core.startWorker();
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
     try waitAsked(&f, 2);
-    // killed there: no line of its end, no "after"; meanwhile a file comes
+    // killed there: no line of its end, no "after", and none is made up
     const log = try logText(&f);
-    const status = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.status, a, .unlimited);
-    const mine = try std.fs.path.join(a, &.{ notes, "mine.md" });
-    {
-        var file = try Io.Dir.cwd().createFile(t.io, mine, .{});
-        defer file.close(t.io);
-        try file.writeStreamingAll(t.io, "mine");
-        const later: i96 = (@as(i96, util.nowSeconds(t.io)) + 600) * std.time.ns_per_s;
-        try file.setTimestamps(t.io, .{ .modify_timestamp = .{ .new = .{ .nanoseconds = later } } });
-    }
-    try reopenAlone(&f, .{ .log = log, .inbox = "", .status = status, .gone = try notesSnapshot(&f, 2) });
-    const one = try changedRun(&f, "main");
-    const says = try std.fmt.allocPrint(a, "you: M1\nharness: Not answered: harness stopped.||Changed 1 file in notes/. /undo {d}\n", .{one});
-    try t.expectEqualStrings(says, try deskSays(&f, "main"));
-    try reopenAlone(&f, null);
-    try t.expectEqualStrings(says, try deskSays(&f, "main"));
-    try f.core.startWorker();
-    _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"/undo {d}\"}}", .{one}));
-    _ = try waitDesk(&f, "history", "conv=main", "removed notes/a.md");
-    try t.expect(!isIn(&f, notes, "a.md") and isIn(&f, notes, "mine.md"));
-    // one cut off long ago: what it changed is not known any more
-    try f.e.script(3, try writesNote(&f, "b"));
-    try f.e.script(4, model.textReply("Did B."));
-    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M2\"}");
-    _ = try waitDesk(&f, "history", "conv=main", "Did B.");
-    waitIdle(f.core);
-    const two = try changedRun(&f, "main");
-    try reopenAlone(&f, null);
-    try expectHas(try deskSays(&f, "main"), try std.fmt.allocPrint(a, "Did B.||Changed 1 file in notes/. /undo {d}\n", .{two}));
-    const gone = for (0..9) |i| {
-        const p = try notesSnapshot(&f, 9 - i);
-        if (Io.Dir.cwd().statFile(t.io, p, .{})) |_| break p else |_| {}
-    } else return error.TestUnexpectedResult;
-    try reopenAlone(&f, .{ .log = try logText(&f), .inbox = "", .gone = gone });
-    try expectHas(try deskSays(&f, "main"), "Did B.||Changed 1 file in notes/.\n");
-    try t.expectEqualStrings("Can't be undone: harness stopped before it kept what the run changed.", try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{two})));
-    try t.expect(isIn(&f, notes, "b.md"));
+    const one = try lastBefore(&f);
+    try reopenAlone(&f, .{ .log = log, .inbox = "", .gone = try notesSnapshot(&f, one.id + 1) });
+    try t.expectEqual(null, std.mem.indexOf(u8, try logText(&f), "\"when\":\"after\""));
+    try expectHas(try deskSays(&f, "main"), "you: M1\nharness: Not answered: harness stopped.");
+    try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{one.rid})), "Can't be undone: harness stopped before it kept what the run changed.");
+    try t.expect(isIn(&f, notes, "a.md"));
 }
 
 test "desk_alone_the_way_to_undo_stands_once_where_the_post_had_it" {

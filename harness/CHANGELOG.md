@@ -115,10 +115,9 @@ under `harness-vVERSION`.
   stop ended says it in the desk's chat after the next start, behind "Not
   answered: harness stopped."; a task's or trigger's run has the line
   "[check] Not finished: harness stopped." there. They said nothing of it.
-- The same after harness was killed or the power went: the run's changes are
-  found at the next start, by the files' times, and Undo takes them back. It
-  said "Too old to undo". Where that can't be known any more it says "Can't be
-  undone: harness stopped before it kept what the run changed."
+- A run that was going when harness was killed or the power went says why
+  Undo can't take its changes back: "Can't be undone: harness stopped before
+  it kept what the run changed." It said "Too old to undo".
 - A conversation that begins in Telegram or another channel is listed on an
   open desk at once, with its dot. It came with the next reload.
 - "Waiting on you in House: ..." in Main says how it was answered on the

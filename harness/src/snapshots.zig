@@ -81,22 +81,6 @@ pub const Take = struct {
     /// A folder that isn't there is an error (by hand, the tool), not an
     /// empty snapshot (before and after a run).
     must_exist: bool = false,
-    /// The folder as it was at this moment (ns; null: now), as far as its
-    /// files' times say it: what came later is as the snapshot before has
-    /// it (`Store.finishLost`).
-    until: ?i128 = null,
-};
-
-/// Runs harness was cut off in (killed, a power cut), which have a "before"
-/// and no "after": those from number `since` on.
-pub const Lost = struct {
-    since: u64 = 0,
-    /// When harness was last at work (ns): what changed later isn't theirs.
-    until: i128 = 0,
-    /// The folders whose snapshot was refused or failed then.
-    skipped: []const []const u8 = &.{},
-    /// The runs, where only a helper of theirs took a "before".
-    runs: []const By = &.{},
 };
 
 pub const Taken = struct {
@@ -274,70 +258,6 @@ pub const Store = struct {
         return s.takeLocked(arena, src, opts);
     }
 
-    /// At start: takes the "after" snapshots of the runs `lost` is about,
-    /// as the folders were when harness was last at work.
-    pub fn finishLost(s: *Store, arena: std.mem.Allocator, workspace: []const u8, f: *const folders.Folders, lost: Lost) !void {
-        s.mutex.lockUncancelable(s.io);
-        defer s.mutex.unlock(s.io);
-        for (try s.headsLocked(arena)) |fo| {
-            var open: std.AutoArrayHashMapUnmanaged(u64, Header) = .empty;
-            for (fo.heads) |hd| {
-                const h = hd.h;
-                const rid = if (h.parent > 0) h.parent else h.rid;
-                if (rid == 0 or rid < lost.since) continue;
-                if (h.when == .after) _ = open.orderedRemove(rid);
-                if (h.when == .before) try open.put(arena, rid, h);
-            }
-            for (open.keys(), open.values()) |rid, h| {
-                const skipped = for (lost.skipped) |n| {
-                    if (std.mem.eql(u8, n, h.folder)) break true;
-                } else false;
-                if (skipped) continue;
-                const by: By = if (h.parent == 0) .{ .rid = rid, .run = h.run, .agent = h.agent, .by = h.by, .conversation = h.conversation } else for (lost.runs) |r| {
-                    if (r.rid == rid) break r;
-                } else .{ .rid = rid, .by = h.by };
-                const base = if (std.mem.eql(u8, h.folder, "/")) "" else h.folder;
-                const src: Source = .{
-                    .name = h.folder,
-                    .path = if (base.len == 0) workspace else try std.fs.path.join(arena, &.{ workspace, try native(arena, base) }),
-                    .base = base,
-                    .skip = try skipsFor(f.*, arena, base),
-                };
-                _ = s.takeLocked(arena, src, .{ .when = .after, .by = by, .until = lost.until }) catch |e|
-                    s.logLine(.{ .event = "snapshot skipped", .folder = h.folder, .why = @errorName(e) });
-            }
-        }
-    }
-
-    /// For a snapshot as of `at`: takes the files that changed or came
-    /// later out of `found`, and returns those the snapshot before has as it
-    /// has them, with those that seem to have been removed later.
-    fn holdBack(s: *Store, arena: std.mem.Allocator, src: Source, at: i128, found: *Found, prev: ?Snap, before: *const std.StringHashMapUnmanaged(File)) ![]const File {
-        var held: std.ArrayList(File) = .empty;
-        var there: std.StringHashMapUnmanaged(void) = .empty;
-        var kept: std.ArrayList(FoundFile) = .empty;
-        for (found.files.items) |ff| {
-            try there.put(arena, ff.path, {});
-            const old = before.get(ff.path);
-            // (one moved here keeps its time, but not that of its place)
-            if (ff.mtime <= at and (old != null or ff.ctime <= at)) try kept.append(arena, ff) else if (old) |o| try held.append(arena, o) else try found.skipped.append(arena, .{ .path = ff.path, .why = "later" });
-        }
-        found.files = kept;
-        for (found.skipped.items) |sk| try there.put(arena, sk.path, {});
-        const p = prev orelse return held.items;
-        for (p.files) |o| {
-            if (there.contains(o.path)) continue;
-            // the folder it was in, or the nearest still there
-            var dir = std.fs.path.dirnamePosix(o.path);
-            const st = while (true) : (dir = std.fs.path.dirnamePosix(dir.?)) {
-                const abs = if (dir) |d| try std.fs.path.join(arena, &.{ src.path, try native(arena, d) }) else src.path;
-                if (Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false })) |st| break st else |_| if (dir == null) break null;
-            };
-            if (st == null or st.?.mtime.nanoseconds > at) try held.append(arena, o);
-        }
-        return held.items;
-    }
-
     fn takeLocked(s: *Store, arena: std.mem.Allocator, src: Source, opts: Take) !Taken {
         const time = util.nowSeconds(s.io);
         // the folder itself as it is, never what a link there points to
@@ -354,7 +274,6 @@ pub const Store = struct {
         }
         var before: std.StringHashMapUnmanaged(File) = .empty;
         if (prev) |p| for (p.files) |pf| try before.put(arena, pf.path, pf);
-        const held = if (opts.until) |at| try s.holdBack(arena, src, at, &found, prev, &before) else &.{};
         // a file whose size and time are as they were is not read again,
         // unless that time is within 2 s of the last snapshot (file systems
         // that keep times to 2 s, or a write in the same moment)
@@ -384,7 +303,6 @@ pub const Store = struct {
                 if (!std.mem.eql(u8, &pf.sha, &stored.sha) or pf.exec != ff.exec) changed += 1;
             } else changed += 1;
         }
-        try files.appendSlice(arena, held);
         if (prev) |p| {
             var now: std.StringHashMapUnmanaged(void) = .empty;
             for (files.items) |nf| try now.put(arena, nf.path, {});
@@ -1121,7 +1039,7 @@ pub const Store = struct {
         refused: ?[]const u8 = null,
         missing: bool = false,
     };
-    const FoundFile = struct { path: []const u8, size: u64, mtime: i128, ctime: i128, exec: bool };
+    const FoundFile = struct { path: []const u8, size: u64, mtime: i128, exec: bool };
 
     /// The files a snapshot of `src` keeps, and those it names as skipped;
     /// links are never followed.
@@ -1168,7 +1086,7 @@ pub const Store = struct {
                     }
                     total += st.size;
                     const exec = if (has_exec) st.permissions.toMode() & 0o111 != 0 else false;
-                    try found.files.append(arena, .{ .path = rel, .size = st.size, .mtime = st.mtime.nanoseconds, .ctime = st.ctime.nanoseconds, .exec = exec });
+                    try found.files.append(arena, .{ .path = rel, .size = st.size, .mtime = st.mtime.nanoseconds, .exec = exec });
                     if (found.files.items.len > s.max_files) {
                         found.refused = try std.fmt.allocPrint(arena, "over {d} files", .{s.max_files});
                         return found;
@@ -1997,67 +1915,6 @@ test "a_run_whose_snapshots_were_pruned_is_too_old" {
     try t.expectEqualStrings("2", try f.get("a.md"));
     // a run never snapshotted
     try t.expect(!(try f.store.undo(a, 77, f.root, &fs)).found);
-}
-
-test "a_run_harness_was_cut_off_in_gets_its_after_at_the_next_start" {
-    var f: Fx = undefined;
-    try f.init();
-    defer f.deinit();
-    const a = f.arena.allocator();
-    for ([_][]const u8{ "same.md", "changed.md", "removed.md", "later.md", "both.md", "sub/later-gone.md" }) |n| try f.put(n, "one");
-    _ = try runSnap(&f, .before, 41, 0);
-    try f.put("changed.md", "two!");
-    try f.put("both.md", "two!");
-    try f.put("new.md", "new");
-    try f.tmp.dir.deleteFile(t.io, "src/removed.md");
-    const at = Io.Clock.real.now(t.io).nanoseconds + 5 * std.time.ns_per_s;
-    // after harness was cut off
-    const later: Io.Timestamp = .{ .nanoseconds = @intCast(at + 600 * std.time.ns_per_s) };
-    for ([_][]const u8{ "later.md", "both.md", "later-new.md" }) |n| {
-        try f.put(n, "three");
-        try setModified(f.tmp.dir, try std.fmt.allocPrint(a, "src/{s}", .{n}), later);
-    }
-    try f.tmp.dir.deleteTree(t.io, "src/sub");
-    try f.tmp.dir.createDirPath(t.io, "src/sub");
-    try f.tmp.dir.setTimestamps(t.io, "src/sub", .{ .modify_timestamp = .{ .new = later } });
-    const roles: folders.Folders = .{};
-    // a run of the life before the last is as it was: its "before" alone
-    try f.store.finishLost(a, f.root, &roles, .{ .since = 42, .until = at });
-    var res = try f.store.undo(a, 41, f.root, null);
-    try expectNames(&.{"src"}, res.cut);
-    try t.expectEqual(0, res.folders.len + res.pruned.len);
-    // so is one of a folder whose snapshot was refused then
-    try f.store.finishLost(a, f.root, &roles, .{ .since = 41, .until = at, .skipped = &.{"src"} });
-    try t.expectEqual(null, try f.store.filesChanged(a, 41, "src"));
-    try f.store.finishLost(a, f.root, &roles, .{ .since = 41, .until = at });
-    try t.expectEqual(3, (try f.store.filesChanged(a, 41, "src")).?);
-    try expectHas(try f.logText(), "\"event\":\"snapshot\"");
-    // once
-    const log = try f.logText();
-    try f.store.finishLost(a, f.root, &roles, .{ .since = 41, .until = at });
-    try t.expectEqualStrings(log, try f.logText());
-    res = try f.store.undo(a, 41, f.root, null);
-    try t.expectEqual(1, res.folders.len);
-    try t.expectEqual(0, res.cut.len + res.pruned.len);
-    for ([_][2][]const u8{ .{ "same.md", "one" }, .{ "changed.md", "one" }, .{ "removed.md", "one" }, .{ "later.md", "three" }, .{ "both.md", "three" }, .{ "later-new.md", "three" } }) |x| try t.expectEqualStrings(x[1], try f.get(x[0]));
-    try t.expect(f.gone("src/new.md") and f.gone("src/sub/later-gone.md"));
-}
-
-test "a_run_whose_helper_alone_changed_files_gets_its_after_as_its_own" {
-    var f: Fx = undefined;
-    try f.init();
-    defer f.deinit();
-    const a = f.arena.allocator();
-    try f.put("a.md", "one");
-    _ = try runSnap(&f, .before, 52, 50);
-    try f.put("a.md", "two!");
-    const at = Io.Clock.real.now(t.io).nanoseconds + 5 * std.time.ns_per_s;
-    try f.store.finishLost(a, f.root, &.{}, .{ .since = 50, .until = at, .runs = &.{.{ .rid = 50, .run = "chat", .agent = "main", .conversation = "home" }} });
-    try t.expectEqual(1, (try f.store.filesChanged(a, 50, "src")).?);
-    try t.expectEqual(50, (try f.store.newestRun(a, "home")).?);
-    const res = try f.store.undo(a, 50, f.root, null);
-    try t.expectEqual(1, res.folders.len);
-    try t.expectEqualStrings("one", try f.get("a.md"));
 }
 
 test "a_run_whose_after_was_refused_says_why_it_can_t_be_undone" {
