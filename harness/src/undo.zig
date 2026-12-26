@@ -101,6 +101,7 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
     var failed: std.ArrayList(u8) = .empty;
     var restores: std.ArrayList([]const u8) = .empty;
     var touched: std.ArrayList([]const u8) = .empty;
+    var kept: std.ArrayList(snapshots.Stays) = .empty;
     var n_failed: usize = 0;
     var out: std.ArrayList(u8) = .empty;
     for (res.folders) |uf| {
@@ -111,6 +112,7 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
             try (if (gone) &removed else &put_back).append(a, p);
         }
         try left.appendSlice(a, uf.left);
+        try kept.appendSlice(a, uf.kept);
         n_failed += uf.failed.len;
         if (uf.undone.len > 0) try touched.append(a, uf.name);
         for (uf.failed) |fl| try failed.print(a, "{s}{s} ({s})", .{ if (failed.items.len > 0) ", " else "", fl.path, fl.why });
@@ -136,7 +138,7 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
             try names(&out, a, removed.items);
         }
         try out.append(a, '.');
-    } else if (left.items.len + failed.items.len == 0 and res.pruned.len == 0 and res.cut.len == 0 and !refusedAny(res)) {
+    } else if (left.items.len + kept.items.len + failed.items.len == 0 and res.pruned.len == 0 and res.cut.len == 0 and !refusedAny(res)) {
         if (res.already > 0) return std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{rid});
         return std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{rid});
     } else try out.print(a, "Nothing of run {d} was undone.", .{rid});
@@ -147,6 +149,14 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
         try out.append(a, '\n');
         try names(&out, a, left.items);
         try out.appendSlice(a, if (left.items.len == 1) " changed since; left as it is." else " changed since; left as they are.");
+    }
+    if (kept.items.len > 0 and shared) {
+        var n: usize = 0;
+        for (kept.items) |k| n += k.files;
+        try out.print(a, "\n{d} file{s} {s} left out of snapshots now; left as {s}.", .{ n, plural(n), if (n == 1) "is" else "are", if (n == 1) "it is" else "they are" });
+    } else if (kept.items.len > 0) {
+        try out.append(a, '\n');
+        try asItIs(&out, a, kept.items);
     }
     if (n_failed > 0 and shared) {
         try out.print(a, "\n{d} file{s} not put back.", .{ n_failed, plural(n_failed) });
@@ -272,6 +282,15 @@ fn folderNames(out: *std.ArrayList(u8), a: std.mem.Allocator, list: []const []co
     }
 }
 
+/// What a restore or an undo left as it is, and why: "Left as it is:
+/// notes/cache/ (left out by skip now)."
+pub fn asItIs(out: *std.ArrayList(u8), a: std.mem.Allocator, kept: []const snapshots.Stays) !void {
+    try out.appendSlice(a, if (kept.len == 1) "Left as it is: " else "Left as they are: ");
+    for (kept[0..@min(kept.len, 20)], 0..) |k, i| try out.print(a, "{s}{s} ({s})", .{ if (i > 0) ", " else "", k.path, k.why });
+    if (kept.len > 20) try out.print(a, " and {d} more", .{kept.len - 20});
+    try out.append(a, '.');
+}
+
 fn names(out: *std.ArrayList(u8), a: std.mem.Allocator, list: []const []const u8) !void {
     const n = @min(list.len, 20);
     for (list[0..n], 0..) |x, i| {
@@ -357,6 +376,8 @@ test "a_shared_conversation_hears_counts_not_file_names" {
         \\site: too old to undo, its snapshots were pruned.
         \\/restore notes 7 and /restore / 3 take the undo back.
     , try outcomeFor(x, 41, some, false, true));
+    const out: snapshots.Undone = .{ .found = true, .folders = &.{.{ .name = "notes", .kept = &.{ .{ .path = "notes/cache/", .why = "left out by skip now", .files = 2 }, .{ .path = "notes/big.bin", .why = "over 100 MiB now" } } }} };
+    try t.expectEqualStrings("Nothing of run 41 was undone.\n3 files are left out of snapshots now; left as they are.", try outcomeFor(x, 41, out, true, true));
     try t.expectEqualStrings("Undid run 9: removed 1 file in notes/.", try outcomeFor(x, 9, .{ .found = true, .folders = &.{.{ .name = "notes", .undone = &.{"notes/g.md"}, .removed = &.{"notes/g.md"} }} }, true, true));
 }
 
@@ -401,6 +422,8 @@ test "what_an_undo_says" {
         \\/restore notes 7 and /restore / 3 take the undo back.
     , try outcome(x, 41, some, false));
     try t.expectEqualStrings("Nothing of run 41 was undone.\nnotes/a.md changed since; left as it is.", try outcome(x, 41, .{ .found = true, .folders = &.{.{ .name = "notes", .left = &.{"notes/a.md"} }} }, true));
+    const out: snapshots.Undone = .{ .found = true, .folders = &.{.{ .name = "notes", .snapshot = 7, .undone = &.{"notes/a.md"}, .kept = &.{.{ .path = "notes/cache/", .why = "left out by skip now", .files = 2 }} }} };
+    try t.expectEqualStrings("Undid run 41: put back notes/a.md.\nLeft as it is: notes/cache/ (left out by skip now).\n/restore notes 7 takes the undo back.", try outcome(x, 41, out, true));
     try t.expectEqualStrings("Run 41's changes are undone already.", try outcome(x, 41, .{ .found = true, .already = 2, .folders = &.{.{ .name = "notes" }} }, true));
     try t.expectEqualStrings("Run 41 changed no files in folders that keep snapshots.", try outcome(x, 41, .{ .found = true }, false));
     try t.expectEqualStrings("Too old to undo: its snapshots were pruned.", try outcome(x, 41, .{ .found = true, .pruned = &.{"notes"} }, false));

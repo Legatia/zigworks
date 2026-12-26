@@ -103,7 +103,12 @@ snapshot first, writes back each file that differs (in place, never
 through a symbolic link), deletes files the snapshot doesn't have (those
 it had left out stay, also what lies in a folder `skip` named then and
 doesn't now: "2 files the snapshot had left out stay."), and says what it wrote and deleted and the id that
-undoes it. Only you restore; no tool does. The CLI does the same:
+undoes it. A file that the snapshot taken first leaves out (a `skip` line
+added since, a file grown over 100 MiB, one that can't be read) is not written
+over, since no snapshot has what it holds now: "Left as they are: big.bin
+(over 100 MiB now), cache/ (left out by skip now)." One of those that isn't
+there now is written back. A database file and its `-wal`, `-shm` and
+`-journal` files go back together or stay together. Only you restore; no tool does. The CLI does the same:
 `harness snapshot list FOLDER`, `take FOLDER [LABEL]`, `changes FOLDER
 ID`, `restore FOLDER ID`.
 
@@ -143,7 +148,8 @@ changed since; left as it is"). A database file goes with its `-wal`,
 any of them changed since. Before it writes, Undo takes a snapshot of each
 folder it writes in, so `/restore FOLDER ID` takes the undo back; the
 reply names it. Files snapshots don't keep (`skip` matches, `.git`,
-symbolic links, files over 100 MiB) are not undone, and nothing is
+symbolic links, files over 100 MiB) are not undone, also when that came after
+the run ("Left as it is: notes/cache/ (left out by skip now)."), and nothing is
 written through a symbolic link. Only files in the workspace are covered:
 databases reached through an MCP server or over the network keep what the
 run did to them.

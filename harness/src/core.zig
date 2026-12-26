@@ -21742,7 +21742,7 @@ pub const Core = struct {
         _ = c.snaps.prune(a, c.folderRoles()) catch {};
         var out: std.ArrayList(u8) = .empty;
         try out.print(a, "Restored {s} to {d}: ", .{ src.name, fi.id });
-        if (r.written.len + r.deleted.len == 0) try out.appendSlice(a, "nothing differed");
+        if (r.written.len + r.deleted.len == 0) try out.appendSlice(a, if (r.kept.len + r.failed.len > 0) "nothing was written" else "nothing differed");
         if (r.written.len > 0) {
             try out.appendSlice(a, "wrote ");
             try namesList(&out, a, r.written);
@@ -21757,6 +21757,10 @@ pub const Core = struct {
             for (r.failed[0..@min(r.failed.len, 20)], 0..) |fl, i| try out.print(a, "{s}{s} ({s})", .{ if (i > 0) ", " else "", fl.path, fl.why });
             if (r.failed.len > 20) try out.print(a, " and {d} more", .{r.failed.len - 20});
             try out.append(a, '.');
+        }
+        if (r.kept.len > 0) {
+            try out.append(a, ' ');
+            try undo_mod.asItIs(&out, a, r.kept);
         }
         if (r.left_out > 0) try out.print(a, " {d} file{s} the snapshot had left out stay{s}.", .{ r.left_out, if (r.left_out == 1) "" else "s", if (r.left_out == 1) "s" else "" });
         try out.print(a, " /restore {s} {d} undoes it.", .{ src.name, r.before_id });
@@ -33721,6 +33725,36 @@ test "restore_says_how_many_files_the_snapshot_had_left_out" {
     for ([_][]const u8{ "cache/one", "cache/deep/two", "old.md" }) |p| try t.expect(isIn(&f, notes, p));
     try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ notes, "cache/one" }));
     try t.expectEqualStrings("Restored notes to 1: nothing differed. 1 file the snapshot had left out stays. /restore notes 3 undoes it.", try f.core.command(a, "/restore notes 1"));
+}
+
+test "restore_and_undo_name_what_they_leave_as_it_is" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const put = struct {
+        fn all(dir: []const u8, x: std.mem.Allocator, text: []const u8) !void {
+            for ([_][]const u8{ "a.md", "big.bin", "cache/one" }) |p| {
+                const abs = try std.fs.path.join(x, &.{ dir, p });
+                try Io.Dir.cwd().createDirPath(t.io, std.fs.path.dirname(abs).?);
+                try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = abs, .data = text });
+            }
+        }
+    }.all;
+    const src = (try f.core.snapSource(a, "notes")).src;
+    try put(notes, a, "one");
+    _ = try f.core.snaps.take(a, src, .{ .when = .before, .by = .{ .rid = 41 } });
+    try put(notes, a, "of today");
+    _ = try f.core.snaps.take(a, src, .{ .when = .after, .by = .{ .rid = 41 } });
+    _ = try withNotes(&f, "[notes]\nskip = cache\n");
+    f.core.snaps.max_file = 7;
+    try t.expectEqualStrings("Nothing of run 41 was undone.\nLeft as they are: notes/a.md (over 7 bytes now), notes/big.bin (over 7 bytes now), notes/cache/ (left out by skip now).", try f.core.command(a, "/undo 41"));
+    try t.expectEqualStrings("Restored notes to 1: nothing was written. Left as they are: a.md (over 7 bytes now), big.bin (over 7 bytes now), cache/ (left out by skip now). /restore notes 4 undoes it.", try f.core.command(a, "/restore notes 1"));
+    for ([_][]const u8{ "a.md", "big.bin", "cache/one" }) |p| try t.expectEqualStrings("of today", try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ notes, p }), a, .unlimited));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "a.md" }), .data = "short" });
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ notes, "big.bin" }));
+    try t.expectEqualStrings("Restored notes to 1: wrote a.md, big.bin. Left as it is: cache/ (left out by skip now). /restore notes 5 undoes it.", try f.core.command(a, "/restore notes 1"));
 }
 
 test "a_folder_too_big_for_snapshots_is_said_in_status" {

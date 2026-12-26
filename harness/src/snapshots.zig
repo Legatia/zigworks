@@ -134,6 +134,18 @@ pub const Changes = struct {
 
 pub const Failed = struct { path: []const u8, why: []const u8 };
 
+/// What a restore or an undo leaves as it is: there now, and not in the
+/// snapshot it takes first (`skip`, too big, not readable), so nothing
+/// would have what it wrote over.
+pub const Stays = struct {
+    /// The file (the database for its side files too), or the folder left
+    /// out that it is in, with a `/` at its end.
+    path: []const u8,
+    why: []const u8,
+    /// How many it stands for (a database with its side files as one).
+    files: usize = 1,
+};
+
 pub const Restored = struct {
     /// The snapshot taken first: restoring it undoes this.
     before_id: u64,
@@ -144,6 +156,7 @@ pub const Restored = struct {
     /// Files there now that the snapshot had left out (a `skip` pattern of
     /// then, a file too big then): they stay.
     left_out: usize = 0,
+    kept: []const Stays = &.{},
 };
 
 pub const Pruned = struct { snapshots: usize = 0, objects: usize = 0 };
@@ -165,6 +178,7 @@ pub const UndoFolder = struct {
     left: []const []const u8 = &.{},
     /// The files that could not be put back, and why.
     failed: []const Failed = &.{},
+    kept: []const Stays = &.{},
     /// Why nothing in it was put back (a symbolic link, too big to
     /// snapshot first).
     refused: ?[]const u8 = null,
@@ -494,7 +508,7 @@ pub const Store = struct {
             }
             const uf = (try s.undoFolder(arena, rid, workspace, f, p.name, b.?, af.?, &out.already)) orelse continue;
             undone += uf.undone.len;
-            left += uf.left.len;
+            left += uf.left.len + keptFiles(uf.kept);
             try done.append(arena, uf);
             try seen.append(arena, p.name);
         }
@@ -526,7 +540,7 @@ pub const Store = struct {
         var keys: std.StringArrayHashMapUnmanaged(void) = .empty;
         for ([_][]const []const u8{ ch.added, ch.changed, ch.removed }) |paths| for (paths) |p| try keys.put(arena, groupKey(p, &was, &is), {});
         var cur: std.StringHashMapUnmanaged(Now) = .empty;
-        const Write = struct { path: []const u8, from: ?File };
+        const Write = struct { key: []const u8, path: []const u8, from: ?File };
         var writes: std.ArrayList(Write) = .empty;
         var left: std.ArrayList([]const u8) = .empty;
         for (keys.keys()) |key| {
@@ -552,7 +566,7 @@ pub const Store = struct {
                 try left.append(arena, try shownPath(arena, base, key));
                 continue;
             }
-            for (members.items) |m| if (!sameFile(was.get(m), is.get(m))) try writes.append(arena, .{ .path = m, .from = was.get(m) });
+            for (members.items) |m| if (!sameFile(was.get(m), is.get(m))) try writes.append(arena, .{ .key = key, .path = m, .from = was.get(m) });
         }
         res.left = try sorted(arena, left.items);
         if (writes.items.len == 0) return res;
@@ -566,6 +580,25 @@ pub const Store = struct {
             res.refused = try std.fmt.allocPrint(arena, "it is {s}, so the undo could not be taken back", .{why});
             return res;
         }
+        // what that one leaves out since (`skip`, grown too big) stays: a
+        // restore of it could not bring it back
+        const now = try s.load(arena, try s.folderDir(arena, name), first.id);
+        const safe = try mapsOf(arena, now.files, now.skipped);
+        var kept: KeptNames = .empty;
+        var stay: std.StringHashMapUnmanaged(void) = .empty;
+        for (writes.items) |w| {
+            if (stay.contains(w.key) or safe.files.contains(w.path) or s.thereNow(arena, root, w.path, null) == .none) continue;
+            try stay.put(arena, w.key, {});
+            try s.keepAsIs(arena, &kept, base, w.key, w.path, &safe);
+        }
+        res.kept = try keptList(arena, &kept);
+        var n: usize = 0;
+        for (writes.items) |w| if (!stay.contains(w.key)) {
+            writes.items[n] = w;
+            n += 1;
+        };
+        writes.shrinkRetainingCapacity(n);
+        if (n == 0) return res;
         res.snapshot = first.id;
         var undone: std.ArrayList([]const u8) = .empty;
         var removed: std.ArrayList([]const u8) = .empty;
@@ -669,11 +702,10 @@ pub const Store = struct {
         const window: i128 = @as(i128, b.header.time - 2) * std.time.ns_per_s;
         var was: std.StringArrayHashMapUnmanaged(File) = .empty;
         for (b.files) |x| try was.put(arena, x.path, x);
-        var skipped: std.StringHashMapUnmanaged(void) = .empty;
-        for (b.skipped) |x| try skipped.put(arena, x.path, {});
+        const left_out = try mapsOf(arena, &.{}, b.skipped);
         for (found.files.items) |ff| {
             const old = (was.fetchSwapRemove(ff.path) orelse {
-                if (leftOut(&skipped, ff.path)) continue;
+                if (left_out.out(ff.path) != null) continue;
                 return false;
             }).value;
             if (old.size != ff.size or old.exec != ff.exec) return false;
@@ -772,7 +804,10 @@ pub const Store = struct {
     /// them), never through a symbolic link: a link where `id` has a file
     /// is replaced, a file behind a linked folder is named and not
     /// written. A file that can't be written or deleted (held open on
-    /// Windows) is named and the rest go on.
+    /// Windows) is named and the rest go on. What the snapshot taken first
+    /// left out is in no snapshot: where such a file is there now it stays
+    /// as it is, and is named (`kept`). A database goes back with its side
+    /// files, or stays with them.
     pub fn restore(s: *Store, arena: std.mem.Allocator, src: Source, id: u64, by: By) !Restored {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
@@ -781,40 +816,122 @@ pub const Store = struct {
         // (takeLocked refuses a folder that is a symbolic link)
         const first = try s.takeLocked(arena, src, .{ .when = .hand, .label = try std.fmt.allocPrint(arena, "before restoring {d}", .{id}), .by = by });
         if (first.refused != null) return error.CannotUndo;
+        // (always made anew, so what it left out is as the folder is now)
         const now = try s.load(arena, fdir, first.id);
-        var keep: std.StringHashMapUnmanaged(void) = .empty;
-        for (target.files) |f| try keep.put(arena, f.path, {});
-        var skipped: std.StringHashMapUnmanaged(void) = .empty;
-        for (target.skipped) |f| try skipped.put(arena, f.path, {});
+        const was = try mapsOf(arena, target.files, target.skipped);
+        const cur = try mapsOf(arena, now.files, now.skipped);
+        // each file that differs, or a database with its side files, is one group
+        var keys: std.StringArrayHashMapUnmanaged(void) = .empty;
+        for (now.files) |f| if (!was.files.contains(f.path)) try keys.put(arena, groupOf(f.path, &was, &cur), {});
+        for (target.files) |f| if (!sameFile(f, cur.files.get(f.path))) try keys.put(arena, groupOf(f.path, &was, &cur), {});
         var left_out: usize = 0;
+        var kept: KeptNames = .empty;
+        var deletes: std.ArrayList([]const u8) = .empty;
+        var writes: std.ArrayList(File) = .empty;
+        for (keys.keys()) |key| {
+            const n_deletes = deletes.items.len;
+            const n_writes = writes.items.len;
+            var out_then: ?[]const u8 = null;
+            var out_now: ?[]const u8 = null;
+            var n_out: usize = 0;
+            for ([_][]const u8{""} ++ side_suffixes) |sfx| {
+                const m = if (sfx.len == 0) key else try std.mem.concat(arena, u8, &.{ key, sfx });
+                const want = was.files.get(m);
+                if (cur.files.get(m)) |c| {
+                    if (want) |w| {
+                        if (!sameFile(w, c)) try writes.append(arena, w);
+                    } else if (was.out(m) == null) {
+                        try deletes.append(arena, m);
+                    } else {
+                        n_out += 1;
+                        if (out_then == null) out_then = m;
+                    }
+                } else if (cur.out(m) == null) {
+                    if (want) |w| try writes.append(arena, w);
+                } else switch (s.thereNow(arena, src.path, m, want)) {
+                    .none => if (want) |w| try writes.append(arena, w),
+                    .same => {},
+                    .other => {
+                        if (out_now == null) out_now = m;
+                        if (want) |w| try writes.append(arena, w);
+                    },
+                }
+            }
+            if (deletes.items.len == n_deletes and writes.items.len == n_writes) {
+                left_out += n_out;
+                continue;
+            }
+            if (out_now == null and out_then == null) continue;
+            deletes.shrinkRetainingCapacity(n_deletes);
+            writes.shrinkRetainingCapacity(n_writes);
+            if (out_now) |m| {
+                try s.keepAsIs(arena, &kept, "", key, m, &cur);
+            } else try keptAdd(arena, &kept, key, if (std.mem.eql(u8, out_then.?, key)) "the snapshot had left it out" else try std.fmt.allocPrint(arena, "the snapshot had left out its {s}", .{std.fs.path.basenamePosix(out_then.?)}));
+        }
         var written: std.ArrayList([]const u8) = .empty;
         var deleted: std.ArrayList([]const u8) = .empty;
         var failed: std.ArrayList(Failed) = .empty;
         // what `id` has no place for goes first, so a file can become a folder
-        for (now.files) |f| {
-            if (keep.contains(f.path)) continue;
-            if (leftOut(&skipped, f.path)) {
-                left_out += 1;
-                continue;
-            }
-            s.deleteBack(arena, src.path, f.path) catch |e| {
-                try failed.append(arena, .{ .path = f.path, .why = whyNot(e) });
+        for (deletes.items) |p| {
+            s.deleteBack(arena, src.path, p) catch |e| {
+                try failed.append(arena, .{ .path = p, .why = whyNot(e) });
                 continue;
             };
-            try deleted.append(arena, f.path);
+            try deleted.append(arena, p);
         }
-        var cur: std.StringHashMapUnmanaged(File) = .empty;
-        for (now.files) |f| try cur.put(arena, f.path, f);
-        for (target.files) |f| {
-            if (cur.get(f.path)) |c| if (std.mem.eql(u8, &c.sha, &f.sha) and c.exec == f.exec) continue;
+        for (writes.items) |f| {
+            // one it neither kept nor named (another program made it since,
+            // a name in another case)
+            if (!cur.files.contains(f.path)) switch (s.thereNow(arena, src.path, f.path, f)) {
+                .none => {},
+                .same => continue,
+                .other => {
+                    try s.keepAsIs(arena, &kept, "", f.path, f.path, &cur);
+                    continue;
+                },
+            };
             s.writeBack(arena, src.path, f) catch |e| {
                 try failed.append(arena, .{ .path = f.path, .why = whyNot(e) });
                 continue;
             };
             try written.append(arena, f.path);
         }
-        s.logLine(.{ .event = "restore", .folder = src.name, .id = id, .before_id = first.id, .written = written.items.len, .deleted = deleted.items.len });
-        return .{ .before_id = first.id, .written = written.items, .deleted = deleted.items, .failed = failed.items, .left_out = left_out };
+        const stays = try keptList(arena, &kept);
+        s.logLine(.{ .event = "restore", .folder = src.name, .id = id, .before_id = first.id, .written = written.items.len, .deleted = deleted.items.len, .left = keptFiles(stays) });
+        return .{ .before_id = first.id, .written = try sorted(arena, written.items), .deleted = try sorted(arena, deleted.items), .failed = failed.items, .left_out = left_out, .kept = stays };
+    }
+
+    const There = enum { none, same, other };
+
+    /// Whether a file is at `rel` under `root` now, and whether it is as
+    /// `want` has it. A link, a folder and what is behind a link are no
+    /// file: `writeBack` sees to those, and nothing is lost by it.
+    fn thereNow(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8, want: ?File) There {
+        s.checkWay(arena, root, rel, false) catch return .none;
+        const abs = std.fs.path.join(arena, &.{ root, native(arena, rel) catch return .other }) catch return .other;
+        const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (e == error.FileNotFound) .none else .other;
+        if (st.kind != .file) return .none;
+        const w = want orelse return .other;
+        return if (st.size == w.size and sameAs(s.nowOf(arena, root, rel), w)) .same else .other;
+    }
+
+    /// Names in `kept` that the group `key` stays, because snapshot `cur`
+    /// doesn't have its file `m`: by the folder it left out, else by `key`.
+    fn keepAsIs(s: *Store, arena: std.mem.Allocator, kept: *KeptNames, base: []const u8, key: []const u8, m: []const u8, cur: *const Maps) !void {
+        const by = cur.out(m);
+        const why = if (by) |b| try s.whyOut(arena, cur.skipped.get(b).?) else "not in the snapshot taken first";
+        if (by) |b| if (b.len < m.len) return keptAdd(arena, kept, try std.fmt.allocPrint(arena, "{s}/", .{try shownPath(arena, base, b)}), why);
+        const shown = try shownPath(arena, base, key);
+        if (std.mem.eql(u8, m, key)) return keptAdd(arena, kept, shown, why);
+        try keptAdd(arena, kept, shown, try std.fmt.allocPrint(arena, "its {s} is {s}", .{ std.fs.path.basenamePosix(m), why }));
+    }
+
+    /// Why a snapshot taken now left something out, in words for the owner.
+    fn whyOut(s: *Store, arena: std.mem.Allocator, why: []const u8) ![]const u8 {
+        if (std.mem.eql(u8, why, "skip")) return "left out by skip now";
+        if (std.mem.eql(u8, why, "unreadable")) return "not readable now";
+        if (!std.mem.eql(u8, why, "big")) return "not in the snapshot taken first";
+        return if (s.max_file % (1 << 20) == 0) std.fmt.allocPrint(arena, "over {d} MiB now", .{s.max_file >> 20}) else std.fmt.allocPrint(arena, "over {d} bytes now", .{s.max_file});
     }
 
     /// Keeps each folder's newest snapshots (its section's `snapshots`,
@@ -1216,15 +1333,68 @@ const Now = union(enum) {
     other,
 };
 
-/// Whether a snapshot left `path` out: itself, or a folder it is in
-/// (`skipped`: its paths).
-fn leftOut(skipped: *const std.StringHashMapUnmanaged(void), path: []const u8) bool {
-    if (skipped.count() == 0) return false;
-    var end = path.len;
-    while (true) {
-        if (skipped.contains(path[0..end])) return true;
-        end = std.mem.lastIndexOfScalar(u8, path[0..end], '/') orelse return false;
+/// A snapshot's files, and what it left out with why, by path.
+const Maps = struct {
+    files: std.StringHashMapUnmanaged(File) = .empty,
+    skipped: std.StringHashMapUnmanaged([]const u8) = .empty,
+
+    /// What the snapshot left out that covers `path`: itself, or a folder
+    /// it is in.
+    fn out(m: *const Maps, path: []const u8) ?[]const u8 {
+        if (m.skipped.count() == 0) return null;
+        var end = path.len;
+        while (true) {
+            if (m.skipped.contains(path[0..end])) return path[0..end];
+            end = std.mem.lastIndexOfScalar(u8, path[0..end], '/') orelse return null;
+        }
     }
+
+    fn has(m: *const Maps, path: []const u8) bool {
+        return m.files.contains(path) or m.skipped.contains(path);
+    }
+};
+
+fn mapsOf(arena: std.mem.Allocator, files: []const File, skipped: []const Skipped) !Maps {
+    var m: Maps = .{};
+    for (files) |f| try m.files.put(arena, f.path, f);
+    for (skipped) |x| try m.skipped.put(arena, x.path, x.why);
+    return m;
+}
+
+/// The group a path is restored with: the database file a side file belongs
+/// to, when either snapshot has it or names it as left out; else the path
+/// itself.
+fn groupOf(path: []const u8, was: *const Maps, cur: *const Maps) []const u8 {
+    for (side_suffixes) |sfx| {
+        if (path.len <= sfx.len or !std.mem.endsWith(u8, path, sfx)) continue;
+        const base = path[0 .. path.len - sfx.len];
+        if (was.has(base) or cur.has(base)) return base;
+    }
+    return path;
+}
+
+/// What stays as it is, by the path it is named by.
+const KeptNames = std.StringArrayHashMapUnmanaged(Stays);
+
+fn keptAdd(arena: std.mem.Allocator, kept: *KeptNames, path: []const u8, why: []const u8) !void {
+    const e = try kept.getOrPut(arena, path);
+    if (e.found_existing) e.value_ptr.files += 1 else e.value_ptr.* = .{ .path = path, .why = why };
+}
+
+fn keptList(arena: std.mem.Allocator, kept: *const KeptNames) ![]const Stays {
+    const out = try arena.dupe(Stays, kept.values());
+    std.mem.sort(Stays, out, {}, struct {
+        fn lt(_: void, x: Stays, y: Stays) bool {
+            return std.mem.lessThan(u8, x.path, y.path);
+        }
+    }.lt);
+    return out;
+}
+
+fn keptFiles(kept: []const Stays) usize {
+    var n: usize = 0;
+    for (kept) |k| n += k.files;
+    return n;
 }
 
 /// Whether `now` is what a snapshot has for its path (null: none).
@@ -1748,6 +1918,167 @@ test "restore_leaves_what_the_snapshot_had_left_out" {
     for ([_][]const u8{ "a", "cache/one", "cache/deep/two", "x.log" }) |p| try t.expectEqualStrings("1", try f.get(p));
 }
 
+/// `kept` as "path: why (files)", a line each.
+fn expectKept(f: *Fx, want: []const u8, kept: []const Stays) !void {
+    var out: std.ArrayList(u8) = .empty;
+    for (kept) |k| try out.print(f.arena.allocator(), "{s}: {s} ({d})\n", .{ k.path, k.why, k.files });
+    try t.expectEqualStrings(want, out.items);
+}
+
+test "restore_leaves_what_its_own_snapshot_leaves_out" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    for ([_][]const u8{ "a", "big.bin", "cache/deep/two", "cache/gone", "cache/one", "cache/same", "x.log" }) |p| try f.put(p, "1");
+    _ = try f.take("");
+    // since: two `skip` patterns, and a file grown over the limit
+    const src: Source = .{ .name = "src", .path = f.src, .skip = &.{ .{ .folder = "", .pattern = "cache" }, .{ .folder = "", .pattern = "*.log" } } };
+    f.store.max_file = 4;
+    try f.put("a", "2");
+    for ([_][]const u8{ "big.bin", "cache/deep/two", "cache/one", "x.log" }) |p| try f.put(p, "today's");
+    try f.tmp.dir.deleteFile(t.io, "src/cache/gone");
+    const r = try f.store.restore(a, src, 1, .{});
+    try t.expectEqual(2, r.before_id);
+    for ([_][]const u8{ "big.bin", "cache/deep/two", "cache/one", "x.log" }) |p| try t.expectEqualStrings("today's", try f.get(p));
+    // what isn't there now is written back: nothing is lost by it
+    try expectNames(&.{ "a", "cache/gone" }, r.written);
+    try t.expectEqualStrings("1", try f.get("cache/gone"));
+    try expectKept(&f,
+        \\big.bin: over 4 bytes now (1)
+        \\cache/: left out by skip now (2)
+        \\x.log: left out by skip now (1)
+        \\
+    , r.kept);
+    try t.expectEqual(0, r.deleted.len + r.failed.len);
+    try expectHas(try f.logText(), "\"event\":\"restore\",\"folder\":\"src\",\"id\":1,\"before_id\":2,\"written\":2,\"deleted\":0,\"left\":4");
+    // and undone
+    _ = try f.store.restore(a, src, 2, .{});
+    try t.expectEqualStrings("2", try f.get("a"));
+    // the list is the one of now, also where no file kept has changed
+    f.store.max_file = 100 << 20;
+    const last = (try f.store.take(a, src, .{ .when = .hand })).id;
+    try f.put("more", "1");
+    _ = try f.store.take(a, src, .{ .when = .hand });
+    try f.put("more", "today's");
+    const more: Source = .{ .name = "src", .path = f.src, .skip = &.{ .{ .folder = "", .pattern = "cache" }, .{ .folder = "", .pattern = "*.log" }, .{ .folder = "", .pattern = "more" } } };
+    try expectKept(&f, "more: left out by skip now (1)\n", (try f.store.restore(a, more, last + 1, .{})).kept);
+    try t.expectEqualStrings("today's", try f.get("more"));
+}
+
+test "restore_leaves_files_in_a_folder_that_can_t_be_read" {
+    if (!posix) return error.SkipZigTest;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("d/x", "1");
+    _ = try f.take("");
+    try f.put("d/x", "today's");
+    try f.tmp.dir.setFilePermissions(t.io, "src/d", .fromMode(0o300), .{});
+    const got = f.store.restore(a, f.source(), 1, .{});
+    try f.tmp.dir.setFilePermissions(t.io, "src/d", .fromMode(0o700), .{});
+    const r = try got;
+    // an account that reads everything keeps it
+    if (std.mem.indexOf(u8, try f.snapText("src", 2), "-\tunreadable\td\n") == null) return error.SkipZigTest;
+    try t.expectEqualStrings("today's", try f.get("d/x"));
+    try expectKept(&f, "d/: not readable now (1)\n", r.kept);
+}
+
+test "restore_in_a_folder_that_became_a_git_repository" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("work/a", "1");
+    try f.put("work/.git", "gitdir: elsewhere");
+    _ = try f.take("");
+    try f.tmp.dir.deleteFile(t.io, "src/work/.git");
+    try f.put("work/.git/config", "[core]");
+    try f.put("work/a", "today's");
+    const r = try f.store.restore(a, f.source(), 1, .{});
+    // only `.git` is left out: a file beside it is in the snapshot taken first
+    try expectNames(&.{"work/a"}, r.written);
+    try t.expectEqualStrings("[core]", try f.get("work/.git/config"));
+    try t.expectEqual(1, r.failed.len);
+    try t.expectEqualStrings("work/.git", r.failed[0].path);
+    try t.expectEqualStrings("a folder is in the way", r.failed[0].why);
+    _ = try f.store.restore(a, f.source(), r.before_id, .{});
+    try t.expectEqualStrings("today's", try f.get("work/a"));
+}
+
+test "restore_puts_a_database_back_with_its_side_files_or_not_at_all" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const no_wal: Source = .{ .name = "src", .path = f.src, .skip = &.{.{ .folder = "", .pattern = "*-wal" }} };
+    const own = struct {
+        fn put(x: *Fx) !void {
+            try x.put("app.db", "pages 9");
+            try x.put("app.db-wal", "wal 9");
+            try x.put("app.db-shm", "index");
+            try x.put("n", "2");
+        }
+        fn there(x: *Fx) !void {
+            try t.expectEqualStrings("pages 9", try x.get("app.db"));
+            try t.expectEqualStrings("wal 9", try x.get("app.db-wal"));
+            try t.expectEqualStrings("index", try x.get("app.db-shm"));
+            try t.expectEqualStrings("1", try x.get("n"));
+        }
+    };
+    try f.put("app.db", "pages");
+    try f.put("app.db-wal", "wal");
+    try f.put("n", "1");
+    _ = try f.take("");
+    // the database grew over the limit: its WAL and index are its own of now
+    try own.put(&f);
+    f.store.max_file = 6;
+    const big = try f.store.restore(a, f.source(), 1, .{});
+    try own.there(&f);
+    try expectKept(&f, "app.db: over 6 bytes now (1)\n", big.kept);
+    try expectNames(&.{"n"}, big.written);
+    try t.expectEqual(0, big.deleted.len);
+    // its WAL is left out now, or was then
+    f.store.max_file = 100 << 20;
+    try own.put(&f);
+    const now = try f.store.restore(a, no_wal, 1, .{});
+    try own.there(&f);
+    try expectKept(&f, "app.db: its app.db-wal is left out by skip now (1)\n", now.kept);
+    try f.put("app.db", "pages");
+    const then = (try f.store.take(a, no_wal, .{ .when = .hand })).id;
+    try own.put(&f);
+    const was = try f.store.restore(a, f.source(), then, .{});
+    try own.there(&f);
+    try expectKept(&f, "app.db: the snapshot had left out its app.db-wal (1)\n", was.kept);
+    // with no WAL there it is put back
+    try f.tmp.dir.deleteFile(t.io, "src/app.db-wal");
+    const closed = try f.store.restore(a, no_wal, then, .{});
+    try t.expectEqual(0, closed.kept.len);
+    try t.expectEqualStrings("pages", try f.get("app.db"));
+}
+
+test "restore_knows_a_name_written_in_another_case" {
+    if (!fold) return error.SkipZigTest;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("Notes.md", "1");
+    try f.put("Cache/x", "1");
+    _ = try f.take("");
+    try f.tmp.dir.deleteFile(t.io, "src/Notes.md");
+    try f.put("notes.md", "2");
+    try f.tmp.dir.deleteTree(t.io, "src/Cache");
+    try f.put("cache/x", "today's");
+    const src: Source = .{ .name = "src", .path = f.src, .skip = &.{.{ .folder = "", .pattern = "cache" }} };
+    const r = try f.store.restore(a, src, 1, .{});
+    try expectNames(&.{"Notes.md"}, r.written);
+    try t.expectEqualStrings("1", try f.get("Notes.md"));
+    try t.expectEqualStrings("today's", try f.get("cache/x"));
+    try expectKept(&f, "Cache/x: not in the snapshot taken first (1)\n", r.kept);
+}
+
 test "restore_never_writes_through_a_symbolic_link" {
     if (!posix) return error.SkipZigTest;
     var f: Fx = undefined;
@@ -2031,6 +2362,40 @@ test "undo_can_be_restored" {
     _ = try f.store.restore(a, f.source(), u.folders[0].snapshot, .{});
     try t.expectEqualStrings("2", try f.get("a.md"));
     try t.expectEqualStrings("new", try f.get("n.md"));
+}
+
+test "an_undo_leaves_what_its_own_snapshot_leaves_out" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    for ([_][]const u8{ "a.md", "app.db", "cache/old", "cache/gone" }) |p| try f.put(p, "1");
+    _ = try runSnap(&f, .before, 41, 0);
+    for ([_][]const u8{ "a.md", "app.db", "app.db-wal", "cache/old", "cache/new" }) |p| try f.put(p, "the run's");
+    try f.tmp.dir.deleteFile(t.io, "src/cache/gone");
+    _ = try runSnap(&f, .after, 41, 0);
+    const fs = try folders.parse(a, "[src]\nskip = cache, *-wal\n");
+    const u = try f.store.undo(a, 41, f.root, &fs);
+    const uf = u.folders[0];
+    for ([_][]const u8{ "app.db", "app.db-wal", "cache/old", "cache/new" }) |p| try t.expectEqualStrings("the run's", try f.get(p));
+    try expectNames(&.{ "src/a.md", "src/cache/gone" }, uf.undone);
+    try expectKept(&f,
+        \\src/app.db: its app.db-wal is left out by skip now (1)
+        \\src/cache/: left out by skip now (2)
+        \\
+    , uf.kept);
+    try t.expect(uf.snapshot > 0);
+    try expectHas(try f.logText(), "\"event\":\"undo\",\"run\":41,\"folders\":\"src\",\"undone\":2,\"left\":3");
+    // nothing but those: no snapshot to take it back with
+    const again = (try f.store.undo(a, 41, f.root, &fs)).folders[0];
+    try t.expectEqual(0, again.undone.len);
+    try t.expectEqual(2, again.kept.len);
+    try t.expectEqual(0, again.snapshot);
+    // kept again, they are undone
+    const all = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{ "src/app.db", "src/app.db-wal", "src/cache/new", "src/cache/old" }, all.undone);
+    try t.expectEqualStrings("1", try f.get("app.db"));
+    try t.expect(f.gone("src/app.db-wal"));
 }
 
 test "a_run_whose_snapshots_were_pruned_is_too_old" {

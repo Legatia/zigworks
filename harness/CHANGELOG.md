@@ -147,6 +147,11 @@ under `harness-vVERSION`.
 - `/restore` keeps the files in a folder that `skip` left out when the
   snapshot was taken, also where `skip` doesn't name it any more, and says how
   many: "2 files the snapshot had left out stay." It deleted them.
+- `/restore` no longer writes over a file that snapshots leave out now (a `skip`
+  line added since, a file grown over 100 MiB): "Left as it is: cache/ (left out
+  by skip now)." Its content of today was in no snapshot, so the restore
+  couldn't be undone for it. Undo leaves such a file as it is too. A database
+  goes back with its `-wal` file, or both stay.
 - A run that no snapshot could be taken before says so: "Can't be undone: no
   snapshot was taken before the run (over 20000 files)."; after a kill the
   desk's chat says where it may have changed files. `/undo` said "too old
