@@ -203,8 +203,10 @@ and opens the desk. As on the desk, nothing is allowed on a text that
 wasn't in view: the choices that allow something take no press until the
 title, the text and the draft have each been in view from the first line
 to the last, and half a second longer; they are dimmed, and a press says
-"Its text isn't in view." What you scroll over counts, however fast (End
-too); what the Tab key or another size of the window scrolls over doesn't.
+"Its text isn't in view." The first and the last line of each must have been
+in view themselves; what you scroll over between them counts, however fast
+(End too). A text that one turn carries past with nothing of it in view
+wasn't read, nor what the Tab key or another size of the window scrolls over.
 Which letters were in view is kept, so the same words stay read when their
 lines break elsewhere. A line is in view in a frame that was drawn and in
 the part of the window the owner sees (zoomed with two fingers, a part of

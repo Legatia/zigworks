@@ -504,9 +504,10 @@ function judge() {
 
 // Nothing is allowed on a text that wasn't in view. The title, the text and
 // the draft an answer sends must each have been in view from the first line
-// to the last since the item, with these words, was first drawn here. What
-// the owner scrolls over counts, however fast; what the page or the browser
-// scrolls over (the Tab key, another size of the window) doesn't. Until then
+// to the last since the item, with these words, was first drawn here: those
+// two at a look of their own. What the owner scrolls over between them
+// counts, however fast; what the page or the browser scrolls over (the Tab
+// key, another size of the window) doesn't, as on the desk. Until then
 // the answers that allow something take no press, dimmed, and say why;
 // "Deny" and the like are always on. The last of the lines seen, the row is
 // held as a new one. And an answer that allows is itself in view when it is
@@ -606,7 +607,7 @@ function across(b, v) {
   return x >= v[2] - 1 && x <= v[3] + 1;
 }
 const inView = (b, v) => !sideOf(b, v) && across(b, v);
-/** From which letter of the text to which is in view. With none in view the second is the one before the first: what is over it was scrolled past, what is under it is still to come. */
+/** From which letter of the text to which is in view; with none in view the second is the one before the first. */
 function sight(x, v) {
   // the first letter that isn't over what is in view (0), or is under it (1)
   const from = (side) => {
@@ -631,22 +632,17 @@ function readText(x) {
   const v = view(x.d, part, $("need"));
   // (a box that takes no room shows nothing)
   if (x.first < 0) return void (x.read = !x.d.offsetHeight || inView(x.d.getBoundingClientRect(), v));
-  // (nothing goes by the eye in a page that isn't shown or in less room than a
-  // line needs; nor in a text out of view that scrolls in itself)
+  // (nothing goes by the eye in a page that isn't shown or in less room than a line needs)
   const [top, foot] = view(part, $("need"));
-  if (foot - top < 18 || (v[1] <= v[0] && past(x.d) > 1)) return void (x.was = null);
-  const was = x.was && x.was.jumps === jumps ? x.was : null;
+  if (foot - top < 18) return void (x.was = null);
+  x.head ||= inView(placeOf(x, x.first), v);
+  x.foot ||= inView(placeOf(x, x.last), v);
+  const was = x.was;
   let now = sight(x, v);
+  // (one carried past with nothing of it in view was not read: what was in view before and after isn't joined)
+  if (now[0] > now[1]) return void (x.was = null);
   x.was = { from: now[0], to: now[1], jumps };
-  // (its first or last letter was in view, or the owner scrolled over it since the last look; sideways too)
-  const met = (i) => {
-    const b = placeOf(x, i), over = was && ((was.to < i && now[0] > i) || (was.from > i && now[1] < i));
-    return inView(b, v) || (!!over && across(b, v));
-  };
-  x.head ||= met(x.first);
-  x.foot ||= met(x.last);
-  if (was) now = [Math.min(was.from, now[0]), Math.max(was.to, now[1])];
-  if (now[0] > now[1]) return;
+  if (was && was.jumps === jumps) now = [Math.min(was.from, now[0]), Math.max(was.to, now[1])];
   x.seen = x.seen.filter((s) => {
     // (with nothing to read between them two stretches are one)
     if (LETTER.test(s[0] > now[0] ? x.words.slice(now[1] + 1, s[0]) : x.words.slice(s[1] + 1, now[0]))) return true;

@@ -495,6 +495,137 @@ await check('shell.js: a page out of view reads nothing, a closed list neither; 
   eq(stopped({ key: ' ', target }, 'keyup'), 1, 'its end alone:');
 });
 
+// The floating window (desk/float.js) with one item, laid out by hand: lines
+// of `cols` letters, 20 px each; the title, the text and the draft stand one
+// under the other in a box `high` px tall that scrolls. `own`: the texts that
+// scroll in themselves, by name, and how tall they are.
+async function floating(it, { cols = 20, high = 200, own = {} } = {}) {
+  const at = { cols, high }, state = { seq: 1, items: [it], conversations: [], settings: {}, personality: {} };
+  let part = null;
+  const nameOf = (e) => (e.dataset && e.dataset.k) || '';
+  // which line of `words` the letter `i` stands on: a line ends at its break, or with its `cols`th letter
+  const lineOf = (words, i) => words.slice(0, i).split('\n').reduce((n, l, j, all) => n + (j < all.length - 1 ? Math.max(1, Math.ceil(l.length / at.cols)) : Math.floor(l.length / at.cols)), 0);
+  const tall = (e) => (e === part ? part.children.reduce((n, k) => n + k.offsetHeight, 0) : ['title', 'body', 'draft'].includes(nameOf(e)) ? 20 * (lineOf(e.textContent, e.textContent.length - 1) + 1) : e.id === 'need' ? 800 : 0);
+  const shown = (e) => (e === part ? Math.min(at.high, tall(e)) : Math.min(own[nameOf(e)] || Infinity, tall(e)));
+  const top = (e) => (e.parentNode === part && part ? part.children.slice(0, part.children.indexOf(e)).reduce((n, k) => n + k.offsetHeight, 0) - part.scrollTop : 0);
+  const box = (y, height) => ({ top: y, bottom: y + height, left: 0, right: 200, width: 200, height });
+  const more = (e) => {
+    const find = e.querySelectorAll, append = e.append;
+    Object.defineProperties(e, {
+      offsetHeight: { get: () => shown(e) }, clientHeight: { get: () => shown(e) }, scrollHeight: { get: () => tall(e) },
+      tabIndex: { get: () => Number(e.attrs.tabindex ?? -1), set: (v) => e.setAttribute('tabindex', v) },
+    });
+    return Object.assign(e, {
+      dataset: {}, clientTop: 0, offsetTop: 0, isConnected: true,
+      hasAttribute: (k) => k in e.attrs,
+      append: (...kids) => append.apply(e, kids.filter((k) => k !== '').map((k) => (typeof k === 'string' ? p.document.createTextNode(k) : k))),
+      getBoundingClientRect: () => box(top(e), shown(e) || 20),
+      // ".a b", "[data-k=…] b", ".a ~ .b" (the page asks for that only where nothing else is a ".b")
+      querySelectorAll(sel) {
+        let of = [e];
+        for (const one of sel.replace(/^.* ~ /, '').split(' ')) {
+          const k = /^\[data-k="(.*)"\]$/.exec(one), all = (x) => x.children.flatMap((c) => [c, ...all(c)]);
+          of = of.flatMap((x) => (k ? all(x).filter((c) => nameOf(c) === k[1]) : find.call(x, one)));
+        }
+        return of;
+      },
+    });
+  };
+  const win = windowOf(), listeners = {};
+  let p;
+  const ready = (q) => {
+    p = q;
+    const { createElement, getElementById } = p.document, known = new Set();
+    p.document.createElement = (tag) => more(createElement(tag));
+    p.document.getElementById = (id) => { const e = getElementById(id); if (!known.has(id)) { known.add(id); more(e).id = id; } return e; };
+    p.document.querySelector = (sel) => p.document.getElementById(sel);
+    more(p.document.body).getBoundingClientRect = () => box(0, 300);
+    p.document.documentElement.dataset = {};
+    Object.defineProperty(p.document, 'visibilityState', { get: () => (p.hidden ? 'hidden' : 'visible') });
+    // (a text's nodes know how many letters stand before them in it)
+    const { createTreeWalker } = p.document;
+    p.document.createTreeWalker = (e) => { const w = createTreeWalker(e), next = w.nextNode; let n = 0; w.nextNode = function () { const t = next.call(this); if (t) { Object.assign(t, { in: e, before: n }); n += t.data.length; } return t; }; return w; };
+    p.document.createRange = () => ({
+      setStart(t, i) { this.t = t; this.i = i; },
+      setEnd() {},
+      // (a line's break itself takes no room)
+      getBoundingClientRect() { const { t, i } = this; return box(top(t.in) + 20 * lineOf(t.in.textContent, t.before + i) - t.in.scrollTop, t.data[i] === '\n' ? 0 : 20); },
+    });
+  };
+  const code = readFileSync(here('../src/desk/float.js'), 'utf8').replace(/^import .*$/m, '');
+  page('../src/desk/float.js', false, (url) => (/\/state$/.test(url) ? state : /\/answer$/.test(url) ? { took: 'open', said: 'Not now.' } : { status: 200, never: true, body: {} }), '', {
+    code, ready, window: win, innerWidth: 200, innerHeight: 800, NodeFilter: { SHOW_TEXT: 4 }, TextEncoder,
+    performance: { now: () => Date.now() + p.ahead }, addEventListener(kind, fn) { (listeners[kind] = listeners[kind] || []).push(fn); },
+  });
+  await p.settle();
+  part = p.el('need').querySelector('.scroll');
+  // (what stood here before the box was known had no room)
+  p.el('need').fire('scroll');
+  p.part = part;
+  p.text = (k) => p.el('need').querySelectorAll('[data-k="' + k + '"]')[0];
+  p.end = () => tall(part) - at.high;
+  // the owner's scroll, in one go; of one of the texts in itself
+  p.roll = (to, e = part) => { e.scrollTop = to; e.fire('scroll'); };
+  // another width: the lines break elsewhere, and the browser puts the box somewhere
+  p.wide = (n, to) => { at.cols = n; part.scrollTop = to; win.fire('resize'); };
+  const once = () => p.el('need').querySelectorAll('.allows')[0];
+  // what a press on "Allow once" comes to, half a second later
+  p.allow = async () => { p.later(600); const n = p.posted.length; once().fire('click', { type: 'click' }); await p.settle(); return p.posted.length > n ? 'sent' : p.el('need').querySelector('.choices ~ .said').textContent; };
+  return p;
+}
+
+const UNSEEN = "Its text isn't in view.";
+const numbered = (n, w) => Array.from({ length: n }, (_, i) => w + ' ' + (i + 1) + ' of ' + n + '.').join('\n');
+
+await check('float.js: what another width of the window brought into view is not what was read', async () => {
+  const p = await floating(approval(11, { title: 'Run it?', body: Array.from({ length: 200 }, (_, i) => 'word' + (i + 1)).join(' ') }));
+  eq(await p.allow(), UNSEEN, 'its first lines in view:');
+  p.roll(400);
+  // half as many lines: the same place of the box is further down in the text
+  p.wide(40, 400);
+  p.roll(p.end());
+  eq(await p.allow(), UNSEEN, 'the first and the last line in view, some between them never:');
+  p.roll(300);
+  p.roll(0);
+  eq(await p.allow(), 'sent', 'and the owner scrolled back over them:');
+});
+
+await check('float.js: read is what the owner scrolled over between the first line in view and the last', async () => {
+  const p = await floating(approval(12, { title: 'Run it?', body: numbered(60, 'Line') }));
+  eq(await p.allow(), UNSEEN, 'its first lines in view:');
+  p.roll(p.end());
+  eq(await p.allow(), 'sent', 'to its end in one go:');
+});
+
+await check('float.js: a text carried past in one go was not read, nor one whose first or last line was', async () => {
+  const both = approval(13, { title: 'Send it?', body: numbered(12, 'Text'), draft: numbered(12, 'Draft') });
+  // the title and nine lines of the text; then the end of the draft: the text's last lines and the draft's first went by
+  let p = await floating(both);
+  p.roll(p.end());
+  eq(await p.allow(), UNSEEN, 'from the top to the end of the draft in one go:');
+  p.roll(140);
+  eq(await p.allow(), 'sent', 'and back to where the two meet:');
+  // a low box: the title alone, then the end of the draft: the text was never in view
+  p = await floating({ ...both, title: 'Send it to them all?' }, { high: 40, cols: 10 });
+  p.roll(p.end());
+  p.roll(0);
+  eq(await p.allow(), UNSEEN, 'down and up again, a text wholly past each time:');
+  for (let y = 0; y <= p.end(); y += 20) p.roll(y);
+  eq(await p.allow(), 'sent', 'line by line:');
+});
+
+await check('float.js: every text can become read, however it stands', async () => {
+  const last = async (it, how, go) => { const p = await floating(approval(14, { title: 'Run it?', ...it }), how); const was = await p.allow(); await go(p); return was + ' ' + (await p.allow()); };
+  const step = (e) => (p) => { const x = e ? p.text(e) : p.part; for (let y = 0; y <= x.scrollHeight; y += 20) p.roll(Math.min(y, x.scrollHeight - x.clientHeight), x); };
+  eq(await last({ body: numbered(30, 'Line') }, { high: 400, own: { body: 160 } }, step('body')), UNSEEN + ' sent', 'one that scrolls in itself:');
+  eq(await last({ body: numbered(30, 'Line') }, { high: 400, own: { body: 160 } }, (p) => p.roll(440, p.text('body'))), UNSEEN + ' sent', 'the same, to its end in one go:');
+  eq(await last({ body: numbered(30, 'Line') }, { high: 60 }, step()), UNSEEN + ' sent', 'one taller than the box:');
+  eq(await last({ body: numbered(3, 'Line') }, { high: 40 }, step()), UNSEEN + ' sent', 'in a box of two lines, the lower one faded:');
+  eq(await last({ body: 'x', draft: 'y' }, { high: 40 }, step()), UNSEEN + ' sent', 'of one letter:');
+  eq(await last({ body: '\u200b\n\u2800' }, { high: 40 }, step()), UNSEEN + ' sent', 'with no letter:');
+  eq(await last({ body: '\n\n  x\n\n' }, { high: 40 }, step()), UNSEEN + ' sent', 'with blank lines round it:');
+});
+
 await check('shell.js: an item says what it is in words, its text once, its field has a label, no choice stands out', async () => {
   const p = await bar([approval(11, { text: 'reason', by: 'schedule:month-end', conversation: 'work', draft: 'Dear Mr Nowak,' }), approval(12, { conversation: 'main', body: 'Run it? 12' })], () => ({ took: 'taken', said: '' }));
   p.state.conversations = [{ name: 'work', title: 'Work' }, { name: 'main', title: 'Main' }];

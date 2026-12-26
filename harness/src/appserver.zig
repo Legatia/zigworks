@@ -3917,15 +3917,19 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     // as in the bar over an app: which letters were in view is kept, not how
     // far down; what lies between two looks was read only where the owner
     // scrolled over it, not where the page, the Tab key or another size of
-    // the window did
-    try expectHas(js, "const was = x.was && x.was.jumps === jumps ? x.was : null;");
-    try expectHas(js, "if (was) now = [Math.min(was.from, now[0]), Math.max(was.to, now[1])];");
+    // the window did. The first and the last letter were each in view at a
+    // look of their own, and a text carried wholly past was not read
+    // (tools/test-app-pages.mjs runs these rules)
+    try expectHas(js, "x.head ||= inView(placeOf(x, x.first), v);");
+    try expectHas(js, "x.foot ||= inView(placeOf(x, x.last), v);");
+    try expectHas(js, "if (now[0] > now[1]) return void (x.was = null);");
+    try expectHas(js, "if (was && was.jumps === jumps) now = [Math.min(was.from, now[0]), Math.max(was.to, now[1])];");
     try expectHas(js, "x.read = x.head && x.foot && now[0] <= x.first && now[1] >= x.last;");
     try expectHas(js, "window.addEventListener(\"resize\", () => {\n  // (its lines break elsewhere, and the browser moves them)\n  jumps++;");
     try expectHas(js, "  if (showing) jumps++;\n  readings.forEach(readText);");
     try expectHas(js, "  if (rolls() !== from) jumps++;\n  look();");
     // (nothing goes by the eye in less room than a line needs)
-    try expectHas(js, "if (foot - top < 18 || (v[1] <= v[0] && past(x.d) > 1)) return void (x.was = null);");
+    try expectHas(js, "if (foot - top < 18) return void (x.was = null);");
     // a line is judged once per frame, where it is drawn; what stood in view
     // between two steps of a drawing was seen by nobody
     const look = std.mem.indexOf(u8, js, "function look() {").?;
