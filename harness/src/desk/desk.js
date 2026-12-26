@@ -1012,8 +1012,11 @@ function deniedNow(calls) {
   }
   denied.it = it;
 }
+// (what waits in this conversation, but for what is being answered on its card)
+const callsHere = () => S.items.filter((it) => it.kind === "approval" && it.waiter === "run" && it.text === "reason" && it.conversation === S.conv && !answered.has(keyOf(it)));
+const asksHere = () => S.items.filter((it) => it.text === "answer" && !(it.choices || []).length && it.conversation === S.conv && !answered.has(keyOf(it)));
 function meantNow(approvals) {
-  const open = S.items.filter((it) => it.text === "answer" && !(it.choices || []).length && it.conversation === S.conv && !answered.has(keyOf(it)) && keyOf(it) !== meantSent);
+  const open = asksHere().filter((it) => keyOf(it) !== meantSent);
   const it = !approvals && open.length === 1 ? open[0] : null;
   const key = it ? keyOf(it) : "";
   if (key !== meant.key) {
@@ -1030,14 +1033,17 @@ const meantShown = (m) => requestAnimationFrame(() => {
   m.at = Date.now();
   setTimeout(sayDenies, 510);
 });
-// (a window hidden before the half second is over: it counts anew)
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) return;
+/** The half second counts anew, from the next frame on; `all`: of what holds already too. */
+function meantAnew(all) {
   for (const m of [meant, denied]) {
-    if (!m.read || Date.now() - m.at >= 500) continue;
+    if (!m.read || (!all && Date.now() - m.at >= 500)) continue;
     m.at = Infinity;
     meantShown(m);
   }
+}
+// (a window hidden before the half second is over: it counts anew)
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) meantAnew(false);
 });
 
 /**
@@ -1051,16 +1057,17 @@ document.addEventListener("visibilitychange", () => {
  */
 function sayDenies() {
   const text = noSend() ? "" : $("msg").value.trim();
-  const calls = S.items.filter((it) => it.kind === "approval" && it.waiter === "run" && it.text === "reason" && it.conversation === S.conv && !answered.has(keyOf(it)) && keyOf(it) !== meantSent);
+  const calls = callsHere().filter((it) => keyOf(it) !== meantSent);
   const n = calls.length;
   deniedNow(calls);
   meantNow(n);
   // (words back in the field, still for the item they were sent for: said at
-  // once, not only when the facts are read again)
+  // once, not only when the facts are read again, while harness would take them)
   const again = resentTo(text);
+  const kept = !again ? [] : again.names.denies ? callsHere() : callsHere().length ? [] : asksHere();
   let said = "";
   if (!text || text[0] === "/") said = "";
-  else if (again && n < 2 && S.items.some((it) => keyOf(it) === again.key)) said = again.names.denies ? "Sending this denies the open question." : "Sending this answers the open question.";
+  else if (kept.length === 1 && keyOf(kept[0]) === again.key) said = again.names.denies ? "Sending this denies the open question." : "Sending this answers the open question.";
   else if (n > 0) said = n === 1 ? "Sending this denies the open question." : "Answer the " + n + " open questions first. A message isn't passed on until then.";
   else if (meant.it && meant.it.secret) said = "This doesn't answer the open question. Answer it on its card.";
   // (not before it holds: what is sent within the half second is a message)
@@ -3911,6 +3918,9 @@ async function sendMessage() {
     unsent(mine.conv, text, out ? "" : err.message);
     if (out) setLink("out");
     unmade = err.status === 409;
+    // (the words are back under a line that says what they do now: an Enter
+    // on its way to the refused ones isn't for that)
+    if (unmade) meantAnew(true);
   }
   // (still open by the facts read after it: it is answered as before. Refused:
   // something opened or closed that the page didn't know of)
