@@ -1055,8 +1055,12 @@ function sayDenies() {
   const n = calls.length;
   deniedNow(calls);
   meantNow(n);
+  // (words back in the field, still for the item they were sent for: said at
+  // once, not only when the facts are read again)
+  const again = resentTo(text);
   let said = "";
   if (!text || text[0] === "/") said = "";
+  else if (again && n < 2 && S.items.some((it) => keyOf(it) === again.key)) said = again.names.denies ? "Sending this denies the open question." : "Sending this answers the open question.";
   else if (n > 0) said = n === 1 ? "Sending this denies the open question." : "Answer the " + n + " open questions first. A message isn't passed on until then.";
   else if (meant.it && meant.it.secret) said = "This doesn't answer the open question. Answer it on its card.";
   // (not before it holds: what is sent within the half second is a message)
@@ -3848,13 +3852,16 @@ $("compose").addEventListener("submit", (e) => {
 
 let pendingN = 0;
 // Words for an item that harness may have taken (its answer was lost), back in
-// the field: { conv, text, to }. Sent again they are for that item and no
-// other: harness takes them or says that it is closed.
+// the field: { conv, text, to }. The same words sent again are for that item
+// and no other: harness takes them or says that it is closed.
 let resend = null;
+/** The item `text` was for when its reply was lost, exactly as it was sent; null: other words, or another conversation. */
+const resentTo = (text) => (resend && resend.conv === S.conv && resend.text === text ? resend.to : null);
 /** The item the words `text`, sent now, are for, as the line over the field says it: its { key } and what names it, { denies | answers, created }; null: a message. */
 function namedBy(text) {
   if (text[0] === "/") return null;
-  if (resend && resend.conv === S.conv && (text + "\n").startsWith(resend.text + "\n")) return resend.to;
+  const again = resentTo(text);
+  if (again) return again;
   const by = (m) => !!m.it && m.read && m.it.conversation === S.conv && !tooSoon(m.at);
   if (by(denied)) return { key: denied.key, names: { denies: denied.it.id, created: denied.it.created } };
   if (by(meant)) return { key: meant.key, names: { answers: meant.it.id, created: meant.it.created } };

@@ -227,8 +227,9 @@ in the meantime, or an approval opened just before you sent, the words are
 back in the field with the reason: "Not sent: that question is closed.",
 "Not sent: another question waits too. Answer it on its card.", "Not sent: a
 question waits here. Read it first." Words whose reply was lost, sent
-again, are still for the question they were for. An app or another page
-names what its words are for with `POST send`: `answers` or `denies` (the
+again as they were, are still for the question they were for, and the line
+says so; with more written under them they are a message. An app or another
+page names what its words are for with `POST send`: `answers` or `denies` (the
 item's number) and `created` (its time). Without them they are a message,
 refused (409) while an approval waits in that conversation. harness checks
 all of this but what was in view.

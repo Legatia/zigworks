@@ -102,6 +102,8 @@ under `harness-vVERSION`.
   nothing: words for a question that closed in the meantime, or sent as an
   approval opened, are back in the field ("Not sent: a question waits
   here. Read it first."). They were a message, or denied the approval unseen.
+  After a lost reply the line says at once what the words, back in the
+  field, still answer; with more written under them they are a message.
 - A message sent on the desk while a run waits for your answer says so:
   "Queued until you answer “Which colour?”; /stop cancels the current turn."
 - A conversation with news and nothing next says "New since you looked" on
