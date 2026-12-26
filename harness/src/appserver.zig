@@ -3705,6 +3705,10 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "windowIs = [page.clientWidth, page.clientHeight].join();");
     try expectHas(js, "const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs) || glides;");
     try expectHas(js, "    if (shoved) holdMoved(r, S.drawn);");
+    // (what the page scrolls itself as the window changes its size is held as well, and so are the answers the focus is handed to)
+    try expectHas(js, "  heldRows(() => {\n    if (up) box ? (box.scrollTop = rest.home)");
+    try expectHas(js, "midSeen(s.a))) spotBack(s);\n    if (free) rest.far = sideView().far;\n  }, S.drawn);");
+    try expectHas(js, "  toSpot();\n  if (row) holdMoved(row, S.drawn);");
     try expectHas(js, "addEventListener(\"beforeinput\", shows, true);");
     // (so is a script's focus; the pointer's own scrolls nothing)
     try expectHas(js, "if (!pressing.has(\"pointer\") || begun.get(\"pointer\")?.over) twoFrames(); }, true);");
@@ -4432,6 +4436,13 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     try expectHas(js, "c = (await api(\"changes\")).changes.find((x) => x.n === n);");
     try t.expectEqual(2, std.mem.count(u8, js, "loadChanges();"));
     try expectHas(js, "undoSaid(c.n, outcome.said, outcome.ok);");
+    // read again by itself, it is not drawn while a press is down on it, nor
+    // under a question in a list too short to scroll; a row that moved all
+    // the same, or is new, takes no press for half a second
+    try expectHas(js, "const waits = listPressed || (asks && pane.scrollHeight <= pane.clientHeight);");
+    try expectHas(js, "if (waits && list.getClientRects().length) return listWaits.set(list, ");
+    try expectHas(js, "- were.get(li)) > 1) hold(li);");
+    try expectHas(js, "if (!armed && e.detail && tooSoon(b.closest(\"li\").settledAt)) return;");
     try expectHas(js, "li.style.height = li.offsetHeight + \"px\";");
     // undone, the row says so and when at every width: its facts line breaks
     // between its parts, is not cut, and has the room of the button that went
