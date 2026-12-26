@@ -450,6 +450,8 @@ under `harness-vVERSION`.
   kept its number of pixels and showed another place.
 - The button for the avatar's size stays where it was pressed when the page
   is scrolled.
+- An avatar that loads during a live session has the pose of a harness at
+  work at once. It stood at rest until something else changed.
 - What is said under an item ("Not answered: ...") no longer covers the edge
   of its field or its answers at the foot of the side panel.
 - Words typed but not sent are there again after a visit to the Inbox app.

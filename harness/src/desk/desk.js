@@ -1011,11 +1011,18 @@ const helpersNow = () => {
 // what the card's row of buttons showed last: a row that changes is held for a moment, as a row of answers is
 let actionsShown = null;
 
-function renderCard() {
-  const st = link === "ok" ? stateNow() : "resting";
-  document.body.dataset.state = st;
-  // (the portrait has no look of its own for a live session: harness is at work)
+/** The state the card shows. */
+const stateShown = () => (link === "ok" ? stateNow() : "resting");
+
+/** The portrait in the pose of that state (it has none of its own for a live session: harness is at work). */
+function posed(st) {
   if (S.avatar) S.avatar.setState(st === "live" ? "working" : st);
+}
+
+function renderCard() {
+  const st = stateShown();
+  document.body.dataset.state = st;
+  posed(st);
   put($("stateLabel"), link === "ok" ? labels[st] : link === "out" ? "Signed out" : "Not connected");
   putName($("whoShown"), S.who.name || "");
   // (a long name is cut short in the card: whole in its tip)
@@ -4196,7 +4203,7 @@ async function ensureAvatar() {
       return;
     }
     S.avatar = av;
-    S.avatar.setState(stateNow());
+    posed(stateShown());
     addPortrait(false);
     $("emptyStage").hidden = true;
   } catch (e) {
