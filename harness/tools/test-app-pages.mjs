@@ -84,7 +84,8 @@ function node(doc, tag) {
 // `code`, the script itself where it is no file of its own, and `ready(p)`,
 // what is on the page before the script runs.
 function page(file, hidden = false, answer = () => ({ items: [] }), search = '', { code = '', frame = null, ready = null, ...more } = {}) {
-  const p = { fetched: [], posted: [], timers: [], timeouts: [], frames: [], still: false, listeners: {}, hidden, answer, held: false, waiting: [] };
+  const p = { fetched: [], posted: [], timers: [], timeouts: [], frames: [], asked: 0, drawn: [], still: false, listeners: {}, hidden, answer, held: false, waiting: [] };
+  p.draw = (f) => { p.drawn.push(f); try { f.fn(); } finally { p.drawn.pop(); } };
   // the page's clock: the real one, put forward by later()
   p.ahead = 0;
   p.later = (ms) => { p.ahead += ms; };
@@ -165,8 +166,18 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     AbortController,
     setInterval(fn, ms) { p.timers.push({ fn, ms }); return p.timers.length; },
     clearInterval() {},
-    // (each frame is drawn at once; none in a hidden window, nor while a check holds them back)
-    requestAnimationFrame(fn) { if (p.hidden || p.still) p.frames.push(fn); else fn(); return 1; },
+    // (each frame is drawn at once; none in a hidden window, nor while a check
+    // holds them back, and what asks for the next one in its own frame waits
+    // for it: p.frame(). That one has the number of the frame it was asked for
+    // in: the page gets the number only after the frame was drawn.)
+    requestAnimationFrame(fn) {
+      const own = p.drawn.find((f) => f.fn === fn);
+      const f = { id: own ? own.id : ++p.asked, fn };
+      if (p.hidden || p.still || own) p.frames.push(f);
+      else p.draw(f);
+      return f.id;
+    },
+    cancelAnimationFrame(id) { p.frames = p.frames.filter((f) => f.id !== id); },
     setTimeout(fn, ms) { p.timeouts.push({ fn, ms }); return p.timeouts.length; },
     clearTimeout(id) { if (id > 0 && p.timeouts[id - 1]) p.timeouts[id - 1].fn = null; },
     ...more,
@@ -184,7 +195,7 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     if (visible && !p.still) p.frame();
   };
   // the frame that was held back
-  p.frame = () => p.frames.splice(0).forEach((fn) => fn());
+  p.frame = () => p.frames.splice(0).forEach(p.draw);
   // what the page's promises lead to, done
   p.settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
   // every one-off timer that is waiting now, fired; one set meanwhile waits
@@ -650,7 +661,13 @@ await check('shell.js: no press is taken in the half second after an item is fir
   p.parts(p.rows()[0]).buttons[0].click();
   eq(p.posted.length, 0, 'POSTs right after an item was added:');
   eq(p.el('bar').classList.contains('settling'), true, 'the list shows the hold:');
-  p.later(600);
+  // the hold's look ends with it, by the next frame where the timer is late
+  p.later(400);
+  p.frame();
+  eq(p.el('bar').classList.contains('settling'), true, 'the hold is shown to its end:');
+  p.later(200);
+  p.frame();
+  eq(p.el('bar').classList.contains('settling'), false, 'no timer came, and the list still shows the hold:');
   // an item changes and its box is made again: held again
   const was = p.rows()[0];
   p.state.items = [approval(11, { count: 2 }), approval(12)];
