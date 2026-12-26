@@ -526,11 +526,11 @@ function nowShown() {
 // window is seen again)
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return;
-  for (const r of document.querySelectorAll(".choices, .actions, .away")) {
+  for (const r of document.querySelectorAll(".choices, .actions, .away, #chgList li")) {
     const young = ["settledAt", "rolledAt"].filter((at) => Date.now() - r[at] < 500);
     for (const at of young) r[at] = Infinity;
     if (!young.length) continue;
-    if (S.drawn && !r.matches(".away")) dim(r);
+    if (S.drawn && !r.matches(".away, li")) dim(r);
     fromShown(r);
   }
 });
@@ -632,7 +632,12 @@ function sideSet(by) {
  * The rows of answers it moves are held (heldRows).
  */
 function steady(change, otherwise, first) {
-  heldRows(() => stay(change, otherwise, first), S.drawn);
+  heldRows(() => {
+    // (what a low window alone has scrolled still belongs where it was left)
+    const still = !gliding() && stepped(sideView());
+    stay(change, otherwise, first);
+    if (still) rest.far = sideView().far;
+  }, S.drawn);
 }
 function stay(change, otherwise, first) {
   const held = gliding() ? [] : anchors().map((e) => [e, e.getBoundingClientRect().top]);
@@ -826,10 +831,31 @@ function note(id, text, bad, names) {
 /** Runs `change`, by which the sentence `line` over the log's foot comes, goes or changes (see logDrawn). */
 function overLog(change, line) {
   const end = logStood();
+  const [box, deny] = [$("logLines"), $("denyNote")];
+  const into = denyAway && !deny.hidden ? box.scrollTop - deny.offsetTop : 0;
   settled(...logDrawn(change, () => end));
   // (in a low window its box may have room for one: the one that changed is in sight)
-  if (!line.hidden) $("logLines").scrollTop = line.offsetTop;
+  if (line.id === "denyNote" || !denyAway) denyShown();
+  // (the owner reads on in a sentence higher than the box: the same words stay in it)
+  else if (into > 0) box.scrollTop = deny.offsetTop + into;
+  if ($("denyNote").hidden && !line.hidden) $("logLines").scrollTop = line.offsetTop;
   logFoot();
+}
+
+// While Send would deny a question, the sentence that says so is the one in
+// sight, whichever changed last, from its first line on. The owner can scroll
+// to the others, or on in this one (`denyAway`): that holds until the next letter.
+let denyAway = false;
+function denyShown() {
+  denyAway = false;
+  if (!$("denyNote").hidden) $("logLines").scrollTop = $("denyNote").offsetTop;
+}
+/** Whether it is out of sight, or its first line is. */
+function denyOff() {
+  const box = $("logLines");
+  const p = $("denyNote");
+  if (p.hidden) return false;
+  return p.offsetTop < box.scrollTop - 1 || p.offsetTop + Math.min(p.offsetHeight, box.clientHeight) > box.scrollTop + box.clientHeight + 1;
 }
 
 // What a press came to when harness wasn't there to take it, wherever it is
@@ -1092,6 +1118,7 @@ function renderCard() {
     two = S.data && S.data.next ? "Next: " + S.data.next : "";
   }
   put($("line1"), one, names);
+  $("line1").classList.toggle("rtl", names.some((n) => one.includes(n) && bidi.side(n) === "rtl"));
   $("line1").title = bidi.line(one, "label", names);
   $("line1").hidden = !one;
   put($("line2"), two, names);
@@ -1302,7 +1329,7 @@ function fitLive(top, l) {
   how.textContent = liveHow({ ...l, paused: true });
   dot.textContent = " · ";
   how.parentNode.hidden = false;
-  const name = $("liveApp").parentNode, words = document.createRange();
+  const name = $("liveApp"), words = document.createRange();
   words.selectNodeContents(name);
   for (const give of LIVE_GIVES) {
     if (words.getBoundingClientRect().width <= name.getBoundingClientRect().width + 0.1) break;
@@ -3060,7 +3087,10 @@ function newWords() {
 {
   const log = $("log");
   log.addEventListener("scroll", logFoot);
-  $("logLines").addEventListener("scroll", logFoot);
+  $("logLines").addEventListener("scroll", () => {
+    denyAway = denyOff();
+    logFoot();
+  });
   if (globalThis.ResizeObserver) {
     new ResizeObserver(() => {
       const was = logHeld && logHeld.width !== log.clientWidth ? logHeld : null;
@@ -3076,6 +3106,11 @@ function newWords() {
       if (was) logHeld = null;
       logFoot();
     }).observe(log);
+    // (a phone's keyboard comes: its box is lower)
+    new ResizeObserver(() => {
+      if (!denyAway) denyShown();
+      logFoot();
+    }).observe($("logLines"));
     new ResizeObserver(newWords).observe(document.querySelector(".chat-head"));
     const sizes = new ResizeObserver(itemTexts);
     for (const e of [".side", ".side > :first-child", ".chat", ".cols", ".top"]) sizes.observe(document.querySelector(e));
@@ -3202,9 +3237,9 @@ function renderChat(mine) {
 
 // In one column the chat's copy of an item has no field (desk.css): the words
 // typed in it go into the one under Needs you as the window is made narrow.
-matchMedia("(max-width: 900px)").addEventListener("change", (e) => {
+function handWords() {
   const boxes = [...$("log").querySelectorAll(".item")].filter(typed);
-  if (!e.matches || !boxes.length) return;
+  if (!boxes.length) return;
   wordsLeft.push(...wordsOf(boxes));
   for (const box of boxes) {
     box.querySelector(".answer input").value = "";
@@ -3215,6 +3250,82 @@ matchMedia("(max-width: 900px)").addEventListener("change", (e) => {
   }
   renderNeeds();
   renderChat();
+}
+// Nor has it its answers there: the focus goes from one of them, or from the
+// field, to the same control under Needs you, or to the card's "Answer under
+// Needs you" where there is none. Wide again that link goes, and the focus
+// goes from it to the card. What came from the card goes back to it while the
+// focus is still on it, and with it the words that stand in the field by then,
+// typed before or since (`carried`: the control it went to, which of its
+// item's that is, and where the side panel stood).
+let carried = null;
+let sideAt = 0;
+const controls = (box) => [...box.querySelectorAll(".choices button, .choices input, .said .away")];
+const boxesOf = (list, it) => [...list.querySelectorAll(".item")].filter((x) => keyOf(x.it) === keyOf(it));
+// (the browser may let go of a control that the new layout doesn't draw
+// before the page hears of that layout, by as much as a slow frame: `lost`)
+const narrow = matchMedia("(max-width: 900px)");
+let wasNarrow = narrow.matches; // what the page has heard of
+let lost = null;
+addEventListener("focusin", () => { lost = null; }, true);
+addEventListener("focusout", (e) => { lost = narrow.matches !== wasNarrow && !e.target.getClientRects().length ? e.target : null; }, true);
+// (there and back within that frame: it never hears of it)
+addEventListener("resize", () => {
+  if (lost && document.activeElement === document.body && lost.getClientRects().length) carry(lost);
+});
+/** The page's new layout takes the focus to `to`: it is in view, the caret where it was in its words, and its row is held as one that moved. */
+function carry(to, caret) {
+  const row = to.closest(".choices");
+  to.focus({ preventScroll: true });
+  if (caret) to.setSelectionRange(...caret);
+  spot = { a: to, e: to, at: null, gone: 0, top: topOf(to) };
+  toSpot();
+  if (row) holdMoved(row, S.drawn);
+}
+narrow.addEventListener("change", (e) => {
+  const on = document.activeElement;
+  const had = on && on !== document.body ? on : lost;
+  wasNarrow = e.matches;
+  lost = null;
+  const box = had && had.closest("#needs .item, #log .item");
+  const nth = box ? controls(box).indexOf(had) : -1;
+  const caret = nth >= 0 && had.matches("input") ? [had.selectionStart, had.selectionEnd, had.selectionDirection] : null;
+  const came = carried;
+  carried = null;
+  if (!e.matches) {
+    if (had && had.matches("#log .to-needs")) {
+      box.tabIndex = -1;
+      return carry(box);
+    }
+    if (!came || came.to !== had) return;
+    const card = boxesOf($("log"), box.it).find((x) => !x.classList.contains("gone"));
+    const to = card && controls(card)[came.nth];
+    // (the card's own words are never written over)
+    if (!to || typed(card)) return;
+    const [from, field] = [box, card].map((x) => x.querySelector(".answer input"));
+    if (from && field) {
+      field.value = from.value;
+      from.value = "";
+      worded(card);
+    }
+    heldRows(() => { document.querySelector(".side").scrollTop = came.side; }, S.drawn);
+    return carry(to, caret);
+  }
+  const card = nth >= 0 && $("log").contains(box);
+  const [shut, words, long] = card ? [box.classList.contains("gone"), typed(box), caret && had.value.length] : [];
+  const there = () => card && boxesOf($("needs"), box.it).find((x) => x.classList.contains("gone") === shut);
+  const own = there() && typed(there());
+  handWords();
+  if (!card) return;
+  const to = there() && controls(there())[nth];
+  if (!to) {
+    const link = boxesOf($("log"), box.it).map((x) => x.querySelector(".to-needs")).find((x) => x && x.getClientRects().length);
+    return carry(link || $("needsH"));
+  }
+  // (its words stand behind those that were in the field already, and so does the next letter)
+  const by = caret ? to.value.length - (words ? long : 0) : 0;
+  carry(to, caret && [caret[0] + by, caret[1] + by, caret[2]]);
+  if (!shut && !own) carried = { to, nth, side: sideAt };
 });
 
 // The newest messages kept in the log (as many as harness gives of a
@@ -3725,6 +3836,7 @@ $("msg").addEventListener("input", () => {
   // typed at the end: to the very end, so the first line in view is a whole one
   if ($("msg").selectionStart === $("msg").value.length) $("msg").scrollTop = $("msg").scrollHeight;
   sendOff();
+  if (denyAway) denyShown();
 });
 $("msg").addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.shiftKey || composing(e)) return;
@@ -4490,6 +4602,7 @@ function onEvent(ev) {
     case "topics":
     case "facts":
       soon();
+      listAgain();
       break;
   }
 }
@@ -4510,6 +4623,7 @@ async function poll() {
         continue;
       }
       await loadHistory(S.hist !== "ok");
+      listAgain();
       if (!document.hidden) markSeen();
     }
     try {
@@ -4519,6 +4633,7 @@ async function poll() {
         S.seq = r.seq;
         await loadState();
         await loadHistory(S.hist !== "ok");
+        listAgain();
         continue;
       }
       S.seq = r.seq;
@@ -5235,6 +5350,7 @@ function savedOnChange(id, at, now, send) {
   let dropped = false;
   let going = null; // the value on its way to harness, or taken and not yet in the state
   let lost = false; // the answer to it broke off
+  let refused = null; // the value harness refused last
   const commit = async () => {
     const v = input.value.trim();
     if (dropped || (v === going && !lost)) return;
@@ -5266,6 +5382,7 @@ function savedOnChange(id, at, now, send) {
       if (lost) onceKnown(() => { if (last()) arrived(); });
       else {
         arrived();
+        refused = v;
         input.setAttribute("aria-invalid", "true");
       }
       return notSaved(at, e);
@@ -5291,9 +5408,10 @@ function savedOnChange(id, at, now, send) {
     if ($(at).classList.contains("ok")) tell(at, "");
   });
   hasOf.set(input, [at, now]);
+  // (refused as it stands there, it is no edit to give up: it stays to be put right, as after Close)
   dropOf.set(input, () => {
     dropped = true;
-    // (refused as it stands there, it is no edit to give up: it stays to be put right, as after Close)
+    if (input.value.trim() === refused) filled.set(input, input.value); // (typed back to what was refused: as if left alone)
     if (!edited(input) && input.getAttribute("aria-invalid") === "true") return;
     input.value = now();
     input.removeAttribute("aria-invalid");
@@ -6048,21 +6166,55 @@ function retry(id, load, tab) {
   }));
 }
 
-async function loadConnectors() {
+// The list of the tab that is open (Connectors, Changes) is read again by
+// itself (`quiet`) as harness's facts change and as the window is seen again:
+// a connector is signed in from a terminal, a change undone in the chat. One
+// reading at a time, and none while an Undo is on its way (`listAsks`): what
+// changed meanwhile is read after it (`listStale`). An answer that is the one
+// shown draws nothing, and a reading that fails says nothing.
+let listAsks = 0;
+let listStale = false;
+let connAsked = 0;
+function listAgain() {
+  if (listAsks) return void (listStale = true);
+  listStale = false;
+  if (!$("settings").open || document.hidden) return;
+  if ($("tabConn").getAttribute("aria-selected") === "true") loadConnectors(true);
+  if ($("tabChanges").getAttribute("aria-selected") === "true") loadChanges(true);
+}
+function listAnswered() {
+  if (--listAsks === 0 && listStale) listAgain();
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+async function loadConnectors(quiet) {
   // until the first answer; a later load keeps the list that is there
-  if (!connectors) note("connCount", "Loading…");
+  if (!connectors && !quiet) note("connCount", "Loading…");
+  const mine = ++connAsked;
+  let read = null;
   let failed = "";
+  listAsks++;
   try {
     const got = await api("connectors");
+    read = got;
     // (a note and no list: it didn't load, and what was there stays)
     if (got.note && !(got.entries || []).length) failed = got.note;
-    else connectors = got;
-    note("connNote", failed || !got.note ? "" : ended(got.note), true);
   } catch (e) {
-    failed = refusal(e, "");
+    // (read by itself: nothing is said of it)
+    if (quiet) failed = "no list";
+    else failed = refusal(e, "");
   }
-  loadFailed($("connFailed"), failed && "The connectors didn't load: " + ended(failed));
-  renderConnectors();
+  // (asked for again meanwhile: that answer is the newer one)
+  const old = mine !== connAsked || (quiet && (failed || (same(read, connectors) && $("connFailed").hidden)));
+  // (nothing new: an older answer that waits to be drawn is let go)
+  if (old && !failed && mine === connAsked) listWaits.delete($("connList"));
+  if (!old) drawList($("connList"), quiet, () => {
+    if (!failed) connectors = read;
+    if (read) note("connNote", failed || !read.note ? "" : ended(read.note), true);
+    loadFailed($("connFailed"), failed && "The connectors didn't load: " + ended(failed));
+    renderConnectors();
+  });
+  listAnswered();
 }
 retry("connAgain", loadConnectors, "tabConn");
 
@@ -6088,8 +6240,6 @@ function putParts(e, parts) {
 const connTodo = ["not_signed_in", "no_token"];
 
 function renderConnectors() {
-  const list = $("connList");
-  list.textContent = "";
   const all = connectors ? connectors.entries || [] : [];
   // the filter is there when there is a list to filter
   $("connFind").hidden = all.length === 0;
@@ -6108,7 +6258,7 @@ function renderConnectors() {
     return words.every((w) => said.includes(w));
   });
   shown.sort((x, y) => (x.state === "off") - (y.state === "off") || x.title.localeCompare(y.title, "en", { sensitivity: "base", numeric: true }));
-  for (const c of shown) {
+  putRows($("connList"), shown, (c) => c.name, JSON.stringify, (c) => {
     const [said, how] = connStates[c.state] || connStates.off;
     const li = el("li", c.state === "off" ? null : connTodo.includes(c.state) ? "todo" : "on");
     const head = el("div", "conn-head");
@@ -6116,8 +6266,8 @@ function renderConnectors() {
     const line = el("p", "conn-how");
     withCommands(line, how(c));
     li.append(head, el("p", "fine", c.about + (c.local ? " Runs on this computer." : "")), line);
-    list.append(li);
-  }
+    return li;
+  });
   const none = all.length === 0 ? "No connectors yet." : shown.length === 0 ? "No connector matches." : "";
   put($("connEmpty"), none);
   // ("didn't load" stands there instead)
@@ -6134,67 +6284,100 @@ let changes = null;
 // the changes whose Undo is on its way, by number: a row drawn anew meanwhile says so too, and takes no press
 const undoing = new Set();
 
-/** The list again: when its pane is opened. An Undo changes only its own row (undoSaid). */
-async function loadChanges() {
+/** The list again: when its pane is opened, and by itself (`quiet`, see listAgain). An Undo changes only its own row (undoSaid). */
+async function loadChanges(quiet) {
   // until the first answer; a later load keeps the list that is there
-  if (!changes) note("chgCount", "Loading…");
+  if (!changes && !quiet) note("chgCount", "Loading…");
   const mine = ++changesAsked;
   let got = null;
   let failed = "";
+  listAsks++;
   try {
     got = await api("changes");
     // (as the connectors)
     if (got.note && !(got.changes || []).length) failed = got.note;
   } catch (e) {
-    failed = refusal(e, "");
+    // (read by itself: nothing is said of it)
+    if (quiet) failed = "no list";
+    else failed = refusal(e, "");
   }
-  // (asked for again meanwhile: that answer is the newer one)
-  if (mine !== changesAsked) return;
-  drawList(() => {
+  // (asked for again meanwhile, or an Undo pressed: that answer is the newer one)
+  const old = mine !== changesAsked || (quiet && (failed || (same(got, changes) && $("chgFailed").hidden)));
+  if (old && !failed && mine === changesAsked) listWaits.delete($("chgList"));
+  if (!old) drawList($("chgList"), quiet, () => {
+    // (undone elsewhere: its row says so as after its own Undo, at the height it has)
+    if (quiet) for (const c of (changes && changes.changes) || []) {
+      const now = c.undone_at ? null : got.changes.find((x) => x.n === c.n);
+      if (now && now.undone_at) undoSaid(c.n, "", true, now.undone_at);
+    }
     if (got && !failed) changes = got;
     // (an Undo refused in a row that is gone stands there until it was read)
     if (got && (!failed && got.note || !unseen.has("chgFail"))) note("chgFail", failed || !got.note ? "" : ended(got.note), true);
     loadFailed($("chgFailed"), failed && "The changes didn't load: " + ended(failed));
-    renderChanges();
+    renderChanges(quiet);
   });
+  listAnswered();
 }
 let changesAsked = 0;
 
-// What a new answer changes in the list waits while a press is down on it,
+// What a new answer changes in a list waits while a press is down on it,
 // and while an Undo asks in a list too short to scroll: no row moves from
-// under the hand. `listMoved` is when the rows last moved all the same.
-let listWaits = null;
+// under the hand. A row that moved all the same, or is new in the list, takes
+// no press for half a second (hold).
+const listWaits = new Map();
 let listPressed = false;
-let listMoved = -1000;
 const chgRow = (n) => $("chgList").querySelector('li[data-n="' + n + '"]');
 
 /**
- * Draws what has come for the list of changes (`draw`). The row whose Undo
- * asks, or that has the focus, stays where it is, and in a list that is
- * scrolled the first one in view: what comes above it is scrolled past.
+ * Draws what has come for `list` (`draw`). The row whose Undo asks, or that
+ * has the focus, stays where it is, and in a list that is scrolled the first
+ * one in view: what comes above it is scrolled past. Read by itself
+ * (`quiet`) the list keeps the row under the pointer too, and the first one
+ * in view wherever it stands; of those one that is as it was, while there is
+ * one: a row that changed may have another place in the list now.
  */
-function drawList(draw) {
-  const list = $("chgList");
+function drawList(list, quiet, draw) {
   const pane = scroller();
   const asks = list.querySelector(".armed");
-  listWaits = list.getClientRects().length && (listPressed || (asks && pane.scrollHeight <= pane.clientHeight)) ? draw : null;
-  if (listWaits) return;
+  const waits = listPressed || (asks && pane.scrollHeight <= pane.clientHeight);
+  if (waits && list.getClientRects().length) return listWaits.set(list, () => drawList(list, quiet, draw));
+  listWaits.delete(list);
   const view = paneView();
-  const first = [...list.children].find((li) => li.getBoundingClientRect().bottom > view.top);
-  const held = (asks || document.activeElement).closest("#chgList li") || (list.getBoundingClientRect().top < view.top ? first : null);
-  const by = held || first;
-  const top = by && by.getBoundingClientRect().top;
+  const were = new Map([...list.children].map((li) => [li, li.getBoundingClientRect().top]));
+  const seen = [...were.keys()].filter((li) => li.getBoundingClientRect().bottom > view.top);
+  const own = (asks || document.activeElement).closest("li");
+  const on = quiet && seen.find(under);
+  const first = quiet || list.getBoundingClientRect().top < view.top ? seen : [];
   draw();
-  const now = by && chgRow(by.dataset.n);
-  if (!now || !now.getClientRects().length) return;
-  const moved = () => now.getBoundingClientRect().top - top;
-  if (held) pane.scrollTop += moved();
-  if (Math.abs(moved()) > 1) listMoved = performance.now();
+  const now = (li) => (li.isConnected ? li : rowIn(list, li.dataset.n));
+  const held = were.has(own) && now(own) ? own : [on, ...first].find((li) => li && li.isConnected) || first.find(now);
+  if (held && now(held).getClientRects().length) pane.scrollTop += now(held).getBoundingClientRect().top - were.get(held);
+  if (were.size) for (const li of list.children) if (!were.has(li) || Math.abs(li.getBoundingClientRect().top - were.get(li)) > 1) hold(li);
+}
+const rowIn = (list, n) => [...list.children].find((li) => li.dataset.n === String(n));
+/** The rows of `list`, one for each of `all` (`key`: which it is, `from`: what it is drawn from, `make`: draws it). One that is the same stays the element it is. */
+function putRows(list, all, key, from, make) {
+  const had = new Map([...list.children].map((li) => [li.dataset.n, li]));
+  const rows = all.map((c) => {
+    const li = had.get(String(key(c)));
+    if (li && drawnFrom.get(li) === from(c)) return li;
+    const row = make(c, li);
+    row.dataset.n = key(c);
+    drawnFrom.set(row, from(c));
+    return row;
+  });
+  const stay = new Set(rows);
+  for (const li of had.values()) if (!stay.has(li)) li.remove();
+  let next = list.firstElementChild;
+  for (const li of rows) {
+    if (li === next) next = li.nextElementSibling;
+    else list.insertBefore(li, next);
+  }
 }
 function listStill() {
-  if (listWaits) setTimeout(() => { if (listWaits) drawList(listWaits); }, 0);
+  setTimeout(() => { for (const draw of [...listWaits.values()]) draw(); }, 0);
 }
-$("chgList").addEventListener("pointerdown", () => { listPressed = true; });
+for (const id of ["connList", "chgList"]) $(id).addEventListener("pointerdown", () => { listPressed = true; });
 for (const on of ["pointerup", "pointercancel"]) addEventListener(on, () => {
   listPressed = false;
   listStill();
@@ -6209,13 +6392,16 @@ retry("chgAgain", loadChanges, "tabChanges");
  * when the pane is opened next). Refused, it says "Not undone" and why, cut
  * to the room there is with "Show all" (cutRow). When the answer broke off
  * (`ok` is null) only that stands there, until the list says it (undoAsk).
+ * A change the list has as undone stays so, whatever comes after.
  */
 function undoSaid(n, said, ok, at = Date.now() / 1000) {
   const c = changes && (changes.changes || []).find((x) => x.n === n);
   // (a list read since the press may say so already)
   const known = !!c && !!c.undone_at;
+  if (known && !ok) [said, ok] = ["Undone.", true];
   if (ok && c && !known) c.undone_at = at;
   const li = chgRow(n);
+  if (ok && c && li) drawnFrom.set(li, changeFrom(c));
   // its change is not in the list any more: said above it
   if (!li) note("chgFail", ended(said), !ok);
   if (!li && !ok) alsoOnDesk("chgFail", said, ok === null ? "" : "Not undone: ");
@@ -6285,7 +6471,9 @@ function undoAsk(n) {
     // (pressed again meanwhile: what comes of that is said)
     if (!undoLost.delete(n)) return;
     const li = chgRow(n);
-    if (li && c && c.undone_at) undoSaid(n, "Undone.", true, c.undone_at);
+    // (the list that is shown may be newer than this answer)
+    const at = [c, ...((changes && changes.changes) || [])].map((x) => x && x.n === n && x.undone_at).find(Boolean);
+    if (li && at) undoSaid(n, "Undone.", true, at);
     else if (li && c) notUndone(li);
     else if (li) undoClear(li);
     lookAgain();
@@ -6297,7 +6485,7 @@ function undoClear(li) {
   if (li.offsetHeight) li.style.height = li.offsetHeight + "px";
   if (rowWords) rowWords.observe(li.querySelector(".chg-text"));
   li.classList.remove("refused", "whole");
-  for (const e of li.querySelectorAll(".came, .more")) e.remove();
+  for (const e of li.querySelectorAll(".more")) e.remove();
   const p = $("chgSaid" + li.dataset.n);
   p.classList.remove("cut");
   note(p.id, "");
@@ -6414,7 +6602,7 @@ function undoButton(c, what) {
   b.addEventListener("keydown", (e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); });
   b.addEventListener("click", (e) => once(b, async () => {
     // (a pointer's press, on its way as the rows moved, was meant for another)
-    if (!armed && e.detail && performance.now() - listMoved < 500) return;
+    if (!armed && e.detail && tooSoon(b.closest("li").settledAt)) return;
     if (!armed) {
       if ($("chgSaid" + c.n).textContent === NOT_UNDONE) {
         undoClear(b.closest("li"));
@@ -6427,6 +6615,11 @@ function undoButton(c, what) {
     // a press on a button is answered at once
     undoing.add(c.n);
     undoLost.delete(c.n);
+    // (what a reading under way will bring is older than this press, and so
+    // is a list that waits to be drawn: it is read again)
+    changesAsked++;
+    listStale = listWaits.delete($("chgList")) || listAsks > 0;
+    listAsks++;
     ask(false, true);
     let outcome = null;
     try {
@@ -6437,6 +6630,7 @@ function undoButton(c, what) {
     }
     ask(false);
     undoing.delete(c.n);
+    listAnswered();
     undoSaid(c.n, outcome.said, outcome.ok);
     if (outcome.ok === null) undoAsk(c.n);
   }));
@@ -6445,11 +6639,12 @@ function undoButton(c, what) {
   return b;
 }
 
-// what each row of the list was drawn from
+// what each row of a list was drawn from
 const drawnFrom = new WeakMap();
+const changeFrom = (c) => JSON.stringify([c.said, when(c.at), c.undone_at ? when(c.undone_at) : "", !c.undone_at && !!c.undo]);
 
 /** The list as harness has it. A row that is the same stays the element it is: its question, what came of its Undo, the focus and picked words stay with it. (The focus in a row drawn anew, or gone: see "the focus in a pane".) */
-function renderChanges() {
+function renderChanges(quiet) {
   const list = $("chgList");
   $("chgEmpty").hidden = true;
   if (!changes) return note("chgCount", "");
@@ -6459,22 +6654,16 @@ function renderChanges() {
   $("chgCount").hidden = all.length === 0;
   // ("didn't load" stands there instead)
   $("chgEmpty").hidden = all.length > 0 || !$("chgFailed").hidden;
-  const had = new Map([...list.children].map((li) => [li.dataset.n, li]));
-  const rows = all.map((c) => {
-    const li = had.get(String(c.n));
-    const from = JSON.stringify([c.said, when(c.at), c.undone_at ? when(c.undone_at) : "", !!c.undo]);
-    if (li && drawnFrom.get(li) === from) return li;
+  // (undone here: its row has kept the height it had; the pane opened anew draws it as any other)
+  if (!quiet) for (const li of list.querySelectorAll("li.undone")) drawnFrom.delete(li);
+  const refused = [];
+  putRows(list, all, (c) => c.n, changeFrom, (c, li) => {
     const row = changeRow(c);
-    drawnFrom.set(row, from);
+    if (li && li.matches(".refused") && row.querySelector("button.btn")) refused.push([row, $("chgSaid" + c.n)]);
     return row;
   });
-  const stay = new Set(rows);
-  for (const li of had.values()) if (!stay.has(li)) li.remove();
-  let next = list.firstElementChild;
-  for (const li of rows) {
-    if (li === next) next = li.nextElementSibling;
-    else list.insertBefore(li, next);
-  }
+  // (what came of its Undo still holds)
+  for (const [row, p] of refused) undoWhy(row, ...[...p.children].map((e) => e.textContent));
   if (armedUndo && !list.querySelector(".armed")) armedUndo = null;
 }
 
@@ -7482,7 +7671,10 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   markSeen();
   itemTexts();
+  listAgain();
 });
+// (a window beside it, a terminal's, had the keyboard)
+addEventListener("focus", () => listAgain());
 
 // What is over the two columns (the top bar) is as tall as its words make
 // it, and so is what the chat holds besides its log (its heading, the
@@ -7525,7 +7717,11 @@ document.addEventListener("visibilitychange", () => {
 
 // Where the owner is in the page: what has the focus, if it is in view, else
 // what stands at the top of what is scrolled (`e`), with how far down that is
-// (`at`), or how much of it has gone over the top (`gone`). When the window
+// (`at`), or how much of it has gone over the top (`gone`). That is the place
+// as well when the side panel was the last thing scrolled or touched
+// (`handInSide`) and what has the focus is outside it: a press on Settings or
+// in the message field made before is not where one reads. (A focus that
+// comes since, by Tab or by the page itself, is.) When the window
 // changes its size (a phone turned, an edge dragged, one column for two) the
 // page is laid out anew, and what scrolls keeps only its number of pixels:
 // that comes back here, as near as the window has room. It holds through a
@@ -7557,14 +7753,37 @@ function sideView() {
   const r = side.getBoundingClientRect();
   return { by: side, top: r.top, from: r.top + 8, to: Math.min(r.bottom, innerHeight) - 28, far: side.scrollTop };
 }
+// Where the owner left what scrolls, the top like any other place: `by` as in
+// sideView, `home` the place, `wide` and `high` the window it was left in
+// (0: the page put it there itself), and `far` where the page or a letter has
+// put it since, to keep what has the focus in view in a low window (a phone's
+// keyboard). It belongs at `home` still, until the owner scrolls or asks for
+// what is shown.
+let rest = null;
+let stepAt = 0;
+const resting = (v) => !!rest && rest.by === v.by && Math.abs(v.far - rest.far) < 2;
+const stepped = (v) => resting(v) && rest.far > rest.home;
+function noteRest() {
+  const v = sideView();
+  if (resting(v)) return;
+  if (v.far > 0 && rest && rest.far > rest.home && rest.by === v.by && !gliding() && performance.now() - stepAt < 300) rest.far = v.far;
+  else rest = { by: v.by, home: v.far, wide: innerWidth, high: innerHeight, far: v.far };
+}
+/** Whether the place is what was read in the side panel, not `a`, which has the focus. */
+function reading(a) {
+  const v = sideView();
+  return handInSide && v.far > 0 && !stepped(v) && !document.querySelector(".side").contains(a) && !document.querySelector("dialog[open]");
+}
+/** Whether it is `a`. */
+const holds = (a) => !!a && a !== document.body && !a.matches(".item, #log, [role=tabpanel], dialog") && midSeen(a) && !reading(a);
 function spotNow() {
   const side = document.querySelector(".side");
   const a = document.activeElement;
   const v = sideView();
-  if (a && a !== document.body && !a.matches(".item, #log, [role=tabpanel], dialog") && midSeen(a)) {
+  if (holds(a)) {
     // (what is held at the top of its item stands for the item)
     const e = side.contains(a) && a.closest(".title-foot") ? a.closest(".item") : a;
-    return { a, e, at: side.contains(a) && v.far > 0 ? topOf(e) - v.top : null, gone: 0, top: topOf(e) };
+    return { a, e, at: side.contains(a) && v.far > 0 && !stepped(v) ? topOf(e) - v.top : null, gone: 0, top: topOf(e) };
   }
   if (v.far <= 0 || document.querySelector("dialog[open]")) return null;
   const parts = [...(v.by ? [] : document.querySelectorAll(".stage, .chat")), ...side.querySelectorAll(".item, h2, .fold li")];
@@ -7577,35 +7796,48 @@ function spotNow() {
 function noteSpot() {
   if (performance.now() < spotEnd || (spotSize && spotSize !== windowSize())) return;
   spotSize = windowSize();
+  if (!oneColumn.matches) sideAt = document.querySelector(".side").scrollTop;
+  noteRest();
   const a = document.activeElement;
-  if (spot && spot.e.isConnected && Math.abs(topOf(spot.e) - spot.top) < 2 && (spot.a ? spot.a === a : !midSeen(a))) return;
+  if (spot && spot.e.isConnected && Math.abs(topOf(spot.e) - spot.top) < 2 && (spot.a ? spot.a === a && !reading(a) : !holds(a))) return;
   spot = spotNow();
 }
 function toSpot() {
-  const s = spot;
-  if (!s || !s.e.isConnected || !s.e.getClientRects().length || (globalThis.visualViewport && visualViewport.scale > 1.01)) return;
+  if (globalThis.visualViewport && visualViewport.scale > 1.01) return;
   // (beside the chat the side panel was scrolled by itself: in one column it is what is read only if it was the last that was touched)
-  if (!s.a && s.two && oneColumn.matches && !handInSide) return;
+  const s = spot && spot.e.isConnected && spot.e.getClientRects().length && !(!spot.a && spot.two && oneColumn.matches && !handInSide) ? spot : null;
+  const { by: box, far } = sideView();
+  const free = !s || s.at === null;
+  if (rest && (rest.by !== box || far > rest.far + 2)) rest = null;
+  if (!rest && free) rest = { by: box, home: far, wide: 0, high: 0, far };
+  const up = free && rest.far > rest.home;
+  if (!s && !up) return;
   heldRows(() => {
-    const v = sideView();
-    const by = (d) => { if (Math.abs(d) >= 1) v.by ? (v.by.scrollTop += d) : window.scrollBy(0, d); };
-    if (s.at !== null && document.querySelector(".side").contains(s.e)) {
-      const r = s.e.getBoundingClientRect();
-      const to = s.gone ? v.top - s.gone * r.height : v.top + s.at;
-      by(r.top - (s.a ? Math.max(v.from, Math.min(to, v.to - r.height)) : to));
-    } else if (s.at !== null && !v.by) by(topOf(s.e) + s.gone * s.e.offsetHeight - (s.gone ? 0 : s.at));
-    if (s.a && document.activeElement === s.a) {
-      const f = frameOf(s.a);
-      if (f.offsetHeight + 16 <= innerHeight) {
-        roomUnder(f);
-        f.scrollIntoView({ block: "nearest" });
-        const r = f.getBoundingClientRect();
-        // (its ring too)
-        if (!f.closest("dialog")) window.scrollBy(0, r.top < 8 ? r.top - 8 : Math.max(0, r.bottom + 8 - innerHeight));
-      }
-    }
+    if (up) box ? (box.scrollTop = rest.home) : window.scrollTo(0, rest.home);
+    // (as wide and as high as it was left, it shows what it did, to the edge)
+    if (s && !(free && innerWidth === rest.wide && innerHeight >= rest.high && midSeen(s.a))) spotBack(s);
+    if (free) rest.far = sideView().far;
   }, S.drawn);
-  s.top = topOf(s.e);
+  if (s) s.top = topOf(s.e);
+}
+function spotBack(s) {
+  const v = sideView();
+  const by = (d) => { if (Math.abs(d) >= 1) v.by ? (v.by.scrollTop += d) : window.scrollBy(0, d); };
+  if (s.at !== null && document.querySelector(".side").contains(s.e)) {
+    const r = s.e.getBoundingClientRect();
+    const to = s.gone ? v.top - s.gone * r.height : v.top + s.at;
+    by(r.top - (s.a ? Math.max(v.from, Math.min(to, v.to - r.height)) : to));
+  } else if (s.at !== null && !v.by) by(topOf(s.e) + s.gone * s.e.offsetHeight - (s.gone ? 0 : s.at));
+  if (s.a && document.activeElement === s.a) {
+    const f = frameOf(s.a);
+    if (f.offsetHeight + 16 <= innerHeight) {
+      roomUnder(f);
+      f.scrollIntoView({ block: "nearest" });
+      const r = f.getBoundingClientRect();
+      // (its ring too)
+      if (!f.closest("dialog")) window.scrollBy(0, r.top < 8 ? r.top - 8 : Math.max(0, r.bottom + 8 - innerHeight));
+    }
+  }
 }
 {
   let runs = false;
@@ -7626,14 +7858,32 @@ function toSpot() {
     if (!runs) requestAnimationFrame(next);
     runs = true;
   });
+  // whether the focus was in the side panel last (null: a Tab is about to move it)
+  let focusInSide = false;
   // the owner's own hand on it, meanwhile: theirs holds
   for (const on of ["wheel", "touchmove", "pointerdown", "keydown"]) addEventListener(on, (e) => {
     if (e.target !== document.body && e.target.closest) handInSide = !!e.target.closest(".side");
+    if (e.key === "Tab") {
+      stepAt = performance.now();
+      focusInSide = null;
+    }
     if (performance.now() >= spotEnd) return;
     spotEnd = 0;
     spotSize = windowSize();
     spot = null;
   }, { capture: true, passive: true });
+  // (words can come without a key: a phone's, dictated, pasted)
+  addEventListener("input", (e) => {
+    handInSide = !!e.target.closest(".side");
+    stepAt = performance.now();
+  }, true);
+  // (not where the key was pressed counts, but where the focus went. The one
+  // the window has back as it is shown again has gone nowhere.)
+  addEventListener("focusin", (e) => {
+    const now = !!e.target.closest?.(".side");
+    if (now !== focusInSide) handInSide = now;
+    focusInSide = now;
+  }, true);
   for (const on of ["focusin", "input", "scroll"]) addEventListener(on, noteSpot, true);
 }
 

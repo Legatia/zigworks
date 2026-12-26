@@ -94,8 +94,18 @@ title on.
 
 When the window changes its size, or a phone is turned, what you are at
 stays in view: the field or button with the focus, or else the item or line
-at the top of what you had scrolled to. Making the window as it was brings
-back what it showed.
+at the top of what you had scrolled to. It is the latter when Needs you was
+the last thing you scrolled or touched, whatever you pressed before that
+(Send, Settings): the focus stays where it is, and is in view again when you
+type or press Tab. Making the window as it was brings back what it showed,
+the top of the page too, as when a phone's keyboard comes and goes. In one
+column an item is answered under Needs you: the focus goes from its answer
+or its field in the chat to the same one there, the words and the caret with
+it, or to "Answer under Needs you". When the window is wide again it goes
+back to the chat's copy with all that stands in the field by then, unless
+the chat's copy has words of its own or the field under Needs you had some
+before. The answers take no press for the
+first half second there either.
 
 **What allows is read first.** An answer that allows something ("Allow
 once", "Always allow", "Approve", "Send" of a draft) is taken only when
@@ -247,7 +257,8 @@ is open again.
   or a made-up character." ticked first, and stays in `avatars/NAME/`).
   A one-line field is saved when you leave it or press Enter; Escape
   drops the edit and saves nothing. One harness refused stays in its
-  field, with Escape as with Close, and Enter sends it again. No field cuts what is typed or
+  field, with Escape as with Close (typed back to what it was, too), and
+  Enter sends it again. No field cuts what is typed or
   pasted: over 40 letters the limit is said under the name and how it
   addresses you, and harness's own answer comes with the refusal. Your
   own words are several lines, so
@@ -281,9 +292,11 @@ is open again.
   disconnect NAME` to turn it off. Of one that takes no registration it
   says that `harness connect NAME` names what it needs, a client of your
   own. The connected are listed first, both parts by title. None is used
-  until you connect it,
-  and the tab only shows them: connecting stays on the computer harness
-  runs on. `GET /desk/api/connectors` is the list.
+  until you connect it, and the tab only shows them: connecting stays on
+  the computer harness runs on. An open list is read again when you come
+  back to the window and when harness's facts change: what is in view stays
+  where it is, and an answer that is the same draws nothing.
+  `GET /desk/api/connectors` is the list.
 - **Changes:** what the agent changed about its own setup with its
   tools, newest first ([Self-change](self-change.md)): each row with
   its number and time ("Change 14 · 8 Dec 14:02") over what happened and
@@ -299,8 +312,11 @@ is open again.
   button's room, and a narrow window breaks the line of number and times
   between them, inside one only where it doesn't fit whole. A day of
   another year, more than 180 days ago, has its year ("19 Nov 2025
-  18:20"). What was written is not on the page: `/change N` in the chat
-  shows it, masked.
+  18:20"). An open list is read again as that of Connectors is, but never
+  while an Undo is on its way: a change undone elsewhere (`/change undo N`
+  in the chat) says so in its row, and a row that is new or has moved takes
+  no press for its first half second. What was written is not on the page:
+  `/change N` in the chat shows it, masked.
   `GET /desk/api/changes` is the newest 100; `POST /desk/api/change-undo`
   with `{"n":N}` is `/change undo N`.
 - **System:** the provider and the three models (the agent's, the

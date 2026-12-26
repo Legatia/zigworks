@@ -208,11 +208,16 @@ button:disabled, button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 .live-words { flex: 1 1 0; min-width: 0; }
 .live-what, .live-now { display: flex; min-width: 0; }
 .live-what { color: var(--cyan); font-weight: 600; white-space: nowrap; }
-.live-app { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.live-lead, .live-until, .live-how { flex: none; }
+/* (the name alone gives way, at its own end: a title from right to left at the left) */
+.live-app { display: flex; min-width: 0; }
+#liveApp { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.live-lead, .live-desk, .live-until, .live-how { flex: none; }
 .live-desk, .live-dot { white-space: pre; }
 .live-until::before { content: " · "; white-space: pre; }
 .live-last { min-height: 18px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* (what it quotes, from right to left: cut at its own end too) */
+.live-last:where(:not(.bad):has(> bdi[dir="rtl"]:only-child)) { display: flex; white-space: pre; }
+.live-last > bdi[dir="rtl"]:only-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .live-last.bad { color: var(--bad); }
 .top.no-lead .live-lead, .top.no-desk .live-desk { display: none; }
 /* (from sight only: the mark is the page's main heading, which a screen reader still needs) */
@@ -494,7 +499,8 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 /* one line is 44 px; it grows with its lines to five, then scrolls, and the line at the edge is whole (desk.js sets its height: FIELD_MAX) */
 .field textarea { flex: 1; min-width: 0; height: 44px; max-height: 130px; margin: 0; padding: 10px 0; border: 0; background: transparent; color: inherit; font: 16px/24px var(--body); resize: none; outline: none; overflow-y: auto; }
 /* (the placeholder is one line: desk.js leaves the name out of it where it would not fit) */
-.field textarea::placeholder { white-space: nowrap; }
+.field textarea { text-overflow: ellipsis; }
+.field textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .compose .stop, .compose .icon, .send { flex: none; }
 .send { height: 44px; padding: 0 20px; border: 0; background: var(--cyan); color: var(--on-accent); font-size: 13px; font-weight: 700; letter-spacing: 0.02em; }
 /* off: nothing to send, or harness isn't there to take it */
@@ -700,6 +706,9 @@ button.stage-btn { position: absolute; right: 6px; bottom: 6px; z-index: 3; colo
 /* (beside no second line it has the bar to itself) */
 :root[data-avatar="small"] .card .state:has(+ .line1[hidden]) { max-width: none; }
 :root[data-avatar="small"] .card .line1 { flex: 1 1 0; min-width: 0; font: 500 13px var(--body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* a title that runs from right to left is cut at its own end: its first words stay, and its quotes */
+:root[data-avatar="small"] .card .line1.rtl:not([hidden]) { display: flex; }
+:root[data-avatar="small"] .card .line1.rtl > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* with the reader's own spacing (desk.js, fitStage) the line has a second row where it doesn't fit beside the state */
 :root[data-avatar="small"] .card.spaced { flex-wrap: wrap; align-content: center; row-gap: 0; }
 :root[data-avatar="small"] .card.spaced .state { max-width: 100%; }
@@ -909,7 +918,7 @@ label.block { display: block; margin: 2px 0 6px; }
    one line of its own there, cut, with "Show all": no row moves. */
 #chgList li { position: relative; }
 /* (the script keeps the place when the list is read again: see drawList) */
-#paneChanges { overflow-anchor: none; }
+#paneConn, #paneChanges { overflow-anchor: none; }
 /* (its height is held from there on: see undoSaid) */
 #chgList li.refused:not(.whole) { display: flex; flex-direction: column; justify-content: center; padding-block: 0; }
 /* undone, its words have the button's room too, as in the list drawn next;
@@ -1087,7 +1096,8 @@ label.block { display: block; margin: 2px 0 6px; }
 @media (max-width: 360px) {
   :root { --chat-rest: 180px; }
   /* (the end time and "paused · dry run" whole beside the three buttons) */
-  .live, .top.live-on { column-gap: 4px; }
+  .live { column-gap: 8px; }
+  .top.live-on { column-gap: 4px; }
   /* (with a live session or without: one that begins moves no button) */
   .facts { gap: 0; }
   #liveStop { padding: 0 6px; }

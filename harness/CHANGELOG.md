@@ -203,6 +203,8 @@ under `harness-vVERSION`.
   the desk says "Not changed" instead of nothing.
 - In the setup pages the reason beside a field goes once you change that
   field.
+- On a setup page that opens with a warning Continue waits until it was
+  there for a second, as for one that comes while you type.
 - An answer that isn't in view takes no press: it is brought into view
   first. In the bar both hold in a page zoomed with two fingers and moved
   sideways too.
@@ -396,6 +398,10 @@ under `harness-vVERSION`.
 - Signed out, "Open the desk." in the floating window opens the desk.
 - Connectors and Changes that harness can't read say "didn't load", with
   the reason and "Try again", not "No connectors yet." or "No changes yet."
+- Connectors and Changes, left open, are up to date when you come back to
+  the window: a connector signed in from a terminal, a change undone in the
+  chat. They stood as they were when the tab was opened. Nothing in view
+  moves for it.
 - A connector that takes no registration says that `harness connect NAME`
   names what it needs, a client of your own, not that it turns it on.
 - Settings list the connectors by title, the connected first. Google
@@ -520,6 +526,25 @@ under `harness-vVERSION`.
   button you are at stays in view, or else the item or line you were
   reading; making the window as it was brings back what it showed. The page
   kept its number of pixels and showed another place.
+- What you were reading under Needs you also keeps its place when you had
+  pressed Send, Settings or another button before. The page went to that
+  button or to its top.
+- A page or a side panel you hadn't scrolled is at its top again once the
+  window is as high as before: after a phone's keyboard, or a low window. It
+  stayed where the low window had put it, with the live session, the avatar
+  or "Needs you" out of view.
+- When the window is made narrow while you are at an answer or at the field
+  of a question in the chat, the keyboard goes with the words to the same
+  one under Needs you, and back with all you typed there when it is wide
+  again. It was at the top of the page then, and the next letters went
+  nowhere.
+- "Sending this denies the open question." stays in sight over the message
+  field in a low window too. Another note there could push it out of view.
+- A title or name written from right to left keeps its first words where the
+  line is cut: on the small avatar's card, and in the line of a live session.
+  It kept its last ones.
+- A long name of the agent ends with "…" in the message field when it
+  doesn't fit; it was cut in the middle of a letter.
 - The button for the avatar's size stays where it was pressed when the page
   is scrolled.
 - An avatar that loads during a live session has the pose of a harness at
@@ -581,7 +606,8 @@ under `harness-vVERSION`.
   whatever Settings has open; it no longer takes the place of an older one
   there.
 - Escape in Settings keeps a value harness refused, as Close does, and
-  Enter sends it again.
+  Enter sends it again. So it does when a letter was typed in it and taken
+  away again.
 - A change that couldn't be undone keeps its own words; the reason stands in
   the line of its number and time.
 - No field of Settings cuts what is typed or pasted. Over 40 letters the

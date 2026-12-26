@@ -3688,7 +3688,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // every row a change made or moved is held, one that comes on again with
     // the link and one an opened or folded text moved too
     try expectHas(js, "  steady(change, otherwise, true);\n}");
-    try expectHas(js, "  heldRows(() => stay(change, otherwise, first), S.drawn);\n}");
+    try expectHas(js, "    stay(change, otherwise, first);\n    if (still) rest.far = sideView().far;\n  }, S.drawn);\n}");
     // (also one something else moved: looked for once a frame, and at the press itself)
     try expectHas(js, "  // (what has moved since the last drawing too)\n  moved();\n  if (presses.some((x) => x.on !== b)) return true;");
     // what the browser scrolls by itself, to the caret or to what the Tab key comes to, is held as any other move; only
@@ -3700,11 +3700,19 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "r.settledAt = Infinity;\n  if (shown) dim(r);\n  fromShown(r);");
     try expectHas(js, "if (unshown.size === 1) requestAnimationFrame(nowShown);");
     try expectHas(js, "if (r[at] === Infinity) r[at] = now;");
-    try expectHas(js, "if (!document.hidden) return;\n  for (const r of document.querySelectorAll(\".choices, .actions, .away\")) {");
+    try expectHas(js, "if (!document.hidden) return;\n  for (const r of document.querySelectorAll(\".choices, .actions, .away, #chgList li\")) {");
     // (what a new size of the window moved on the screen as well, sideways too and zoomed into; not the reader's pinch)
     try expectHas(js, "windowIs = [page.clientWidth, page.clientHeight].join();");
     try expectHas(js, "const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs) || glides;");
     try expectHas(js, "    if (shoved) holdMoved(r, S.drawn);");
+    // (what the page scrolls itself as the window changes its size is held as well, and so are the answers the focus is handed to)
+    try expectHas(js, "  heldRows(() => {\n    if (up) box ? (box.scrollTop = rest.home)");
+    try expectHas(js, "midSeen(s.a))) spotBack(s);\n    if (free) rest.far = sideView().far;\n  }, S.drawn);");
+    try expectHas(js, "  toSpot();\n  if (row) holdMoved(row, S.drawn);");
+    // (words handed back to the chat are never written over the ones there)
+    try expectHas(js, "if (!to || typed(card)) return;");
+    // (nor is a list older than an Undo drawn after it)
+    try expectHas(js, "listStale = listWaits.delete($(\"chgList\")) || listAsks > 0;");
     try expectHas(js, "addEventListener(\"beforeinput\", shows, true);");
     // (so is a script's focus; the pointer's own scrolls nothing)
     try expectHas(js, "if (!pressing.has(\"pointer\") || begun.get(\"pointer\")?.over) twoFrames(); }, true);");
@@ -4166,7 +4174,7 @@ test "a_live_session_on_the_desk_covers_nothing_and_moves_nothing" {
     try expectHas(css, ":root[data-avatar=\"small\"] .card .state:has(+ .line1[hidden]) { max-width: none; }");
     // nor is it in the top bar, in the narrowest window
     const narrow = std.mem.indexOf(u8, css, "@media (max-width: 360px) {").?;
-    try expectHas(css[narrow..], "  .live, .top.live-on { column-gap: 4px; }");
+    try expectHas(css[narrow..], "  .live { column-gap: 8px; }\n  .top.live-on { column-gap: 4px; }");
     // one order there and in the card: until, paused, dry run; a narrow window has the last two in a row of their own
     try expectHas(html, "<span class=\"live-until\" id=\"liveUntil\"></span></span><span class=\"live-how\" hidden>");
     try expectHas(js, "[l.paused ? \"paused\" : \"\", l.dry ? \"dry run\" : \"\"]");
@@ -4432,6 +4440,13 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     try expectHas(js, "c = (await api(\"changes\")).changes.find((x) => x.n === n);");
     try t.expectEqual(2, std.mem.count(u8, js, "loadChanges();"));
     try expectHas(js, "undoSaid(c.n, outcome.said, outcome.ok);");
+    // read again by itself, it is not drawn while a press is down on it, nor
+    // under a question in a list too short to scroll; a row that moved all
+    // the same, or is new, takes no press for half a second
+    try expectHas(js, "const waits = listPressed || (asks && pane.scrollHeight <= pane.clientHeight);");
+    try expectHas(js, "if (waits && list.getClientRects().length) return listWaits.set(list, ");
+    try expectHas(js, "- were.get(li)) > 1) hold(li);");
+    try expectHas(js, "if (!armed && e.detail && tooSoon(b.closest(\"li\").settledAt)) return;");
     try expectHas(js, "li.style.height = li.offsetHeight + \"px\";");
     // undone, the row says so and when at every width: its facts line breaks
     // between its parts, is not cut, and has the room of the button that went
@@ -4785,8 +4800,10 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     const drawn = std.mem.indexOf(u8, js, "wordsLeft.push(...wordsOf(going.flatMap((li) => [...li.querySelectorAll(\".item\")])));\n    sync(log, rows);").?;
     try t.expect(drawn < std.mem.indexOfPos(u8, js, drawn, "\n  if (wordsLeft.length && S.data) renderNeeds();\n").?);
     try expectHas(js, "items: [...wordsLeft, ...wordsOf(document.querySelectorAll(\"#needs .item, #log .item\"))],");
-    // (in one column the chat's copy has no field: its words go there too)
-    try expectHas(js, "matchMedia(\"(max-width: 900px)\").addEventListener(\"change\", (e) => {\n  const boxes = [...$(\"log\").querySelectorAll(\".item\")].filter(typed);");
+    // (in one column the chat's copy has no field: its words go there too,
+    // and the focus with them)
+    try expectHas(js, "function handWords() {\n  const boxes = [...$(\"log\").querySelectorAll(\".item\")].filter(typed);");
+    try expectHas(js, "  handWords();\n  if (!card) return;\n  const to = there() && controls(there())[nth];");
     // (what the page stores is Mute, which lists are folded, and, as it is
     // left, what is typed and not sent: that goes with the tab alone, under
     // one key, which the next desk removes as it takes it; and so under
