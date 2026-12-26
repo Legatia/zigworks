@@ -17665,7 +17665,7 @@ pub const Core = struct {
         try c.writeSetting(c.paths.rules, rules_text);
         try c.writeSetting(c.paths.config, config_text);
         c.log.write(.config, false, .{ .event = "setup mail", .butler = own != null, .mine = mine != null }) catch {};
-        if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "mail.ini, mcp.ini, rules and config.ini are written. {s}", .{why}) };
+        if (c.applySetup()) |why| return .{ .said = try notApplied(a, "mail.ini, mcp.ini, rules and config.ini are written", why) };
         // your mailbox: the evening message says tomorrow's bills from now
         if (eql(u8, run, "mail mine")) Evening.refresh(c, a, evening_was);
         if (eql(u8, run, "mail setup")) return .{ .said = try std.fmt.allocPrint(a, "The butler's address is on. Write, forward or CC mail to {s}; I answer in the same thread.", .{own.?.address}) };
@@ -18512,7 +18512,7 @@ pub const Core = struct {
         _ = rules.parse(a, text) catch return "Those lines didn't read as rules (a bug: please send harness report).";
         try c.writeSetting(c.paths.rules, text);
         c.log.write(.config, false, .{ .event = "away lights", .lights = names.items.len }) catch {};
-        if (c.applySetup()) |why| return std.fmt.allocPrint(a, "rules is written. {s}", .{why});
+        if (c.applySetup()) |why| return Core.notApplied(a, "rules is written", why);
         if (names.items.len == 0) return "While you're away, nothing goes on in the evening.";
         return std.fmt.allocPrint(a, "While you're away, {s} {s} on and off in the evening.", .{ try c.lightsText(a, names.items), if (names.items.len == 1) "goes" else "go" });
     }
@@ -18905,7 +18905,7 @@ pub const Core = struct {
         try c.writeSetting(c.paths.rules, rules_text);
         Io.Dir.cwd().deleteFile(c.io, try c.setupPath(a, "calendar.ini")) catch {};
         c.log.write(.config, false, .{ .event = "setup calendar", .calendars = std.mem.count(u8, text, "\n[calendar ") }) catch {};
-        if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "calendar.ini, mcp.ini and rules are written. {s}", .{why}) };
+        if (c.applySetup()) |why| return .{ .said = try notApplied(a, "calendar.ini, mcp.ini and rules are written", why) };
         // the evening message reads tomorrow's first event from now
         Evening.refresh(c, a, evening_was);
         const running = for (c.mcp_tools) |m| {
@@ -19167,7 +19167,7 @@ pub const Core = struct {
         try c.writeSetting(c.paths.config, got.text.?);
         c.log.write(.config, false, .{ .event = "escalate", .value = value, .via = "setup" }) catch {};
         const said = if (steps.len == 0) "Escalation is off: an urgent alert stays with you." else try std.fmt.allocPrint(a, "Escalation is on: {s}.", .{try escalateWords(a, steps)});
-        if (c.applySetup()) |w| return .{ .said = try std.fmt.allocPrint(a, "{s} {s}", .{ said, w }) };
+        if (c.applySetup()) |w| return .{ .said = try notApplied(a, if (steps.len == 0) "Escalation off is written" else try std.fmt.allocPrint(a, "Escalation is written: {s}", .{try escalateWords(a, steps)}), w) };
         return .{ .said = said };
     }
 
@@ -19357,17 +19357,33 @@ pub const Core = struct {
         return std.fmt.allocPrint(a, "{s}{s}{s}\n", .{ base, if (base.len > 0) "\n\n" else "", std.mem.trimEnd(u8, lines, "\n") });
     }
 
-    /// Applies what setup wrote: /reload, tried again while something runs
-    /// (up to 20 s). Null: applied; else what to say.
+    /// What applySetup answers while something runs (notApplied puts what
+    /// was written before it).
+    const after_reload = "it applies after /reload, when nothing is running.";
+
+    /// Applies what setup wrote: /reload, tried again while something ends
+    /// (up to 20 s; not while a turn goes on: that can take minutes). Null:
+    /// applied; else why not, for notApplied.
     fn applySetup(c: *Core) ?[]const u8 {
         var tries: u32 = 0;
         while (true) : (tries += 1) {
             const r = c.reload() catch |e| return @errorName(e);
             // persona.md's note after it is no failure
             if (std.mem.startsWith(u8, r, "Settings reloaded.")) return null;
-            if (!std.mem.startsWith(u8, r, "Busy") or tries >= 80) return if (std.mem.startsWith(u8, r, "Busy")) "Written; it applies after /reload, when nothing is running." else r;
+            if (!std.mem.startsWith(u8, r, "Busy")) return r;
+            if (tries >= 80 or (tries >= 2 and c.turnGoing())) {
+                // said with the answer: the scheduler doesn't say it again
+                c.told_settings_changed = true;
+                return after_reload;
+            }
             c.io.sleep(.fromMilliseconds(250), .awake) catch {};
         }
+    }
+
+    /// What was written (`what`, "Evening is written") and why it isn't
+    /// applied (applySetup's answer).
+    fn notApplied(a: std.mem.Allocator, what: []const u8, why: []const u8) ![]const u8 {
+        return std.fmt.allocPrint(a, "{s}{s} {s}", .{ what, if (std.mem.eql(u8, why, after_reload)) ";" else ".", why });
     }
 
     /// What came of a setup answer: said after the item closes, and the
@@ -19409,7 +19425,7 @@ pub const Core = struct {
             try c.writeSetting(c.paths.rules, rules_text);
             Io.Dir.cwd().deleteFile(c.io, try c.setupPath(a, "home.ini")) catch {};
             c.log.write(.config, false, .{ .event = "setup home", .devices = (try butler.parseHome(a, text)).devices.len }) catch {};
-            if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "home.ini, mcp.ini and rules are written. {s}", .{why}) };
+            if (c.applySetup()) |why| return .{ .said = try notApplied(a, "home.ini, mcp.ini and rules are written", why) };
             const h = try butler.parseHome(a, text);
             const running = for (c.mcp_tools) |m| {
                 if (eql(u8, m.server.name, "home")) break true;
@@ -19431,7 +19447,7 @@ pub const Core = struct {
             try c.writeSetting(c.paths.rules, rules_text);
             Io.Dir.cwd().deleteFile(c.io, try c.setupPath(a, "car.ini")) catch {};
             c.log.write(.config, false, .{ .event = "setup car" }) catch {};
-            if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "car.ini, mcp.ini and rules are written. {s}", .{why}) };
+            if (c.applySetup()) |why| return .{ .said = try notApplied(a, "car.ini, mcp.ini and rules are written", why) };
             // the evening message reads the car from now
             Evening.refresh(c, a, evening_was);
             if (!c.homeOn(a)) return .{ .said = "The car is connected. /setup home connects the home; its routines come then." };
@@ -19499,7 +19515,11 @@ pub const Core = struct {
         }
         try c.writeSetting(c.paths.rules, rules_text);
         c.log.write(.config, false, .{ .event = "routine on", .name = r.name() }) catch {};
-        if (c.applySetup()) |why| return try std.fmt.allocPrint(a, "{s} is written. {s}", .{ r.title(), why });
+        if (c.applySetup()) |why| {
+            var b: [5]u8 = undefined;
+            const at: []const u8 = if (r == .evening) meds_mod.clock(&b, butler.eveningAt(p)) else "";
+            return try notApplied(a, try std.fmt.allocPrint(a, "{s}{s}{s} is written", .{ r.title(), if (at.len > 0) " " else "", at }), why);
+        }
         return null;
     }
 
@@ -22541,6 +22561,13 @@ pub const Core = struct {
             _ = c.desk_going.swapRemove(i);
             return;
         };
+    }
+
+    /// Whether a turn goes on now.
+    fn turnGoing(c: *Core) bool {
+        c.desk_mutex.lockUncancelable(c.io);
+        defer c.desk_mutex.unlock(c.io);
+        return c.desk_going.items.len > 0;
     }
 
     fn logGoing(c: *Core, rid: u64) bool {
@@ -42759,7 +42786,7 @@ const Emergency = struct {
         _ = workflows.parse(a, "leak", with.workflow, &d) catch return error.RoutineDoesNotRead;
         try c.writeSetting(path, with.workflow);
         c.log.write(.config, false, .{ .event = "routine on", .name = "leak-fallback" }) catch {};
-        if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "The leak's fallback is written. {s}", .{why}), .offer = .next };
+        if (c.applySetup()) |why| return .{ .said = try Core.notApplied(a, "The leak's fallback is written", why), .offer = .next };
         return .{ .said = try butler.fallbackOnText(a, p), .offer = .next };
     }
 
@@ -46728,9 +46755,10 @@ const Bedtime = struct {
     fn command(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
         const line = "after it, your first message of the night gets one gentle line";
         if (rest.len == 0) {
-            const bt = c.cfg.butler.bedtime orelse return "Bedtime is off. /bedtime 23:30 sets it: " ++ line ++ ".";
+            const waits = try writtenOnly(a, c.cfg.butler.bedtime, mail_mod.fileValue(c.readOr(a, c.paths.config), "butler", "bedtime"));
+            const bt = c.cfg.butler.bedtime orelse return if (waits.len > 0) std.fmt.allocPrint(a, "Bedtime is off.{s}", .{waits}) else "Bedtime is off. /bedtime 23:30 sets it: " ++ line ++ ".";
             var b: [5]u8 = undefined;
-            return std.fmt.allocPrint(a, "Bedtime: {s}. After it, your first message of the night gets one gentle line. /bedtime off stops it.", .{meds_mod.clock(&b, bt)});
+            return std.fmt.allocPrint(a, "Bedtime: {s}. After it, your first message of the night gets one gentle line. /bedtime off stops it.{s}", .{ meds_mod.clock(&b, bt), waits });
         }
         const off = std.ascii.eqlIgnoreCase(rest, "off");
         const value: []const u8 = if (off) "off" else blk: {
@@ -46750,7 +46778,22 @@ fn setButler(c: *Core, a: std.mem.Allocator, key: []const u8, value: []const u8)
     const text = try mail_mod.setKey(a, c.readOr(a, c.paths.config), "butler", key, value);
     c.writeSetting(c.paths.config, text) catch |e| return try std.fmt.allocPrint(a, "Not changed: config.ini could not be written ({s}).", .{@errorName(e)});
     c.log.write(.config, false, .{ .event = "butler setting", .key = key, .value = value }) catch {};
-    return c.applySetup();
+    if (c.applySetup()) |why| return try Core.notApplied(a, try std.fmt.allocPrint(a, "{s} {s} is written", .{ try butler.capital(a, key), value }), why);
+    return null;
+}
+
+/// What a settings file has (`file`, a time or off) while harness still
+/// goes by `in_use`, as a sentence after the others; "" when they agree.
+fn writtenOnly(a: std.mem.Allocator, in_use: ?u16, file: []const u8) ![]const u8 {
+    var there: ?u16 = null;
+    if (file.len > 0 and !std.ascii.eqlIgnoreCase(file, "off")) {
+        const m = meds_mod.parseTimes(a, file) catch return "";
+        if (m.len != 1) return "";
+        there = m[0];
+    }
+    if (there == in_use) return "";
+    var b: [5]u8 = undefined;
+    return std.fmt.allocPrint(a, " {s} is written; {s}", .{ if (there) |m| meds_mod.clock(&b, m) else "Off", Core.after_reload });
 }
 
 /// Minute `m` (the owner's, at +01:00) of a day to come, as Unix seconds.
@@ -47654,7 +47697,7 @@ const Habits = struct {
         o.said = "yes";
         try c.habits.put(d);
         c.log.write(.config, false, .{ .event = "routine on", .name = name, .by = "habits" }) catch {};
-        if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "{s} is written. {s}", .{ name, why }) };
+        if (c.applySetup()) |why| return .{ .said = try Core.notApplied(a, try std.fmt.allocPrint(a, "{s} is written", .{name}), why) };
         return .{ .said = try habits_mod.onText(a, p) };
     }
 };
@@ -47900,8 +47943,10 @@ const Evening = struct {
         if (c.poller_on) moveOld(c);
         var b: [5]u8 = undefined;
         if (rest.len == 0) {
+            const waits = try writtenOnly(a, at(c), mail_mod.fileValue(c.readOr(a, c.paths.triggers), section, "at"));
+            if (at(c) == null and waits.len > 0) return std.fmt.allocPrint(a, "The evening message is off.{s}", .{waits});
             const m = at(c) orelse return "The evening message is off. /evening 21:00 turns it on: one message about tomorrow (the first event and when to leave, the weather, the car, bills due).";
-            return std.fmt.allocPrint(a, "The evening message: at {s}. /evening now tries it; /evening off stops it.", .{meds_mod.clock(&b, m)});
+            return std.fmt.allocPrint(a, "The evening message: at {s}. /evening now tries it; /evening off stops it.{s}", .{ meds_mod.clock(&b, m), waits });
         }
         if (std.ascii.eqlIgnoreCase(rest, "now")) {
             if (!loaded(c)) return "The evening message is off. /evening 21:00 turns it on.";
@@ -47955,7 +48000,7 @@ const Evening = struct {
         };
         if (refused) |why| return why;
         c.log.write(.config, false, .{ .event = "evening", .at = "off" }) catch {};
-        if (c.applySetup()) |why| return std.fmt.allocPrint(a, "triggers.ini is written. {s}", .{why});
+        if (c.applySetup()) |why| return Core.notApplied(a, "Evening off is written", why);
         if (wf_old == null) return "The evening message is off.";
         return "The evening message is off. workflows/evening.wf stays: /evening now still sends it; /evening 21:00 turns it on again.";
     }
@@ -48108,7 +48153,7 @@ const Evening = struct {
             reads = butler.eveningReads(p);
             said.* = (try c.writeRoutine(a, .evening, p)) orelse "";
         } else if (carried != null) {
-            said.* = c.applySetup() orelse "";
+            if (c.applySetup()) |why| said.* = try Core.notApplied(a, "rules is written", why);
         }
         // tonight's went already: not again (before its minute, the
         // evening due last is yesterday's: a late window goes on past
@@ -51125,7 +51170,7 @@ const Topics = struct {
             c.log.write(.chat, false, .{ .event = "conversation added", .name = name, .thread = thread, .subject = name }) catch {};
         }
         try fileRoutines(c, a);
-        if (c.applySetup()) |why| return .{ .said = try std.fmt.allocPrint(a, "The topics are made. {s}", .{why}), .offer = .next };
+        if (c.applySetup()) |why| return .{ .said = try Core.notApplied(a, "The topics are made", why), .offer = .next };
         return .{ .said = "Topics are on: House, Travel, Errands, Mail and diary, and Work. Their posts go there from now on; main keeps the summaries, urgent alerts and what waits on you. /overview lists them.", .offer = .next };
     }
 
@@ -56155,6 +56200,32 @@ test "nothing_new_is_never_said_beside_news" {
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"name\":\"house-search\",\"title\":\"house-search\",\"topic\":true,\"private\":false,\"news\":false,\"line\":\"nothing new.\"");
     try f.core.handleText("/overview");
     try f.rec.waitIn("main", "\nhouse-search: nothing new.");
+}
+
+test "a_setting_written_while_a_run_goes_on_is_answered_at_once_in_one_sentence" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withButler(&f, true);
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(2, model.textReply("Blue it is."));
+    try f.core.startWorker();
+    try f.core.handleText("order it");
+    try f.rec.waitFor("Question [1]\nWhich colour?");
+    const from = Io.Clock.awake.now(t.io);
+    try t.expectEqualStrings("Bedtime 23:30 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/bedtime 23:30"));
+    try t.expectEqualStrings("Evening 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening 21:00"));
+    try t.expect(from.durationTo(Io.Clock.awake.now(t.io)).toMilliseconds() < 5000);
+    // not said a second time by the look at the files
+    f.core.tick();
+    t.io.sleep(.fromMilliseconds(100), .awake) catch {};
+    try t.expectEqual(0, f.rec.count("The settings files changed."));
+    // what is in use, and what waits
+    try t.expectEqualStrings("Bedtime is off. 23:30 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/bedtime"));
+    try t.expectEqualStrings("The evening message is off. 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening"));
+    try deskAnswers(&f, "the blue one", 1);
+    try f.rec.waitFor("Blue it is.");
 }
 
 /// The id of the desk's last message in `conv` with buttons (5 s).

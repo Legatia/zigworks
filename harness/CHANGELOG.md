@@ -174,6 +174,10 @@ under `harness-vVERSION`.
   nobody sees or that turns text round is written as its code there. `harness
   log runs`, the desk and the floating window put a message's words in
   quotation marks, and no other title.
+- `/bedtime`, `/evening` and the answers to `/setup` are answered at once
+  while a run goes on, in one sentence: "Bedtime 23:30 is written; it applies
+  after /reload, when nothing is running." The answer took 20 seconds, and
+  `/bedtime` alone said only that it is off.
 - The log's lines about an item have its title and the answer ("allowed
   once"), where they had its number, and a model call's has the model's name
   beside the provider's.

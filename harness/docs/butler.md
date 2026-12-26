@@ -468,6 +468,11 @@ them), your first message of the night, in any of your chats, gets one
 line: "It's past half eleven." Once a night (`state/bedtime`); commands
 and taps don't count.
 
+What `/bedtime`, `/evening` or an answer to `/setup` writes into the
+settings files is applied at once. While a run goes on it can't be, and the
+answer says so: "Bedtime 23:30 is written; it applies after /reload, when
+nothing is running." `/bedtime` and `/evening` alone say it until then.
+
 **Habits.** Once a week (from 10:00, a week after the last look) harness
 reads the log for what you asked the home to do: homemcp's `home_set`
 calls of your own runs that worked, in the last 14 days. Your household's,
