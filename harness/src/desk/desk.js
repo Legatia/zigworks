@@ -6310,6 +6310,42 @@ for (const d of document.querySelectorAll(".side details.fold")) {
   d.addEventListener("toggle", () => { try { localStorage.setItem("desk." + d.id, d.open ? "open" : "shut"); } catch (_) {} });
 }
 
+// ---- the focus in a pane. What harness says next may take away the
+// control that has it (Model and Voice, once replies aren't read aloud any
+// more): the nearest one above it that is there has it then, else the
+// pane's tab, never nothing. Keys still meant for the one that went do
+// nothing there, until half a second went by without one.
+{
+  const dlg = $("settings");
+  const there = (e) => e.isConnected && !e.matches(":disabled") && e.getClientRects().length > 0 && getComputedStyle(e).visibility === "visible";
+  let had = null; // the control of a pane that has the focus, and those above it
+  let handed = null;
+  let handedAt = 0;
+  dlg.addEventListener("focusin", (e) => {
+    const pane = e.target.closest(".pane");
+    if (!pane) return void (had = null);
+    const all = [...pane.querySelectorAll("button, input, select, textarea, summary, a[href]")];
+    had = { on: e.target, above: all.filter((x) => x.tabIndex >= 0 && e.target.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_PRECEDING) };
+  });
+  // (left by the owner; not when the window loses the keyboard)
+  dlg.addEventListener("focusout", (e) => { if (document.hasFocus() && there(e.target)) had = null; });
+  new MutationObserver(() => {
+    const at = document.activeElement;
+    if (!had || !dlg.open || there(had.on) || (at !== had.on && at !== document.body)) return;
+    // (of options the chosen one, as Tab goes there)
+    const to = had.above.reverse().find((x) => there(x) && (x.type !== "radio" || x.checked)) || tabs.find((x) => x.getAttribute("aria-selected") === "true");
+    handed = to;
+    handedAt = performance.now();
+    to.focus({ preventScroll: true });
+  }).observe(dlg, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "disabled", "open", "class"] });
+  dlg.addEventListener("keydown", (e) => {
+    if (e.target !== handed || performance.now() - handedAt > 500 || e.key === "Tab" || e.key === "Escape") return;
+    handedAt = performance.now();
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+}
+
 function renderSettings() {
   nowTaken();
   renderFacts();

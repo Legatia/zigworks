@@ -280,6 +280,10 @@ is open again.
   whose key isn't stored says so; keys go in with `harness secret add`.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
+When the control with the keyboard's focus goes (Model and Voice, once
+harness says that replies aren't read aloud), the focus goes to the one
+above it in the same tab. A field with an edit that isn't saved stays.
+
 An option chosen with the arrow keys (the theme, a personality, a
 portrait, or a provider in its list) is saved 0.6 s after the last arrow,
 and at once with Enter, when you leave it or when Settings closes; among
