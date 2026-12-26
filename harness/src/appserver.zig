@@ -4325,16 +4325,23 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     try expectHas(css, ".chg-meta .part { display: inline-block; }");
     try expectHas(css, "#chgList li.undone button { position: absolute; visibility: hidden; }");
     try t.expect(std.mem.indexOf(u8, css, "#chgList li.undone .chg-meta") == null);
-    try expectHas(js, "el(\"span\", \"came part\", ok ? \"· Undone \" + when(at) : \"· Not undone\")");
+    try expectHas(js, "el(\"span\", \"came part\", \"· Undone \" + when(at))");
+    // refused, the reason is in that line too, and the change's words stand
+    try expectHas(js, "undoWhy(li, ok === null ? \"·\" : \"· Not undone:\", ended(said));");
+    try expectHas(js, "facts.append(\" \", said);");
+    try t.expect(std.mem.indexOf(u8, css, ".chg-what { display: none; }") == null);
+    try expectHas(css, "#chgList .outcome.cut { display: block; padding-right: 66px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }");
     // (refused with Settings closed it is said under the chat: until that same Undo is taken)
-    try expectHas(js, "if (ok && deskSaid && deskSaid.at === \"chgSaid\" + n) sayOnDesk(deskSaid.at, \"\");");
+    try expectHas(js, "// (taken after all: what the desk says of it no longer holds)\n  lookAgain();");
+    // that harness was away for it is over: only "Not undone" stands, until it was read
+    try expectHas(js, "untilRead(\"chgSaid\" + n, \"Change \" + n, \"Not undone: \", () => undoClear(chgRow(n)));");
     // (the dot belongs to the part after it: a second line begins with one, none ends on one)
     try expectHas(js, "const undone = el(\"span\", \"part\", \"· Undone \");");
     // the first click only asks (a tag on the row, the button's size and
     // place as they were); the second posts, and what harness said is shown
-    try expectHas(js, "if (!armed) return ask(true);");
+    try expectHas(js, "      return ask(true);\n    }");
     // a double click, or Enter held down, is no second press
-    const ask = std.mem.indexOf(u8, js, "if (!armed) return ask(true);").?;
+    const ask = std.mem.indexOf(u8, js, "      return ask(true);\n    }").?;
     const held = std.mem.indexOfPos(u8, js, ask, "if (performance.now() - askedAt < 500) return;").?;
     try t.expect(held < std.mem.indexOfPos(u8, js, ask, "post(\"change-undo\"").?);
     try expectHas(js, "if (e.repeat && e.key === \"Enter\") e.preventDefault();");
@@ -4370,7 +4377,7 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     // a dropped field posts nothing, whatever fires as it loses the focus,
     // until it has the focus again or is typed in
     try expectHas(js, "if (dropped || (v === going && !lost)) return;");
-    try expectHas(js, "dropped = true;\n    input.value = now();");
+    try expectHas(js, "if (!edited(input) && input.getAttribute(\"aria-invalid\") === \"true\") return;\n    input.value = now();");
     try expectHas(js, "input.addEventListener(\"focus\", () => { dropped = false; input.title = \"\"; });");
     // a dialog's own cancel is refused and answered the same way, once
     try expectHas(js, "$(\"settings\").addEventListener(\"cancel\", (e) => {\n  e.preventDefault();\n  if (performance.now() - escapeAt > 250) escapeSettings();");
@@ -4430,7 +4437,7 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "if (to === undefined || has() !== to) {");
     try expectHas(js, "throw new Error(\"Not saved: the provider wasn't changed.\", { cause: ");
     // (under the chat the provider's own reason is said, not this one)
-    try expectHas(js, "if (!deskSaid || deskSaid.at !== e.cause) sayOnDesk(e.cause, first.firstChild.textContent);");
+    try expectHas(js, "alsoOnDesk(e.cause, first.firstChild.textContent);");
     try expectHas(js, "const to = on ? on.to : begunFor.has(id) ? begunFor.get(id) : has();");
     try expectHas(js, "(v) => ofProvider(\"system\", $(\"sysProvider\"), id, ");
     try expectHas(js, "(v) => ofProvider(\"speak\", $(\"speakSel\"), id, readsAloud, ");
@@ -4478,7 +4485,7 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     try expectHas(js, "typed + \" is there already: Upload replaces it.\"");
     // a portrait refused once Settings is closed is said under the chat
     try expectHas(js, "alsoOnDesk(at, refusal(e, \"\"), unless(e, \"Portrait not saved: \"));");
-    try expectHas(js, "if (!open) sayOnDesk(at, text, what);");
+    try expectHas(js, "if (!$(\"settings\").open) sayOnDesk(at, text, what, own);");
     // "Fit again" has its place always, and none of the three is disabled
     // while it works (a disabled button loses the focus)
     try expectHas(html, "<button type=\"button\" id=\"fitBtn\" class=\"btn cut-s\" aria-disabled=\"true\">Fit again</button>");

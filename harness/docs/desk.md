@@ -219,13 +219,21 @@ is open again.
   JPEG or PNG, up to 10 MB, with the line "This is me, someone who agreed,
   or a made-up character." ticked first, and stays in `avatars/NAME/`).
   A one-line field is saved when you leave it or press Enter; Escape
-  drops the edit and saves nothing. Your own words are several lines, so
+  drops the edit and saves nothing. One harness refused stays in its
+  field, with Escape as with Close. Your own words are several lines, so
   they have **Save words**, and Settings stays open over words that are
   not saved until you save or discard them; closed while they are being
   saved, it closes once harness has taken them. After a reload of the
   page they stand there again, not saved. A change harness refused
-  is said at its setting, or under the chat when Settings is closed; a
-  sentence too long for the room there is cut, with "Show all". A
+  is said at its setting; a
+  sentence too long for the room there is cut, with "Show all". Until it
+  was in view for a second, with nothing over it, its tab is marked, and
+  with Settings closed the line under the chat names one such change and
+  how many more there are ("Not saved: … 1 more in Settings."); it follows
+  as they are read or saved, until none is left. If harness was only
+  away, "Not saved." (or a change's "Not undone") stays without the
+  reason: at a field until it is saved, elsewhere until you have seen it
+  since harness is back, or tried again. A
   personality's portrait is a change of its own, asked for once harness
   has taken the personality (by the next desk in the tab, when the page
   was left before that): refused, that is said under Portrait, and the
@@ -250,7 +258,9 @@ is open again.
   confirms, from half a second after the question ("Press again to
   undo."; Escape lets it go). The row says "Undoing…" until harness has
   answered, also in a list opened again meanwhile, and then what came of
-  it (when it was undone, or why harness did nothing). The row keeps
+  it, in the line of number and time: when it was undone, or "Not undone"
+  and why, cut to one line with "Show all" where the row has no room for
+  all of it. The change's own words stand. The row keeps
   its height then, so no other row moves; undone, its words have the
   button's room, and a narrow window breaks the line of number and times
   between them, inside one only where it doesn't fit whole. A day of
