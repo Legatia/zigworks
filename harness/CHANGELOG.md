@@ -130,8 +130,9 @@ under `harness-vVERSION`.
 - A run that was going when harness was killed or the power went says why
   Undo can't take its changes back: "Can't be undone: harness stopped before
   it kept what the run changed.", with the `/restore notes 12` that puts the
-  whole folder back as it was before the run. It said "Too old to undo". After
-  the next start the desk's chat says where such a run may have changed files.
+  whole folder back as it was before the run, and that time. It said "Too old
+  to undo". After the next start the desk's chat says where such a run may have
+  changed files. What you change there later isn't put down to it.
 - A conversation that begins in Telegram or another channel is listed on an
   open desk at once, with its dot. It came with the next reload.
 - "Waiting on you in House: ..." in Main says how it was answered on the

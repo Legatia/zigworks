@@ -92,9 +92,9 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
         var out: std.ArrayList(u8) = .empty;
         try out.print(a, "Can't be undone: {s}.", .{why});
         var n: usize = 0;
-        for (res.cut) |x| if (x.why != .refused) {
+        for (res.cut) |x| if (x.way) |at| {
             try out.append(a, '\n');
-            try wayBack(&out, a, x.name, x.before);
+            try wayBack(&out, a, x.name, x.before, at);
             n += 1;
         };
         if (n > 0) try out.print(a, "{s}{s}", .{ if (n > 1) "\n" else " ", way_back_takes });
@@ -162,9 +162,9 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
     var ways: usize = 0;
     for (res.cut) |x| {
         try out.print(a, "\n{s}: can't be undone, {s}.", .{ shown(x.name), try cutWhy(a, x.why) });
-        if (x.why == .refused) continue;
+        const at = x.way orelse continue;
         try out.append(a, ' ');
-        try wayBack(&out, a, x.name, x.before);
+        try wayBack(&out, a, x.name, x.before, at);
         ways += 1;
     }
     if (ways > 0) try out.print(a, "\n{s}", .{way_back_takes});
@@ -195,9 +195,12 @@ fn oneWhy(a: std.mem.Allocator, cut: []const snapshots.Cut) !?[]const u8 {
 /// What `/restore` does besides (`Store.restore`): it knows no run.
 const way_back_takes = "Everything changed there since goes back too; files made since are deleted.";
 
-/// The way back where a run's own changes aren't known: its "before".
-fn wayBack(out: *std.ArrayList(u8), a: std.mem.Allocator, name: []const u8, before: u64) !void {
-    try out.print(a, "/restore {s} {d} puts the whole {s} back as it was before the run.", .{ name, before, if (std.mem.eql(u8, name, "/")) "workspace" else "folder" });
+/// The way back where a run's own changes aren't known: its "before", with
+/// the time it was taken (`at`; "": left out, the line it stands under has one).
+fn wayBack(out: *std.ArrayList(u8), a: std.mem.Allocator, name: []const u8, before: u64, at: []const u8) !void {
+    try out.print(a, "/restore {s} {d} puts the whole {s} back as it was before the run", .{ name, before, if (std.mem.eql(u8, name, "/")) "workspace" else "folder" });
+    if (at.len > 0) try out.print(a, " ({s})", .{at});
+    try out.append(a, '.');
 }
 
 /// What the desk's chat says of a run harness stopped in, for the folders
@@ -212,7 +215,7 @@ pub fn maybe(a: std.mem.Allocator, list: []const snapshots.Maybe) ![]const u8 {
         try out.append(a, '.');
         if (!x.way) continue;
         try out.append(a, ' ');
-        try wayBack(&out, a, x.name, x.before);
+        try wayBack(&out, a, x.name, x.before, "");
         ways += 1;
     }
     if (ways > 0) try out.print(a, "{s}{s}", .{ if (list.len > 1) "\n" else " ", way_back_takes });
@@ -350,29 +353,31 @@ test "what_an_undo_says" {
     try t.expectEqualStrings("Run 41 changed no files in folders that keep snapshots.", try outcome(x, 41, .{ .found = true }, false));
     try t.expectEqualStrings("Too old to undo: its snapshots were pruned.", try outcome(x, 41, .{ .found = true, .pruned = &.{"notes"} }, false));
     try t.expectEqualStrings("Too old to undo: its snapshots were pruned.", try outcome(x, 41, .{}, true));
-    var one = [_]snapshots.Cut{.{ .name = "notes", .before = 12, .why = .stopped }};
-    const kept = "Can't be undone: harness stopped before it kept what the run changed.\n/restore notes 12 puts the whole folder back as it was before the run. Everything changed there since goes back too; files made since are deleted.";
+    var one = [_]snapshots.Cut{.{ .name = "notes", .before = 12, .why = .stopped, .way = "2026-12-22 14:03" }};
+    const kept = "Can't be undone: harness stopped before it kept what the run changed.\n/restore notes 12 puts the whole folder back as it was before the run (2026-12-22 14:03). Everything changed there since goes back too; files made since are deleted.";
     for ([_]bool{ true, false }) |by_button| try t.expectEqualStrings(kept, try outcome(x, 41, .{ .found = true, .cut = &one }, by_button));
-    one[0].why = .unknown;
-    try expectStarts(try outcome(x, 41, .{ .found = true, .cut = &one }, true), "Can't be undone: no snapshot was taken after the run.\n/restore notes 12 puts");
-    // (it would be refused again)
+    // not known whether it changed anything there: no way back
+    one[0].way = null;
+    try t.expectEqualStrings("Can't be undone: harness stopped before it kept what the run changed.", try outcome(x, 41, .{ .found = true, .cut = &one }, true));
     one[0].why = .{ .refused = "over 20000 files" };
     try t.expectEqualStrings("Can't be undone: no snapshot was taken after the run (over 20000 files).", try outcome(x, 41, .{ .found = true, .cut = &one }, true));
-    var two = [_]snapshots.Cut{ .{ .name = "/", .before = 3, .why = .stopped }, .{ .name = "notes", .before = 12, .why = .stopped } };
+    var two = [_]snapshots.Cut{ .{ .name = "/", .before = 3, .why = .stopped, .way = "2026-12-22 14:03" }, .{ .name = "notes", .before = 12, .why = .stopped, .way = "2026-12-22 14:05" } };
     try t.expectEqualStrings(
         \\Can't be undone: harness stopped before it kept what the run changed.
-        \\/restore / 3 puts the whole workspace back as it was before the run.
-        \\/restore notes 12 puts the whole folder back as it was before the run.
+        \\/restore / 3 puts the whole workspace back as it was before the run (2026-12-22 14:03).
+        \\/restore notes 12 puts the whole folder back as it was before the run (2026-12-22 14:05).
         \\Everything changed there since goes back too; files made since are deleted.
     , try outcome(x, 41, .{ .found = true, .cut = &two }, true));
     two[1].why = one[0].why;
+    two[1].way = null;
     try t.expectEqualStrings(
         \\Nothing of run 41 was undone.
-        \\The workspace: can't be undone, harness stopped before it kept what the run changed. /restore / 3 puts the whole workspace back as it was before the run.
+        \\The workspace: can't be undone, harness stopped before it kept what the run changed. /restore / 3 puts the whole workspace back as it was before the run (2026-12-22 14:03).
         \\notes: can't be undone, no snapshot was taken after the run (over 20000 files).
         \\Everything changed there since goes back too; files made since are deleted.
     , try outcome(x, 41, .{ .found = true, .cut = &two }, true));
     one[0].why = .stopped;
+    one[0].way = "2026-12-22 14:03";
     try expectStarts(try outcome(x, 41, .{ .found = true, .pruned = &.{"site"}, .cut = &one }, true), "Nothing of run 41 was undone.\nsite: too old to undo, its snapshots were pruned.\nnotes: can't be undone, harness stopped before it kept what the run changed. /restore notes 12 puts");
     try t.expectEqualStrings("Nothing kept for run 41: too old to undo, or it changed no folder that keeps snapshots.", try outcome(x, 41, .{}, false));
     try t.expectEqualStrings("Nothing of run 41 was undone.\nnotes: not undone, it is a symbolic link.", try outcome(x, 41, .{ .found = true, .folders = &.{.{ .name = "notes", .refused = "it is a symbolic link" }} }, true));

@@ -6406,18 +6406,53 @@ pub const Core = struct {
         if (c.busy.load(.acquire) or c.queue.items.len > 0 or c.bg_active.load(.acquire) > 0 or c.restarting.load(.acquire))
             return .{ .text = if (pressed) "Not now: a run is going. Press Undo again when nothing is running." else "Not now: a run is going. Send /undo again when nothing is running.", .done = false };
         const rid = rid_in orelse (try c.snaps.newestRun(a, conv)) orelse return .{ .text = "No run here changed files in a folder that keeps snapshots." };
-        const res = try c.snaps.undo(a, rid, c.workspace, c.folderRoles());
-        if (res.cut.len > 0) c.whyCut(a, rid, res.cut);
+        var res = try c.snaps.undo(a, rid, c.workspace, c.folderRoles());
+        if (res.cut.len > 0) try c.readCut(a, rid, &res);
         if (res.folders.len > 0) _ = c.snaps.prune(a, c.folderRoles()) catch {};
         // a group reads the outcome too: counts and folders, not file names
         return .{ .text = try undo_mod.outcomeFor(a, rid, res, pressed, c.isShared(conv)) };
     }
 
-    /// Why run `rid` has no "after" in the folders `cut`, from the log (what
-    /// its last 4 MB have of the run): harness stopped before the run's
-    /// end, or the snapshot was refused or failed.
-    fn whyCut(c: *Core, a: std.mem.Allocator, rid: u64, cut: []snapshots_mod.Cut) void {
+    /// What the log says of the folders run `rid` has no "after" in
+    /// (`res.cut`): why, and whether it changed files there at all, as the
+    /// first start after it saw (`RunSnaps`). One the run left as it was,
+    /// or that the owner put back since, is no matter of the undo's; the
+    /// way back is named where files had changed.
+    fn readCut(c: *Core, a: std.mem.Allocator, rid: u64, res: *snapshots_mod.Undone) !void {
         const text = c.logTail(a) orelse return;
+        whyCut(a, text, rid, res.cut);
+        var snaps: RunSnaps = .{ .c = c, .a = a };
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |line| {
+            if (std.mem.indexOf(u8, line, "\"kind\":\"files\"") == null) continue;
+            const v = jv.parse(a, line) orelse continue;
+            snaps.read(v, jv.str(jv.get(v, "event")) orelse continue);
+        }
+        var left: std.ArrayList(snapshots_mod.Cut) = .empty;
+        for (res.cut) |x| {
+            const id = std.math.cast(i64, x.before) orelse continue;
+            if (snaps.putBack(x.name, id)) {
+                res.already += 1;
+                continue;
+            }
+            var y = x;
+            const d = snaps.judged(@intCast(rid), x.name);
+            if (if (d) |v| v.files == .same else snaps.unchangedNext(x.name, id)) continue;
+            if (d) |v| {
+                if (v.files == .differ) {
+                    var tb: [20]u8 = undefined;
+                    y.way = try a.dupe(u8, localStamp(&tb, x.time, c.zone()));
+                }
+            }
+            try left.append(a, y);
+        }
+        res.cut = left.items;
+    }
+
+    /// Why run `rid` has no "after" in the folders `cut`, from the log's
+    /// end `text`: harness stopped before the run's end, or the snapshot
+    /// was refused or failed.
+    fn whyCut(a: std.mem.Allocator, text: []const u8, rid: u64, cut: []snapshots_mod.Cut) void {
         var buf: [32]u8 = undefined;
         const key = std.fmt.bufPrint(&buf, "\"rid\":{d}", .{rid}) catch return;
         var going = false;
@@ -23448,7 +23483,7 @@ pub const Core = struct {
     /// not get through says so under it). A private conversation's words are
     /// never in the log. A message harness never answered, since it stopped,
     /// says so, with what its run had changed, or may have (harness was
-    /// killed before it kept that); one harness answered itself
+    /// killed before it kept that: judged here, once); one harness answered itself
     /// has that line again. A post's Undo button is not made again: `/undo RUN`
     /// stands behind what the run changed, while it can be undone.
     fn deskFill(c: *Core) void {
@@ -23456,9 +23491,10 @@ pub const Core = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const text = c.logTail(a) orelse return;
-        var going: Unanswered = .{ .c = c, .a = a };
+        var going: Unanswered = .{ .c = c, .a = a, .snaps = .{ .c = c, .a = a } };
         var ahead = std.mem.splitScalar(u8, text, '\n');
         while (ahead.next()) |line| going.outcome(line);
+        going.snaps.judge();
         if (going.changed.items.len > 0) going.undoable = c.snaps.undoable(a, going.changed.items) catch &.{};
         var it = std.mem.splitScalar(u8, text, '\n');
         while (it.next()) |line| {
@@ -23471,7 +23507,7 @@ pub const Core = struct {
             const v = jv.parse(a, line) orelse continue;
             const ev = jv.str(jv.get(v, "event")) orelse "";
             if (kind == .config) {
-                going.config(v, ev);
+                going.config(ev);
                 continue;
             }
             if (kind == .inbox) {
@@ -23537,8 +23573,132 @@ pub const Core = struct {
                 if (note != null) going.placed.append(a, Unanswered.num(v, "item")) catch {};
             }
         }
-        going.stopped(c.now());
+        going.stopped();
     }
+
+    /// What the log's last 4 MB say of the snapshots runs took, above all
+    /// where one that harness's stop or a kill cut off may have changed
+    /// files: it has a "before" there and no "after". Whether the folder was
+    /// still as the "before" has it is judged once, at the first start after
+    /// it, and kept in a log line (`cut off`): what is changed there later
+    /// is not that run's, so no later start and no `/undo` looks again.
+    const RunSnaps = struct {
+        c: *Core,
+        a: std.mem.Allocator,
+        list: std.ArrayList(Snapped) = .empty,
+        /// How many of them harness's last start found there.
+        old: usize = 0,
+        /// What each folder was last restored to.
+        restores: std.ArrayList(Restored) = .empty,
+        verdicts: std.ArrayList(Judged) = .empty,
+        /// The "after"s that were refused or failed: their runs came to
+        /// their end.
+        skipped: std.ArrayList(Skipped) = .empty,
+
+        /// Snapshot `id` of `folder`: run `rid`'s "before" or its "after",
+        /// or another (`other`; 0: the owner's), with the files changed
+        /// since the one before it.
+        const Snapped = struct { rid: i64, folder: []const u8, id: i64, when: enum { before, after, other }, files: usize };
+        /// Folder `folder` as snapshot `id` has it; `first`: the snapshot of
+        /// what was there.
+        const Restored = struct { folder: []const u8, id: i64, first: i64 };
+        /// How `folder` was at the first start after run `rid` was cut off,
+        /// beside its "before". `way`: that was the folder's last snapshot,
+        /// so putting it back took no other work back.
+        const Judged = struct { rid: i64, folder: []const u8, files: Files, way: bool };
+        const Files = enum { differ, same, unknown };
+        const Skipped = struct { rid: i64, folder: []const u8 };
+
+        /// A line of kind `files`, or harness's start.
+        fn read(u: *RunSnaps, v: std.json.Value, ev: []const u8) void {
+            const eql = std.mem.eql;
+            if (eql(u8, ev, "start")) u.old = u.list.items.len;
+            const folder = jv.str(jv.get(v, "folder")) orelse return;
+            if (eql(u8, ev, "snapshot")) {
+                const when = jv.str(jv.get(v, "when")) orelse return;
+                const rid = Unanswered.num(v, "rid");
+                u.list.append(u.a, .{
+                    .rid = rid,
+                    .folder = folder,
+                    .id = Unanswered.num(v, "id"),
+                    .when = if (rid > 0 and eql(u8, when, "before")) .before else if (rid > 0 and eql(u8, when, "after")) .after else .other,
+                    .files = std.math.cast(usize, Unanswered.num(v, "changed")) orelse 0,
+                }) catch {};
+            } else if (eql(u8, ev, "restore")) {
+                const got: Restored = .{ .folder = folder, .id = Unanswered.num(v, "id"), .first = Unanswered.num(v, "before_id") };
+                for (u.restores.items) |*r| if (eql(u8, r.folder, folder)) {
+                    r.* = got;
+                    return;
+                };
+                u.restores.append(u.a, got) catch {};
+            } else if (eql(u8, ev, "snapshot skipped")) {
+                if (eql(u8, jv.str(jv.get(v, "when")) orelse "", "after")) u.skipped.append(u.a, .{ .rid = Unanswered.num(v, "rid"), .folder = folder }) catch {};
+            } else if (eql(u8, ev, "cut off")) {
+                const files = std.meta.stringToEnum(Files, jv.str(jv.get(v, "files")) orelse return) orelse return;
+                u.verdicts.append(u.a, .{ .rid = Unanswered.num(v, "run"), .folder = folder, .files = files, .way = Unanswered.yes(v, "way") }) catch {};
+            }
+        }
+
+        fn judged(u: *const RunSnaps, rid: i64, folder: []const u8) ?Judged {
+            for (u.verdicts.items) |d| if (d.rid == rid and std.mem.eql(u8, d.folder, folder)) return d;
+            return null;
+        }
+
+        fn ended(u: *const RunSnaps, b: Snapped) bool {
+            for (u.skipped.items) |x| if (x.rid == b.rid and std.mem.eql(u8, x.folder, b.folder)) return true;
+            return u.over(b);
+        }
+
+        /// Whether the run of "before" `b` has its "after" there.
+        fn over(u: *const RunSnaps, b: Snapped) bool {
+            for (u.list.items) |x| if (x.when == .after and x.rid == b.rid and std.mem.eql(u8, x.folder, b.folder)) return true;
+            return false;
+        }
+
+        /// Whether the owner put `folder` back to snapshot `id`, or to an
+        /// older one, last: a run whose "before" that is changed nothing
+        /// that is still there.
+        fn putBack(u: *const RunSnaps, folder: []const u8, id: i64) bool {
+            for (u.restores.items) |r| if (std.mem.eql(u8, r.folder, folder)) return r.first > id and r.id <= id;
+            return false;
+        }
+
+        /// At harness's start: the runs its last end cut off, judged.
+        fn judge(u: *RunSnaps) void {
+            const c = u.c;
+            for (u.list.items[u.old..]) |b| {
+                if (b.when != .before or u.ended(b) or u.judged(b.rid, b.folder) != null) continue;
+                const id = std.math.cast(u64, b.id) orelse continue;
+                const same: ?bool = c.snaps.isAs(u.a, b.folder, id, c.workspace, c.folderRoles()) catch null;
+                const d: Judged = .{ .rid = b.rid, .folder = b.folder, .files = if (same) |x| if (x) .same else .differ else .unknown, .way = !(same orelse true) and c.snaps.isLast(u.a, b.folder, id) };
+                u.verdicts.append(u.a, d) catch return;
+                c.log.write(.files, false, .{ .event = "cut off", .run = d.rid, .folder = d.folder, .before = b.id, .files = d.files, .way = d.way }) catch {};
+            }
+        }
+
+        /// Where run `rid`, cut off, may have changed files that nothing
+        /// says. Its way back is named while the folder has no snapshot
+        /// since. A run no start judged (its log is of before) has none, and
+        /// is left out where the folder's next snapshot found nothing
+        /// changed.
+        fn maybe(u: *const RunSnaps, rid: i64) []const snapshots_mod.Maybe {
+            var out: std.ArrayList(snapshots_mod.Maybe) = .empty;
+            for (u.list.items) |b| {
+                if (b.when != .before or b.rid != rid or u.over(b) or u.putBack(b.folder, b.id)) continue;
+                const id = std.math.cast(u64, b.id) orelse continue;
+                const d = u.judged(rid, b.folder);
+                if (if (d) |x| x.files == .same else u.unchangedNext(b.folder, b.id)) continue;
+                out.append(u.a, .{ .name = b.folder, .before = id, .way = d != null and d.?.way and u.c.snaps.isLast(u.a, b.folder, id) }) catch return &.{};
+            }
+            return out.items;
+        }
+
+        /// Whether the folder's next snapshot after `id` found no change.
+        fn unchangedNext(u: *const RunSnaps, folder: []const u8, id: i64) bool {
+            for (u.list.items) |x| if (x.id == id + 1 and std.mem.eql(u8, x.folder, folder)) return x.files == 0;
+            return false;
+        }
+    };
 
     /// The owner's messages the log, read from its start (deskFill), has no
     /// answer to so far. One that harness answered itself (an error, a
@@ -23567,9 +23727,7 @@ pub const Core = struct {
         undoable: []const u64 = &.{},
         /// The snapshots of runs, read ahead too: what a stopped one
         /// changed is in no post.
-        snaps: std.ArrayList(Snapped) = .empty,
-        /// What each folder was last restored to, read ahead too.
-        restores: std.ArrayList(Restored) = .empty,
+        snaps: RunSnaps,
         /// The schedules' and triggers' runs at work, whose messages have
         /// their name in front.
         routines: std.ArrayList(Routine) = .empty,
@@ -23596,13 +23754,6 @@ pub const Core = struct {
 
         const Waiting = struct { seq: i64, conv: []const u8, text: []const u8, at: i64, via: []const u8, forwarded: bool };
 
-        /// The snapshot run `rid` took of `folder`: its "before" (`after`
-        /// false) or its "after", with the files changed since the one
-        /// before it.
-        const Snapped = struct { rid: i64, folder: []const u8, id: i64, after: bool, files: usize };
-        /// Folder `folder` as snapshot `id` has it; `first`: the snapshot of
-        /// what was there.
-        const Restored = struct { folder: []const u8, id: i64, first: i64 };
         const Routine = struct { rid: i64, conv: []const u8, name: []const u8, at: i64 };
 
         /// The inbox item closed with log line `seq`; `got`: its post got
@@ -23626,8 +23777,8 @@ pub const Core = struct {
         fn left(u: *Unanswered, rid: i64) []const u8 {
             var files: usize = 0;
             var names: std.ArrayList([]const u8) = .empty;
-            for (u.snaps.items) |x| {
-                if (!x.after or x.rid != rid) continue;
+            for (u.snaps.list.items) |x| {
+                if (x.when != .after or x.rid != rid) continue;
                 const n = u.filesIn(x);
                 if (n == 0) continue;
                 files += n;
@@ -23650,26 +23801,18 @@ pub const Core = struct {
         }
 
         /// Where stopped run `rid` may have changed files that nothing says
-        /// (no "after"), behind the same line; "": nowhere. `since`: when
-        /// harness was there again. A folder the owner put back to that
-        /// run's "before", or to an older one, is as they want it.
-        fn maybe(u: *Unanswered, rid: i64, since: i64) []const u8 {
-            const id = std.math.cast(u64, rid) orelse return "";
-            const all = u.c.snaps.mayHaveChanged(u.a, id, since, u.c.workspace, u.c.folderRoles()) catch return "";
-            var list: std.ArrayList(snapshots_mod.Maybe) = .empty;
-            next: for (all) |x| {
-                for (u.restores.items) |r| if (std.mem.eql(u8, r.folder, x.name) and r.first > x.before and r.id <= x.before) continue :next;
-                list.append(u.a, x) catch return "";
-            }
-            if (list.items.len == 0) return "";
-            return std.fmt.allocPrint(u.a, "\n\n{s}", .{undo_mod.maybe(u.a, list.items) catch return ""}) catch "";
+        /// (no "after"), behind the same line; "": nowhere.
+        fn maybe(u: *Unanswered, rid: i64) []const u8 {
+            const list = u.snaps.maybe(rid);
+            if (list.len == 0) return "";
+            return std.fmt.allocPrint(u.a, "\n\n{s}", .{undo_mod.maybe(u.a, list) catch return ""}) catch "";
         }
 
         /// How many files the run of "after" `x` changed there: what it
         /// counted since the run's own "before", just before it; with
         /// another run's between, what the two say.
-        fn filesIn(u: *Unanswered, x: Snapped) usize {
-            for (u.snaps.items) |b| if (!b.after and b.rid == x.rid and b.id + 1 == x.id and std.mem.eql(u8, b.folder, x.folder)) return x.files;
+        fn filesIn(u: *Unanswered, x: RunSnaps.Snapped) usize {
+            for (u.snaps.list.items) |b| if (b.when == .before and b.rid == x.rid and b.id + 1 == x.id and std.mem.eql(u8, b.folder, x.folder)) return x.files;
             const rid = std.math.cast(u64, x.rid) orelse return x.files;
             return (u.c.snaps.filesChanged(u.a, rid, x.folder) catch null) orelse x.files;
         }
@@ -23878,6 +24021,11 @@ pub const Core = struct {
             const eql = std.mem.eql;
             const of_inbox = std.mem.indexOf(u8, line, "\"kind\":\"inbox\"") != null;
             const of_files = std.mem.indexOf(u8, line, "\"kind\":\"files\"") != null;
+            if (!of_inbox and !of_files and std.mem.indexOf(u8, line, "\"kind\":\"config\"") != null) {
+                const v = jv.parse(u.a, line) orelse return;
+                if (eql(u8, jv.str(jv.get(v, "event")) orelse "", "start")) u.snaps.read(v, "start");
+                return;
+            }
             if (!of_inbox and !of_files and std.mem.indexOf(u8, line, "\"kind\":\"send\"") == null) return;
             const v = jv.parse(u.a, line) orelse return;
             const ev = jv.str(jv.get(v, "event")) orelse return;
@@ -23885,8 +24033,10 @@ pub const Core = struct {
                 if (eql(u8, ev, "undo")) while (std.mem.indexOfScalar(u64, u.changed.items, std.math.cast(u64, num(v, "run")) orelse 0)) |i| {
                     _ = u.changed.swapRemove(i);
                 };
-                if (eql(u8, ev, "snapshot")) u.snapped(v);
-                if (eql(u8, ev, "restore")) u.restored(v);
+                u.snaps.read(v, ev);
+                if (eql(u8, ev, "snapshot") and eql(u8, jv.str(jv.get(v, "when")) orelse "", "after")) if (std.math.cast(u64, num(v, "rid"))) |rid| {
+                    if (rid > 0) u.changed.append(u.a, rid) catch {};
+                };
                 return;
             }
             if (num(v, "changed") > 0) if (std.math.cast(u64, num(v, "rid"))) |rid| u.changed.append(u.a, rid) catch {};
@@ -23911,27 +24061,6 @@ pub const Core = struct {
                 true
             else if (eql(u8, ev, "expired") or eql(u8, ev, "void") or eql(u8, ev, "withdrawn")) false else return;
             u.outcomes.append(u.a, .{ .item = num(v, "item"), .seq = num(v, "seq"), .got = got }) catch {};
-        }
-
-        /// A snapshot (one by a run: the owner's have no `rid`).
-        fn snapped(u: *Unanswered, v: std.json.Value) void {
-            const rid = num(v, "rid");
-            const when = jv.str(jv.get(v, "when")) orelse return;
-            const after = std.mem.eql(u8, when, "after");
-            if (rid <= 0 or !(after or std.mem.eql(u8, when, "before"))) return;
-            const files = std.math.cast(usize, num(v, "changed")) orelse 0;
-            u.snaps.append(u.a, .{ .rid = rid, .folder = jv.str(jv.get(v, "folder")) orelse return, .id = num(v, "id"), .after = after, .files = files }) catch {};
-            if (after) u.changed.append(u.a, @intCast(rid)) catch {};
-        }
-
-        /// A `/restore`: the folder's last one counts.
-        fn restored(u: *Unanswered, v: std.json.Value) void {
-            const got: Restored = .{ .folder = jv.str(jv.get(v, "folder")) orelse return, .id = num(v, "id"), .first = num(v, "before_id") };
-            for (u.restores.items) |*r| if (std.mem.eql(u8, r.folder, got.folder)) {
-                r.* = got;
-                return;
-            };
-            u.restores.append(u.a, got) catch {};
         }
 
         /// What post `v` to `to` says under it, as its channel did not take
@@ -24014,26 +24143,26 @@ pub const Core = struct {
         }
 
 
-        fn config(u: *Unanswered, v: std.json.Value, ev: []const u8) void {
+        fn config(u: *Unanswered, ev: []const u8) void {
             const eql = std.mem.eql;
             if (eql(u8, ev, "signal") or eql(u8, ev, "ending")) u.ending = true;
-            if (eql(u8, ev, "start")) u.stopped(util.parseIso(jv.str(jv.get(v, "time")) orelse "") orelse 0);
+            if (eql(u8, ev, "start")) u.stopped();
         }
 
         const forwarded_stopped = "A forwarded message was not answered: harness stopped.";
 
-        /// Harness had stopped; it was there again at `since`.
-        fn stopped(u: *Unanswered, since: i64) void {
+        /// Harness had stopped.
+        fn stopped(u: *Unanswered) void {
             for (u.list.items) |*m| {
                 const says = if (m.forwarded)
                     if (m.asked) "A forwarded message was not answered: harness stopped before you answered." else forwarded_stopped
                 else if (m.asked) "Not answered: harness stopped before you answered." else "Not answered: harness stopped.";
                 const rid = m.rids.items[0];
-                u.say(m.conv, std.fmt.allocPrint(u.a, "{s}{s}{s}", .{ says, u.left(rid), u.maybe(rid, since) }) catch says, m.at);
+                u.say(m.conv, std.fmt.allocPrint(u.a, "{s}{s}{s}", .{ says, u.left(rid), u.maybe(rid) }) catch says, m.at);
             }
             for (u.routines.items) |r| {
                 const what = u.left(r.rid);
-                const may = u.maybe(r.rid, since);
+                const may = u.maybe(r.rid);
                 if (what.len + may.len > 0) u.say(r.conv, std.fmt.allocPrint(u.a, "[{s}] Not finished: harness stopped.{s}{s}", .{ r.name, what, may }) catch continue, r.at);
             }
             for (u.waiting.items) |w| {
@@ -57081,8 +57210,14 @@ fn lastBefore(f: *Fix) !struct { rid: u64, id: u64 } {
 fn mayText(a: std.mem.Allocator, id: u64) ![]const u8 {
     return std.fmt.allocPrint(a, "It may have changed files in notes/. /restore notes {d} puts the whole folder back as it was before the run. Everything changed there since goes back too; files made since are deleted.", .{id});
 }
-fn cutText(a: std.mem.Allocator, id: u64) ![]const u8 {
-    return std.fmt.allocPrint(a, "Can't be undone: harness stopped before it kept what the run changed.\n/restore notes {d} puts the whole folder back as it was before the run. Everything changed there since goes back too; files made since are deleted.", .{id});
+/// (`/undo` is asked any time later, so it has the time of the snapshot)
+fn cutText(f: *Fix, id: u64) ![]const u8 {
+    const a = f.e.arena.allocator();
+    var tb: [20]u8 = undefined;
+    const at = for (try f.core.snaps.list(a, "notes")) |i| {
+        if (i.id == id) break localStamp(&tb, i.time, f.core.zone());
+    } else return error.TestUnexpectedResult;
+    return std.fmt.allocPrint(a, "Can't be undone: harness stopped before it kept what the run changed.\n/restore notes {d} puts the whole folder back as it was before the run ({s}). Everything changed there since goes back too; files made since are deleted.", .{ id, at });
 }
 
 /// Harness was killed while its newest run, which had written to notes/,
@@ -57095,6 +57230,86 @@ fn killedNow(f: *Fix) !@TypeOf(lastBefore(f) catch unreachable) {
 }
 
 const late_reply = "{\"delay_ms\":4000," ++ (model.textReply("Late."))[1..];
+
+/// The owner's M`n` to main, whose run writes notes/`name` and is killed
+/// while the model is asked again.
+fn killedWriting(f: *Fix, n: usize, asked: u32, name: []const u8) !@TypeOf(lastBefore(f) catch unreachable) {
+    try f.e.script(asked, try writesNote(f, name));
+    try f.e.script(asked + 1, comptime late_reply);
+    try f.core.startWorker();
+    _ = deskCall(f, .POST, "send", "", try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"conv\":\"main\",\"text\":\"M{d}\"}}", .{n}));
+    try waitAsked(f, asked + 1);
+    return killedNow(f);
+}
+
+test "desk_alone_where_a_run_cut_off_changed_files_is_judged_once_at_the_first_start" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "a.md" }), .data = "x" });
+    // it wrote what stood there; what the owner does later isn't its work
+    const one = try killedWriting(&f, 1, 1, "a");
+    const undo_one = try std.fmt.allocPrint(a, "/undo {d}", .{one.rid});
+    const none = try std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{one.rid});
+    const silent = "you: M1\nharness: Not answered: harness stopped.\n";
+    for (0..3) |n| {
+        if (n > 0) try reopenAlone(&f, null);
+        try t.expectEqualStrings(silent, try deskSays(&f, "main"));
+        try t.expectEqualStrings(none, try f.core.command(a, undo_one));
+        try t.expectEqual(1, std.mem.count(u8, try logText(&f), "\"event\":\"cut off\""));
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "own.md" }), .data = "mine" });
+    }
+    // one that did change files says the same at every start, and reads the
+    // folder at the first only: here a link stands there later, which no
+    // comparison follows
+    const two = try killedWriting(&f, 2, 3, "b");
+    const line = try std.fmt.allocPrint(a, "{s}you: M2\nharness: Not answered: harness stopped.||{s}\n", .{ silent, try mayText(a, two.id) });
+    const undo_two = try std.fmt.allocPrint(a, "/undo {d}", .{two.rid});
+    for (0..3) |n| {
+        if (n > 0) try reopenAlone(&f, null);
+        try t.expectEqualStrings(line, try deskSays(&f, "main"));
+        try t.expectEqualStrings(try cutText(&f, two.id), try f.core.command(a, undo_two));
+        try t.expectEqualStrings(none, try f.core.command(a, undo_one));
+        try t.expectEqual(2, std.mem.count(u8, try logText(&f), "\"event\":\"cut off\""));
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "own.md" }), .data = "mine too" });
+        if (n == 0) continue;
+        const away = try std.fs.path.join(a, &.{ f.core.workspace, "away" });
+        if (n == 1) try Io.Dir.cwd().rename(notes, Io.Dir.cwd(), away, t.io) else continue;
+        try Io.Dir.cwd().symLink(t.io, away, notes, .{ .is_directory = true });
+    }
+}
+
+test "desk_alone_a_run_cut_off_that_no_start_judged_names_no_way_back" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const one = try killedWriting(&f, 1, 1, "a");
+    // a home whose first start after it wrote no such line
+    const without = struct {
+        fn of(x: *Fix) ![]const u8 {
+            const b = x.e.arena.allocator();
+            var out: std.ArrayList(u8) = .empty;
+            var it = std.mem.splitScalar(u8, try logText(x), '\n');
+            while (it.next()) |l| if (std.mem.indexOf(u8, l, "\"event\":\"cut off\"") == null and l.len > 0) try out.print(b, "{s}\n", .{l});
+            return out.items;
+        }
+    }.of;
+    const undo = try std.fmt.allocPrint(a, "/undo {d}", .{one.rid});
+    for (0..2) |_| {
+        try reopenAlone(&f, .{ .log = try without(&f), .inbox = "" });
+        try t.expectEqual(null, std.mem.indexOf(u8, try logText(&f), "\"event\":\"cut off\""));
+        try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.||It may have changed files in notes/.\n", try deskSays(&f, "main"));
+        try t.expectEqualStrings("Can't be undone: harness stopped before it kept what the run changed.", try f.core.command(a, undo));
+    }
+    // the log's next snapshot of the folder says that nothing had changed
+    const log = try std.mem.concat(a, u8, &.{ try without(&f), try std.fmt.allocPrint(a, "{{\"seq\":900,\"kind\":\"files\",\"time\":\"2026-12-22T14:00:00Z\",\"event\":\"snapshot\",\"folder\":\"notes\",\"id\":{d},\"when\":\"hand\",\"files\":2,\"changed\":0}}\n", .{one.id + 1}) });
+    try reopenAlone(&f, .{ .log = log, .inbox = "" });
+    try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.\n", try deskSays(&f, "main"));
+}
 
 test "desk_alone_a_run_a_kill_cut_off_can_t_be_undone" {
     var f: Fix = undefined;
@@ -57116,7 +57331,7 @@ test "desk_alone_a_run_a_kill_cut_off_can_t_be_undone" {
         if (n > 0) try reopenAlone(&f, null);
         try t.expectEqual(null, std.mem.indexOf(u8, try logText(&f), "\"when\":\"after\""));
         try t.expectEqualStrings(line, try deskSays(&f, "main"));
-        try t.expectEqualStrings(try cutText(a, one.id), try f.core.command(a, undo));
+        try t.expectEqualStrings(try cutText(&f, one.id), try f.core.command(a, undo));
     }
     try t.expect(isIn(&f, notes, "a.md"));
     // taken: nothing more is said of the folder, whatever is in it later
@@ -57152,7 +57367,7 @@ test "desk_alone_a_run_cut_off_before_a_later_one_names_no_way_back" {
     const two = try changedRun(&f, "main");
     try t.expectEqualStrings(try std.fmt.allocPrint(a, "you: M1\nharness: Not answered: harness stopped.||It may have changed files in notes/.\nyou: M2\nharness: Did B.||Changed 1 file in notes/. /undo {d}\n", .{two}), try deskSays(&f, "main"));
     // asked for, it is named, with what it takes
-    try t.expectEqualStrings(try cutText(a, one.id), try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{one.rid})));
+    try t.expectEqualStrings(try cutText(&f, one.id), try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{one.rid})));
     // cut off again, having written what stood there: nothing differs
     try f.e.script(5, try writesNote(&f, "a"));
     try f.e.script(6, comptime late_reply);
@@ -57200,10 +57415,11 @@ test "a_run_whose_after_was_refused_says_so_at_undo_after_a_restart_too" {
         if (n > 0) try reopenAlone(&f, null);
         try t.expectEqualStrings("Can't be undone: no snapshot was taken after the run (over 1 files).", try f.core.command(a, undo));
     }
-    // a log of before doesn't say whose it was
+    // a log of before doesn't say whose it was: no way back is named, as
+    // nothing says that the run changed files there
     const log = try std.mem.replaceOwned(u8, a, try logText(&f), try std.fmt.allocPrint(a, "\"why\":\"over 1 files\",\"when\":\"after\",\"rid\":{d}", .{one.rid}), "\"why\":\"over 1 files\"");
     try reopenAlone(&f, .{ .log = log, .inbox = "" });
-    try expectHas(try f.core.command(a, undo), try std.fmt.allocPrint(a, "Can't be undone: no snapshot was taken after the run.\n/restore notes {d} puts", .{one.id}));
+    try t.expectEqualStrings("Can't be undone: no snapshot was taken after the run.", try f.core.command(a, undo));
 }
 
 test "desk_alone_the_way_to_undo_stands_once_where_the_post_had_it" {

@@ -124,6 +124,9 @@ posts nothing (a task's NOTHING, a workflow's agent step) gets no button;
 `/undo RUN` still undoes it. A run that harness's own stop ended says what it
 changed in the desk's chat after the next start; one that was going when
 harness was killed says there which folders it may have changed files in.
+Whether it did is seen once, at the first start after that, by comparing the
+folder with the run's "before", and kept in the log: what you change there
+later is never put down to that run.
 
 Undo undoes that run's changes file by file, from its "before" and
 "after" snapshots (a helper's changes are its run's): a file as the run
@@ -145,9 +148,11 @@ snapshots were pruned ("Too old to undo: its snapshots were pruned."). A run
 without an "after" can't be undone, since what it changed isn't known: "Can't
 be undone: harness stopped before it kept what the run changed.", or "no
 snapshot was taken after the run", with the reason the log has ("over 20000
-files"). The answer names the `/restore FOLDER ID` that puts the whole folder
-back as its "before" has it: everything changed there since goes back too,
-yours and later runs' as well, and files made since are deleted.
+files"). Where files had changed when harness started again, the answer names
+the `/restore FOLDER ID` that puts the whole folder back as its "before" has
+it, and that one's time: everything changed there since goes back too, yours
+and later runs' as well, and files made since are deleted. Where none had, the
+run changed no files there.
 Only your press counts, in a group too. The button carries the run's
 number and an HMAC of it with the log's key (`state/log-key`), so nothing
 is kept for it; a press whose HMAC doesn't match is out of date. Pressed,
