@@ -6836,13 +6836,21 @@ pub const Core = struct {
         place.drawn = c.deskFirst(place, line.buf.items, bs);
         if (place.drawn) |m| c.desk_history.isLine(m);
         const msg = (if (line.ents.items.len > 0) if (ch.buttons_rich) |f| f(ch.ctx, place, line.buf.items, line.ents.items, bs) else ch.buttons(ch.ctx, place, line.buf.items, bs) else ch.buttons(ch.ctx, place, line.buf.items, bs)) orelse return;
-        c.inbox.mutex.lockUncancelable(c.io);
-        defer c.inbox.mutex.unlock(c.io);
-        const it = c.inbox.find(id) orelse return;
-        if (it.shown.items.len >= inbox_mod.max_shown) _ = it.shown.orderedRemove(0);
-        it.shown.append(it.arena.allocator(), .{ .chat = place.chat, .thread = place.thread, .message = msg, .short = true }) catch return;
-        c.saveInbox();
-        c.log.write(.inbox, it.private, .{ .event = "pointer", .item = id, .title = logTitle(it), .message = msg }) catch {};
+        // closed while it was being sent: this line says so too
+        var how: []const u8 = "";
+        {
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            const it = c.inbox.find(id) orelse return;
+            if (it.shown.items.len >= inbox_mod.max_shown) _ = it.shown.orderedRemove(0);
+            it.shown.append(it.arena.allocator(), .{ .chat = place.chat, .thread = place.thread, .message = msg, .short = true }) catch return;
+            if (it.status != .open) how = c.outcomeLine(a, it) catch "Closed";
+            c.saveInbox();
+            c.log.write(.inbox, it.private, .{ .event = "pointer", .item = id, .title = logTitle(it), .message = msg }) catch {};
+        }
+        if (how.len == 0) return;
+        c.deskItemClosed(a, .{ .item = id, .outcome = how });
+        c.applyEdits(&.{.{ .chat = place.chat, .thread = place.thread, .message = msg, .text = how, .pointer = conv, .title = title, .item = id }}, null);
     }
 
     /// The channel did not take item `id`: shown all the same when the
@@ -53734,6 +53742,59 @@ test "a_question_is_in_its_topic_with_a_pointer_in_main" {
     f.core.handleCallback(42, second.msg, second.get("deny").?);
     runWorkflows(&f);
     try f.rec.waitIn("errands", "Left as it is.");
+}
+
+/// Presses the item's button in its topic while its line in main is still
+/// being sent.
+const PressMeanwhile = struct {
+    core: *Core,
+    topic: Recorder.Buttons = .{},
+
+    fn press(ctx: *anyopaque, b: *const Recorder.Buttons) void {
+        const pm: *PressMeanwhile = @ptrCast(@alignCast(ctx));
+        if (pm.topic.msg == 0) pm.topic = b.* else pm.core.handleCallback(42, pm.topic.msg, pm.topic.get("yes").?);
+    }
+};
+
+test "desk_main_s_line_of_a_question_in_a_topic_says_how_it_closed" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try butlerTopics(&f);
+    const Ask = struct {
+        fn milk(x: *Fix) !u64 {
+            return x.core.addItem(.{ .kind = "question", .by = "workflow:order", .conversation = "errands", .waiter = "harness", .title = "Order milk?", .body = "Order milk?", .choices = &.{ .{ .key = "yes", .label = "Yes" }, .{ .key = "no", .label = "No" } } });
+        }
+    };
+    const line = "harness: Waiting on you in Errands: Order milk?";
+    // answered on the desk, under Needs you
+    const one = try Ask.milk(&f);
+    try f.rec.waitIn("main", "BUTTONS Waiting on you in Errands: Order milk? [");
+    try t.expectEqualStrings(line ++ "\n", try deskSays(&f, "main"));
+    const from = f.core.desk_feed.last();
+    try expectHas(deskCall(&f, .POST, "answer", "", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"yes\"}}", .{one})).body, "\"took\":\"taken\"");
+    try expectHas(try deskSays(&f, "main"), line ++ "|Answered: Yes, ");
+    // the open page is told, in both conversations
+    const got = deskCall(&f, .GET, "events", try std.fmt.allocPrint(a, "after={d}&wait=0", .{from}), "").body;
+    try expectHas(got, "\"type\":\"edit\",\"conv\":\"main\"");
+    try expectHas(got, "\"type\":\"edit\",\"conv\":\"errands\"");
+    // in Telegram, in the topic
+    _ = try Ask.milk(&f);
+    const asked = f.rec.asked.items;
+    const second = asked[asked.len - 2];
+    f.core.handleCallback(42, second.msg, second.get("no").?);
+    try expectHas(try deskSays(&f, "main"), line ++ "|Answered: No, ");
+    // while the line in main is still on its way: it says so there too
+    var pm: PressMeanwhile = .{ .core = f.core };
+    f.rec.early = .{ .ctx = &pm, .press = PressMeanwhile.press };
+    _ = try Ask.milk(&f);
+    f.rec.early = null;
+    const last = f.rec.buttonsWith("Waiting on you in Errands").?;
+    try f.rec.waitIn("main", try std.fmt.allocPrint(a, "EDIT {d}: Waiting on you in Errands: Order milk?\nAnswered: Yes, ", .{last.msg}));
+    const said = try deskSays(&f, "main");
+    try t.expectEqual(3, std.mem.count(u8, said, line ++ "|Answered: "));
+    try expectLacks(deskCall(&f, .GET, "history", "conv=main", "").body, "\"buttons\":[{");
 }
 
 test "an_urgent_alert_stays_in_main_with_a_record_line" {

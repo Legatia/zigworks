@@ -524,8 +524,9 @@ holds now. `main` answers in all of them, with all its tools.
 - **Questions** go to their topic as an inbox item, silently, and `main`
   gets one line pointing there with the same buttons ("Waiting on you in
   House: Boiler service is due today."), so it rings once; pressing either
-  answers it, and closing it edits both. (A question from your own turn in
-  a topic gets no pointer: you're there.)
+  answers it, and closing it edits both, on the desk as in Telegram
+  ("Answered: Yes, 10:07"). (A question from your own turn in a topic gets
+  no pointer: you're there.)
 - **Urgent alerts** stay in `main`, with [I'm on it] and reply to
   acknowledge; the topic gets a line for the record: "Smoke in the
   kitchen at 03:12. Alerted in main."

@@ -111,6 +111,9 @@ under `harness-vVERSION`.
   undone: harness stopped before it kept what the run changed."
 - A conversation that begins in Telegram or another channel is listed on an
   open desk at once, with its dot. It came with the next reload.
+- "Waiting on you in House: ..." in Main says how it was answered on the
+  desk too ("Answered: Yes, 10:07"), as in Telegram. It kept its buttons
+  there.
 - A schedule's or trigger's line at a limit or an error that is sent later
   still says what the run changed.
 - After a restart the desk's chat says how to undo a run ("Changed 1 file in
