@@ -230,16 +230,54 @@
   // `quiet`: the same hold, not shown (the page's first drawing, with the
   // list closed).
   function settle(quiet) {
-    moved = Date.now();
+    fromShown(function (at) {
+      moved = at;
+    });
     if (!quiet) dim();
   }
   function dim() {
     bar.classList.add("settling");
-    clearTimeout(movedTimer);
-    movedTimer = setTimeout(function () {
-      bar.classList.remove("settling");
-    }, 500);
+    fromShown(function (at) {
+      clearTimeout(movedTimer);
+      if (at !== Infinity) movedTimer = setTimeout(function () {
+        bar.classList.remove("settling");
+      }, 500);
+    });
   }
+  // The half second of every hold counts from the first frame that shows what
+  // it is for, and has no end until then (Infinity): in a hidden window, or
+  // before a frame that comes late, it would run out with nothing of it seen,
+  // and the next press would go to an answer the reader hasn't seen move.
+  // `set` is given when it began: now Infinity, the time in that frame.
+  var unshown = [];
+  function fromShown(set) {
+    set(Infinity);
+    unshown.push(set);
+    if (unshown.length === 1) requestAnimationFrame(function () {
+      var all = unshown;
+      var now = Date.now();
+      unshown = [];
+      all.forEach(function (s) {
+        s(now);
+      });
+    });
+  }
+  function young(at) {
+    return Date.now() - at < 500;
+  }
+  // (a window hidden before the half second is over: it counts anew when the
+  // window is seen again)
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) return;
+    if (young(moved)) settle(bar.hidden);
+    if (young(rolled.at)) rolls(rolled.to);
+    if (young(newerAt)) newerNow();
+    if (young(rowsAt)) rowsNow();
+    every(function (b) {
+      if (young(b.since)) pause(b);
+      if (young(b.goneAt)) goes(b);
+    });
+  });
 
   // ---- nobody allows what wasn't in view (as on the desk and in its floating window) ----
 
@@ -420,12 +458,14 @@
 
   // one item's answers held for the half second, and shown so
   function pause(b) {
-    b.since = Date.now();
     b.row.classList.add("held");
-    clearTimeout(b.timer);
-    b.timer = setTimeout(function () {
-      b.row.classList.remove("held");
-    }, 500);
+    fromShown(function (at) {
+      b.since = at;
+      clearTimeout(b.timer);
+      if (at !== Infinity) b.timer = setTimeout(function () {
+        b.row.classList.remove("held");
+      }, 500);
+    });
   }
 
   // "Show all" goes. Had it the focus, that goes to the item's box, never to
@@ -652,9 +692,16 @@
   }
   function shown() {
     if (!frames || !stood || !went(stood)) return;
-    rolled = { at: Date.now(), to: document.activeElement };
+    rolls(document.activeElement);
     jumps += 1;
     stood = places();
+  }
+  // the list was scrolled by the browser itself, to `to`: held, and shown so
+  function rolls(to) {
+    var it = rolled = { at: 0, to: to };
+    fromShown(function (at) {
+      it.at = at;
+    });
     dim();
   }
   function shows() {
@@ -1193,9 +1240,15 @@
     return away;
   }
 
+  function goes(b) {
+    fromShown(function (at) {
+      b.goneAt = at;
+    });
+  }
+
   function close(b) {
     b.gone = true;
-    b.goneAt = Date.now();
+    goes(b);
     b.awayAt = 0;
     b.pressed = null;
     b.box.classList.add("gone");
@@ -1550,7 +1603,9 @@
         b.read = b.read || old.read;
         b.all.hidden = b.read || old.all.hidden;
         if (old.box.classList.contains("part")) b.box.classList.add("part");
-        b.since = old.since;
+        // (one still held is held anew, with its new row)
+        if (young(old.since)) pause(b);
+        else b.since = old.since;
       }
       put(b, old.note.textContent, old.note.className !== "note");
       b.awayAt = old.awayAt;
@@ -1758,7 +1813,7 @@
       if (strip()) room = lost.style.minHeight = frame.style.marginBottom;
     } else {
       var at = newer.lastChild.getBoundingClientRect();
-      if (!newerWas || shifted(at, newerWas)) newerAt = Date.now();
+      if (!newerWas || shifted(at, newerWas)) newerNow();
       newerWas = at;
       if (strip()) room = newer.getBoundingClientRect().height + "px";
     }
@@ -1774,6 +1829,11 @@
   // the app. (An app taken away has no new version: nothing is said.)
   var newer = null;
   var newerAt = 0;
+  function newerNow() {
+    fromShown(function (at) {
+      newerAt = at;
+    });
+  }
   var newerWas = null;
   function newVersion() {
     var name = !newer && frame && frame.getAttribute("data-app");
@@ -1964,6 +2024,11 @@
   var saves = [];
   var readRows = 0;
   var rowsAt = 0;
+  function rowsNow() {
+    fromShown(function (at) {
+      rowsAt = at;
+    });
+  }
   function rows(items) {
     if (!part || part.className === "review") return;
     var open = items.filter(function (it) {
@@ -2000,7 +2065,7 @@
         next.forEach(function (li, i) {
           if (was.children[i] !== li) was.insertBefore(li, was.children[i] || null);
         });
-        rowsAt = Date.now();
+        rowsNow();
         // (the row that had the focus, in its new words)
         if (on && !was.contains(document.activeElement)) go(was.querySelector('a[href="' + on + '"]') || part);
       })

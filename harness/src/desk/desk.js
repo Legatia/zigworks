@@ -468,16 +468,47 @@ function sync(list, rows) {
  * The row of answers `r` takes no press for half a second (unsettled), from
  * the mouse, a finger or the keyboard alike. `shown`: its buttons are dimmed
  * meanwhile (.choices.settling), so the wait shows.
+ * The half second counts from the first frame that shows the row as it is
+ * now, and has no end until then (Infinity): in a hidden window, or before a
+ * frame that comes late, it would run out with nothing of it seen, and the
+ * next press would go to an answer the owner hasn't seen move.
  */
 function hold(r, shown) {
-  r.settledAt = Date.now();
+  r.settledAt = Infinity;
   if (shown) dim(r);
+  fromShown(r);
 }
 function dim(r) {
   r.classList.add("settling");
   clearTimeout(r.settleTimer);
-  r.settleTimer = setTimeout(() => r.classList.remove("settling"), 500);
 }
+const unshown = new Set();
+function fromShown(r) {
+  unshown.add(r);
+  if (unshown.size === 1) requestAnimationFrame(nowShown);
+}
+function nowShown() {
+  const now = Date.now();
+  const rows = [...unshown];
+  unshown.clear();
+  for (const r of rows) {
+    for (const at of ["settledAt", "movedAt", "rolledAt"]) if (r[at] === Infinity) r[at] = now;
+    clearTimeout(r.settleTimer);
+    r.settleTimer = setTimeout(() => r.classList.remove("settling"), 500);
+  }
+}
+// (a window hidden before the half second is over: it counts anew when the
+// window is seen again)
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return;
+  for (const r of document.querySelectorAll(".choices, .actions, .away")) {
+    const young = ["settledAt", "rolledAt"].filter((at) => Date.now() - r[at] < 500);
+    for (const at of young) r[at] = Infinity;
+    if (!young.length) continue;
+    if (S.drawn && !r.matches(".away")) dim(r);
+    fromShown(r);
+  }
+});
 
 /** The row of answers `r` was moved: held, and a press under way on it is told so at its end. */
 function holdMoved(r, shown) {
@@ -721,9 +752,10 @@ function moved() {
     if (r === box) continue;
     if (shoved) holdMoved(r, S.drawn);
     else if (showing && gone) {
-      r.rolledAt = Date.now();
+      r.rolledAt = Infinity;
       rolledTo = document.activeElement;
       if (S.drawn) dim(r);
+      fromShown(r);
     }
   }
 }
@@ -1466,11 +1498,11 @@ function typed(box) {
 
 /** "Dismiss" of a closed box. It takes no press in its first half second: a key held down on the answer must not put the line away unread. */
 function dismissBtn(box) {
-  const at = Date.now();
   const away = el("button", "link away", "Dismiss");
   away.type = "button";
+  hold(away);
   away.addEventListener("click", () => {
-    if (tooSoon(at)) return;
+    if (tooSoon(away.settledAt)) return;
     letGo(box);
   });
   return away;

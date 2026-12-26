@@ -232,16 +232,45 @@ function offs() {
 // A press in the first half second after an item took the box, or after its
 // answers moved or came on again, is ignored (nothing can put a button under
 // a press already on its way), and the buttons are dimmed meanwhile, so the
-// wait shows.
+// wait shows. The half second counts from the first frame that shows it, and
+// has no end until then (Infinity): in a hidden window, or before a frame that
+// comes late, it would run out with nothing of it seen.
 let drawnAt = 0;
+// (the same for a closed item's "Dismiss")
+let endedAt = 0;
 let settleTimer = 0;
+let toShow = false;
 const fresh = () => Date.now() - drawnAt < 500;
 function settle() {
-  drawnAt = Date.now();
+  drawnAt = Infinity;
   $("need").classList.add("settling");
   clearTimeout(settleTimer);
+  whenShown();
+}
+function whenShown() {
+  if (toShow) return;
+  toShow = true;
+  requestAnimationFrame(nowShown);
+}
+function nowShown() {
+  toShow = false;
+  const now = Date.now();
+  if (endedAt === Infinity) endedAt = now;
+  if (movedAt === Infinity) movedAt = now;
+  if (drawnAt !== Infinity) return;
+  drawnAt = now;
   settleTimer = setTimeout(() => $("need").classList.remove("settling"), 500);
 }
+// (a window hidden before the half second is over: it counts anew when the
+// window is seen again)
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return;
+  if (Date.now() - endedAt < 500) {
+    endedAt = Infinity;
+    whenShown();
+  }
+  if (fresh()) settle();
+});
 
 // A press is judged by when it began, as on the desk: Space presses when it
 // is let go, a click when the button is, so either may have gone down on what
@@ -741,13 +770,14 @@ function renderNeed() {
     unseen = false;
     // the item is closed: where its choices were, what harness said; on
     // the line under them, the way to put it away
-    const drawn = Date.now();
+    endedAt = Infinity;
+    whenShown();
     const gone = el("div", "ended");
     if (closed.rowH) gone.style.minHeight = closed.rowH + "px";
     gone.append(said(outcome.text, outcome.bad));
     box.append(gone, link("away", "away", "Dismiss", (e) => {
       // (no press in its first half second: a key held down on the answer must not put the line away unread)
-      if (early(e, drawn)) return;
+      if (early(e, endedAt)) return;
       refocus = "box";
       putAway(it.id);
     }));

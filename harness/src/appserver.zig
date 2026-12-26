@@ -1661,7 +1661,7 @@ test "the_bar_asks_which_version_of_its_app_is_approved_now" {
     // the page goes to the new version by the owner's press alone, no sooner than half a second after the line came
     try expectHas(shell_js, "if (!tooSoon(newerAt, e)) location.reload();");
     // (nor sooner than that after the line went from the header to the foot or back: it is for what lay there)
-    try expectHas(shell_js, "var at = newer.lastChild.getBoundingClientRect();\n      if (!newerWas || shifted(at, newerWas)) newerAt = Date.now();\n      newerWas = at;");
+    try expectHas(shell_js, "var at = newer.lastChild.getBoundingClientRect();\n      if (!newerWas || shifted(at, newerWas)) newerNow();\n      newerWas = at;");
     // while that line is a strip at the foot, the app ends where it begins
     try expectHas(shell_js, "if (strip()) room = newer.getBoundingClientRect().height + \"px\";\n    }\n    if (frame.style.marginBottom === room) return;\n    frame.style.marginBottom = room;\n    cover();");
     // harness lost meanwhile: the app stays as high as it was, and the line that says so fills the room under it
@@ -2243,7 +2243,15 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (p.at < Math.max(moved, rolled.at) && b.said === was.said && !sent(b) && !away() && !bar.hidden) say(b, MOVED, false);");
     // what the browser scrolls by itself, to the caret or to what the Tab key comes to, is held as any other move; only
     // the field's own Enter isn't
-    try expectHas(shell_js, "rolled = { at: Date.now(), to: document.activeElement };\n    jumps += 1;\n    stood = places();\n    dim();");
+    try expectHas(shell_js, "rolls(document.activeElement);\n    jumps += 1;\n    stood = places();");
+    try expectHas(shell_js, "var it = rolled = { at: 0, to: to };\n    fromShown(function (at) {\n      it.at = at;\n    });\n    dim();");
+    // every hold counts from the first frame that shows what it is for (a hidden window draws none), and anew where the
+    // window was hidden before it was over
+    try expectHas(shell_js, "set(Infinity);\n    unshown.push(set);\n    if (unshown.length === 1) requestAnimationFrame(function () {");
+    try expectHas(shell_js, "if (!document.hidden) return;\n    if (young(moved)) settle(bar.hidden);\n    if (young(rolled.at)) rolls(rolled.to);");
+    try expectHas(shell_js, "if (young(b.since)) pause(b);\n      if (young(b.goneAt)) goes(b);");
+    try expectHas(shell_js, "if (young(old.since)) pause(b);\n        else b.since = old.since;");
+    try t.expect(std.mem.indexOf(u8, shell_js, "moved = Date.now()") == null);
     try expectHas(shell_js, "if (!bar.hidden && (e.key === \"Tab\" || types)) shows();");
     try expectHas(shell_js, "document.addEventListener(\"beforeinput\", function () {\n    if (!bar.hidden) shows();");
     try expectHas(shell_js, "var own = e.currentTarget === b.input && rolled.to === b.input;");
@@ -3598,7 +3606,12 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // the field's own Enter isn't
     try expectHas(js, "const heldAt = (r, own) => Math.max(r.settledAt || 0, own ? 0 : r.rolledAt || 0);");
     try expectHas(js, "const own = byKey && document.activeElement === rolledTo && b.closest(\".answer\")?.querySelector(\"input\") === rolledTo;");
-    try expectHas(js, "else if (showing && gone) {\n      r.rolledAt = Date.now();");
+    try expectHas(js, "else if (showing && gone) {\n      r.rolledAt = Infinity;");
+    // (the half second counts from the first frame that shows the row: a hidden window draws none)
+    try expectHas(js, "r.settledAt = Infinity;\n  if (shown) dim(r);\n  fromShown(r);");
+    try expectHas(js, "if (unshown.size === 1) requestAnimationFrame(nowShown);");
+    try expectHas(js, "if (r[at] === Infinity) r[at] = now;");
+    try expectHas(js, "if (!document.hidden) return;\n  for (const r of document.querySelectorAll(\".choices, .actions, .away\")) {");
     // (what a new size of the window moved on the screen as well, sideways too and zoomed into; not the reader's pinch)
     try expectHas(js, "windowIs = [page.clientWidth, page.clientHeight].join();");
     try expectHas(js, "const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs) || glides;");
@@ -3641,11 +3654,16 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try t.expect(std.mem.indexOf(u8, js, "querySelector(\".choices button, .choices input\")") == null);
     // "Dismiss" on a closed item's refusal takes no press in its first half
     // second either: a key held down on the answer must not put it away unread
-    try expectHas(js, "if (tooSoon(at)) return;");
+    try expectHas(js, "hold(away);");
+    try expectHas(js, "if (tooSoon(away.settledAt)) return;");
     const float = deskFile("float.js").?;
     try expectHas(float, "const fresh = () => Date.now() - drawnAt < 500;");
     try expectHas(float, "if (early(e, drawnAt) || answering || hold) return;");
-    try expectHas(float, "if (early(e, drawn)) return;");
+    try expectHas(float, "if (early(e, endedAt)) return;");
+    // (from the first frame that shows them: a hidden window draws none)
+    try expectHas(float, "drawnAt = Infinity;\n  $(\"need\").classList.add(\"settling\");");
+    try expectHas(float, "if (movedAt === Infinity) movedAt = now;\n  if (drawnAt !== Infinity) return;\n  drawnAt = now;");
+    try expectHas(float, "if (fresh()) settle();\n});");
     // answers that moved on the screen or came on again are new ones; an
     // urgent item waits while the hand is on the answers of the one shown;
     // an answered item's box waits for a read made after the answer
