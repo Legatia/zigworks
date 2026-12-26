@@ -235,9 +235,14 @@ pub fn ownerWords(a: Allocator, words: []const u8, item: u64) ![]const u8 {
 
 const and_said = ". The owner did not allow this call and said: ";
 
+/// How the reason of a call allowed with "Always" begins (agent.zig); the
+/// line added to rules follows, after a colon.
+pub const always_allowed = "allowed by the owner, always";
+
 /// `why` for the log's line of a private run: without the words of
-/// `ownerWords`.
+/// `ownerWords`, and without the line "Always" added, which names the call.
 pub fn withoutWords(why: []const u8) []const u8 {
+    if (std.mem.startsWith(u8, why, always_allowed)) return why[0 .. std.mem.indexOfScalar(u8, why, ':') orelse why.len];
     return why[0 .. std.mem.indexOf(u8, why, and_said) orelse why.len];
 }
 

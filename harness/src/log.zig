@@ -195,8 +195,8 @@ pub const Log = struct {
     /// and optionals: one that is null is written as null, or left out when
     /// the struct has a `leave_out_null`. When `private`, string fields other than the labels
     /// (`tool`, `decision`, `why`, `run`, `conversation`, `by`, `agent`,
-    /// `to`, `event`, `instance`, `step`) are stored as their size and
-    /// keyed hash only, and `why` has none of the owner's words
+    /// `to`, `event`, `instance`, `step`, `section`) are stored as their size
+    /// and keyed hash only, and `why` has none of the owner's words
     /// (`askshow.withoutWords`). A field named like one of the line's own
     /// does not compile: of two with one name a reader sees only the last.
     pub fn write(l: *Log, kind: Kind, private: bool, fields: anytype) !void {
@@ -363,7 +363,7 @@ fn value(line: *std.ArrayList(u8), gpa: std.mem.Allocator, comptime name: []cons
     defer if (masked) |m| gpa.free(m);
     const s: []const u8 = masked orelse raw;
     // the labels stay readable when private, so the session view works
-    const kept = comptime for ([_][]const u8{ "tool", "decision", "why", "run", "conversation", "by", "agent", "to", "event", "instance", "step" }) |k| {
+    const kept = comptime for ([_][]const u8{ "tool", "decision", "why", "run", "conversation", "by", "agent", "to", "event", "instance", "step", "section" }) |k| {
         if (std.mem.eql(u8, name, k)) break true;
     } else false;
     if (ctx.private and !kept) {

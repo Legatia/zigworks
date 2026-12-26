@@ -2613,7 +2613,7 @@ pub const Core = struct {
     /// the rules read again in force at once: the file must read before and
     /// after, with exactly that one more rule, in that section. Null when
     /// done, else why not.
-    fn alwaysAdd(ctx: *anyopaque, a: std.mem.Allocator, section: []const u8, line: []const u8) ?[]const u8 {
+    fn alwaysAdd(ctx: *anyopaque, a: std.mem.Allocator, section: []const u8, line: []const u8, private: bool) ?[]const u8 {
         const c: *Core = @ptrCast(@alignCast(ctx));
         c.setup_mutex.lockUncancelable(c.io);
         defer c.setup_mutex.unlock(c.io);
@@ -2638,7 +2638,7 @@ pub const Core = struct {
             c.gate.rules = kept;
         }
         std.crypto.hash.sha2.Sha256.hash(new, &c.settings_hashes[1], .{});
-        c.log.write(.config, false, .{ .event = "rule added", .line = line, .section = section, .by = "always" }) catch {};
+        c.log.write(.config, private, .{ .event = "rule added", .line = line, .section = section, .by = "always" }) catch {};
         return null;
     }
 
@@ -17896,8 +17896,11 @@ pub const Core = struct {
 
     /// A job's end as its attempt saw it. Not taken when the job is no
     /// longer working in that attempt (stopped meanwhile, or started again).
-    fn endJob(c: *Core, a: std.mem.Allocator, st: *jobs_mod.State, status: jobs_mod.Status, answer: []const u8, why: []const u8) void {
+    fn endJob(c: *Core, a: std.mem.Allocator, st: *jobs_mod.State, status: jobs_mod.Status, answer: []const u8, reason: []const u8) void {
         const d = c.jobsDir();
+        // a denial's words said in private stay out of its files
+        const unsaid = c.log.withoutPrivate(reason);
+        const why = if (st.private) askshow.withoutWords(unsaid) else unsaid;
         const now_s = c.now();
         {
             c.jobs_mutex.lockUncancelable(c.io);
@@ -26541,11 +26544,6 @@ const InstRun = struct {
     /// It ends (`done`, `failed` with no item, `stopped`): written,
     /// journaled, logged; its open items withdrawn.
     fn end(r: *InstRun, status: wstate.Status, why: []const u8) !void {
-        return r.endLogged(status, why, why);
-    }
-
-    /// `end`, with `logged` in the log's line in place of `why`.
-    fn endLogged(r: *InstRun, status: wstate.Status, why: []const u8, logged: []const u8) !void {
         r.st.status = status;
         r.st.ended = r.c.now();
         r.st.why = why;
@@ -26553,7 +26551,7 @@ const InstRun = struct {
         r.st.wait = .{};
         try r.save();
         r.journal(.{ .step = r.st.step, .event = @tagName(status), .text = why });
-        r.c.log.write(.workflow, false, .{ .instance = r.id, .event = "end", .status = @tagName(status), .why = logged }) catch {};
+        r.c.log.write(.workflow, false, .{ .instance = r.id, .event = "end", .status = @tagName(status), .why = why }) catch {};
         r.c.withdrawWorkflowItems(r.id, "its instance ended");
     }
 
@@ -26832,16 +26830,16 @@ const InstRun = struct {
                 r.st.answers = &.{};
                 r.st.try_n = 1;
                 r.st.wait = .{};
-                r.journal(.{ .step = s.name, .try_n = try_n, .event = "end", .ok = false, .text = why });
-                r.logStep(s, try_n, false, why);
+                // what was said in private stays out of its files too
+                const said = if (r.hushed()) try withoutDenialWords(r.a, why) else why;
+                r.journal(.{ .step = s.name, .try_n = try_n, .event = "end", .ok = false, .text = said });
+                r.logStep(s, try_n, false, said);
                 if (s.on_deny.len > 0) {
                     r.st.step = s.on_deny;
                     try r.save();
                     return true;
                 }
-                const at = try std.fmt.allocPrint(r.a, "denied at step {s}", .{s.name});
-                const full = try std.fmt.allocPrint(r.a, "{s}: {s}", .{ at, why });
-                try r.endLogged(.done, full, if (r.hushed()) at else full);
+                try r.end(.done, try std.fmt.allocPrint(r.a, "denied at step {s}: {s}", .{ s.name, said }));
                 return false;
             },
             .timed_out => {
@@ -26896,6 +26894,13 @@ const InstRun = struct {
                 return true;
             },
         }
+    }
+
+    /// `ownerWords`' denial without the words: "denied by the owner (item N)".
+    fn withoutDenialWords(a: std.mem.Allocator, why: []const u8) ![]const u8 {
+        const denied = "denied by the owner";
+        if (!std.mem.startsWith(u8, why, denied ++ ": ")) return why;
+        return std.mem.concat(a, u8, &.{ denied, why[std.mem.lastIndexOf(u8, why, " (item ") orelse why.len ..] });
     }
 
     /// The owner's answer, as a step's value says it: "denied by the owner:
@@ -62286,12 +62291,10 @@ test "words_said_in_private_to_a_workflow_s_question_stay_out_of_the_log" {
     runWorkflows(&f);
     try f.core.handleTextIn("diary", "/answer 1 not now, my umbrella first");
     runWorkflows(&f);
-    // the workflow has them, harness's log only that it ended there
-    try expectHas((try instState(&f, "gated#1")).why, "denied at step call: denied by the owner: not now, my umbrella first");
-    const own = try logText(&f);
-    try expectLacks(own, "umbrella");
-    try expectHas(own, "\"event\":\"end\",\"status\":\"done\",\"why\":\"denied at step call\"");
-    try expectLacks(try inboxFile(&f), "umbrella");
+    // no file has them, the workflow's own state and journal neither
+    try t.expectEqualStrings("denied at step call: denied by the owner (item 1)", (try instState(&f, "gated#1")).why);
+    try expectHas(try logText(&f), "\"event\":\"end\",\"status\":\"done\",\"why\":\"denied at step call: denied by the owner (item 1)\"");
+    try inNoFile(&f, &.{"umbrella"});
     // said where nothing is private, the line has them
     try t.expect(std.mem.startsWith(u8, try f.core.command(a, "/workflow start gated"), "Started gated#2"));
     runWorkflows(&f);
@@ -62304,8 +62307,8 @@ test "words_said_in_private_to_a_workflow_s_question_stay_out_of_the_log" {
     runWorkflows(&f);
     try f.core.handleText("/answer 3 not now, my gazebo first");
     runWorkflows(&f);
-    try expectHas((try instState(&f, "gated#3")).why, "my gazebo first");
-    try expectLacks(try logText(&f), "gazebo");
+    try t.expectEqualStrings("denied at step call: denied by the owner (item 3)", (try instState(&f, "gated#3")).why);
+    try inNoFile(&f, &.{"gazebo"});
 }
 
 /// A call of `tool` in main's own chat that waits for the owner under a
@@ -64083,6 +64086,30 @@ test "a_workers_question_reaches_the_agent_and_its_answer_goes_back" {
     try expectHas(try logText(&f), "\"tool\":\"job\",\"decision\":\"allow\",\"why\":\"allowed once by the owner (item 1)\"");
 }
 
+test "a_job_s_state_and_journal_keep_no_words_a_denial_was_given_in_private" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const d = f.core.jobsDir();
+    const here = try askshow.ownerWords(a, "my umbrella first", 7);
+    const elsewhere = try askshow.ownerWords(a, "my kettle first", 8);
+    const open = try askshow.ownerWords(a, "use staging", 9);
+    try f.core.log.saidInPrivate(8);
+    for ([_]struct { bool, []const u8 }{ .{ true, here }, .{ false, elsewhere }, .{ false, open } }, 1..) |x, i| {
+        const n: u32 = @intCast(i);
+        try d.save(a, .{ .n = n, .status = .working, .attempt = 1, .task = "look it up", .private = x[0] });
+        var st = try d.load(a, n);
+        f.core.endJob(a, &st, .failed, "", x[1]);
+    }
+    try inNoFile(&f, &.{ "umbrella", "kettle" });
+    try t.expectEqualStrings("denied by the owner (item 7)", (try d.load(a, 1)).why);
+    try t.expectEqualStrings("denied by the owner (item 8)", (try d.load(a, 2)).why);
+    // said where nothing is private, both have them
+    try expectHas((try d.load(a, 3)).why, "use staging");
+    try expectHas(try d.readJournal(a, 3, 8192), "use staging");
+}
+
 test "a_question_nobody_answers_ends_by_itself_and_the_owner_can_answer_one_too" {
     var f: Fix = undefined;
     try f.init("[jobs]\nask_seconds = 1\n", "", "");
@@ -64935,7 +64962,32 @@ test "always_adds_the_line_to_rules_and_it_holds_at_once" {
     try t.expectEqualStrings("Settings reloaded.", try reloadIdle(&f));
     const lt = try logText(&f);
     try expectHas(lt, "\"event\":\"rule added\",\"line\":\"allow shell@host ls *\",\"section\":\"agent:main\",\"by\":\"always\"");
-    try expectHas(lt, "allowed by the owner, always: allow shell@host ls *");
+    try expectHas(lt, "allowed by the owner, always (item 1): allow shell@host ls *");
+}
+
+test "always_in_a_private_conversation_leaves_no_line_of_rules_in_the_log" {
+    test_always = true;
+    defer test_always = false;
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.core.startWorker();
+    _ = try f.core.command(f.e.arena.allocator(), "/private on");
+    try f.e.script(1, model.toolReply("tu", "shell", "{\"command\":\"ls diary-of-may\"}"));
+    try f.e.script(2, model.textReply("Done 1."));
+    try f.core.handleText("run it");
+    try f.rec.waitFor("BUTTONS Allow this? [1]");
+    try f.press("always");
+    try f.rec.waitFor("Done 1.");
+    turnsDone(&f);
+    // the rule is where it belongs, and in force
+    try expectHas(fileText(&f, f.core.paths.rules), "\nallow shell@host ls *\n");
+    const lt = try logText(&f);
+    try expectHas(lt, "\"event\":\"rule added\",\"line\":{\"bytes\":");
+    try expectHas(lt, "\"section\":\"agent:main\",\"by\":\"always\"");
+    try expectHas(lt, "\"why\":\"allowed by the owner, always (item 1)\"");
+    try expectLacks(lt, "shell@host ls");
+    try expectLacks(lt, "diary-of-may");
 }
 
 test "always_is_not_offered_for_money_or_a_post_others_read" {

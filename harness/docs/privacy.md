@@ -44,7 +44,10 @@ inside the program. None is fetched.
 **Private conversations.** `/private on` keeps a conversation out of
 memory and leaves only sizes and keyed hashes of it in the log. It holds
 for what is sent after it: a message sent before it, even one that still
-waits in line, is in the log with its words. What is said there
+waits in line, is in the log with its words. The words you deny a call
+with there are in no file, a workflow's or a job's own record included;
+of an "Always" the log keeps that it was given, and the line itself is in
+`rules`. What is said there
 still goes to your model provider, unless you set `private_model`: then
 every model call of that conversation goes to that model alone, with no
 fallback. Transcription, speech and tool calls are not rerouted by it.
