@@ -5170,15 +5170,16 @@ pub const Core = struct {
 
     const queued_line = "Queued; /stop cancels the current turn.";
 
-    /// The queued line of a message in `conv` whose run waits for an answer
-    /// to a question or a draft; null when it waits for none.
+    /// The queued line of a message in `conv` whose own turn waits for an
+    /// answer to a question or a draft; null when it waits for none. What
+    /// another run asks there (an app's, a schedule's) holds nothing up.
     fn waitsForAnswer(c: *Core, a: std.mem.Allocator, conv: []const u8) !?[]const u8 {
         c.inbox.mutex.lockUncancelable(c.io);
         defer c.inbox.mutex.unlock(c.io);
         var first: ?[]const u8 = null;
         var n: usize = 0;
         for (c.inbox.items.items) |it| {
-            if (it.status != .open or it.settling or !it.isRun() or !std.mem.eql(u8, it.conversation, conv)) continue;
+            if (it.status != .open or it.settling or !it.turn or !std.mem.eql(u8, it.conversation, conv)) continue;
             if (!std.mem.eql(u8, it.kind, "question") and !std.mem.eql(u8, it.kind, "draft")) continue;
             n += 1;
             if (first == null) first = try inbox_mod.question(a, it);
@@ -5186,26 +5187,6 @@ pub const Core = struct {
         if (n == 0) return null;
         if (n > 1) return try std.fmt.allocPrint(a, "Queued until you answer the {d} open questions; /stop cancels the current turn.", .{n});
         return try std.fmt.allocPrint(a, "Queued until you answer “{s}”; /stop cancels the current turn.", .{first.?});
-    }
-
-    /// Whether the owner's words in the desk's message field answer item
-    /// `id`, made at `made` (the question the line by the field was about):
-    /// it is the one open question in words in `conv`. Not with an approval of a run
-    /// there (words deny that, `wordsAnswer`), not with a second question in
-    /// words (they could be for either), and never one that asks for a
-    /// secret: that is typed in its own field, which shows it nowhere.
-    fn fieldAnswers(c: *Core, conv: []const u8, id: u64, made: []const u8) bool {
-        c.inbox.mutex.lockUncancelable(c.io);
-        defer c.inbox.mutex.unlock(c.io);
-        var got = false;
-        for (c.inbox.items.items) |it| {
-            if (it.status != .open or it.settling or !std.mem.eql(u8, it.conversation, conv)) continue;
-            if (it.isRun() and std.mem.eql(u8, it.kind, "approval")) return false;
-            if (!it.inWordsOnly()) continue;
-            if (got or it.id != id or it.asksSecret() or util.parseIso(made) != it.created) return false;
-            got = true;
-        }
-        return got;
     }
 
     /// Where a button pressed in `chat` was.
@@ -5233,7 +5214,9 @@ pub const Core = struct {
     /// approval of a run there waits: its text answer, as a reply to its
     /// message would be (the call is not made; the run goes on with the
     /// words). With several waiting there, which one is asked. False when
-    /// none waits there (or it closed meanwhile): a message like any.
+    /// none waits there (or it closed meanwhile): a message like any. From
+    /// the desk's field words deny only the call they name (deskSend): one
+    /// that opened since isn't theirs.
     fn wordsAnswer(c: *Core, conv: []const u8, text: []const u8, via: inbox_mod.Via, chat: i64, msg: i64) bool {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
@@ -5252,7 +5235,7 @@ pub const Core = struct {
                 ids.print(a, "{s}{d}", .{ if (n > 1) ", " else "", it.id }) catch return false;
             }
         }
-        if (n == 0) return false;
+        if (n == 0 or (n == 1 and via == .bar)) return false;
         if (n > 1) {
             c.sayIn(conv, std.fmt.allocPrint(a, "Several questions wait here ({s}): reply to the one your words are for, or send /answer ID and your words.", .{ids.items}) catch "Several questions wait here: reply to the one your words are for.");
             return true;
@@ -6100,6 +6083,8 @@ pub const Core = struct {
         core: *Core,
         flag: *std.atomic.Value(bool),
         conv: []const u8 = "main",
+        /// It is `conv`'s own turn that asks: the next message there waits for it.
+        turn: bool = false,
 
         /// Whether the run that asks `q` was stopped: its own flag, or the
         /// run's that asks through this.
@@ -6162,6 +6147,11 @@ pub const Core = struct {
             waited = true;
             c.io.sleep(.fromMilliseconds(50), .awake) catch {};
         };
+        if (ca.turn) {
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            if (c.inbox.find(id)) |it| it.turn = true;
+        }
         // a part or its buttons that did not get through: the owner would
         // answer what they did not see, so nothing is allowed
         if (!c.showItem(id, null)) {
@@ -9809,7 +9799,7 @@ pub const Core = struct {
         // the owner's place: counted toward its definition's, never waited for
         c.helper_pool.takeAlways(c.io, def.name);
         defer c.helper_pool.give(c.io, def.name);
-        var ask: ChatAsk = .{ .core = c, .flag = flag, .conv = conv };
+        var ask: ChatAsk = .{ .core = c, .flag = flag, .conv = conv, .turn = true };
         // its model: [model] model on the chat's client, or the one it
         // names on a client of that model's provider
         var def_client: ?model.Client = null;
@@ -17330,7 +17320,7 @@ pub const Core = struct {
         defer c.unregister(&flag);
         c.helper_pool.takeAlways(c.io, def.name);
         defer c.helper_pool.give(c.io, def.name);
-        var ask: ChatAsk = .{ .core = c, .flag = &flag, .conv = conv };
+        var ask: ChatAsk = .{ .core = c, .flag = &flag, .conv = conv, .turn = true };
         var def_client: ?model.Client = null;
         if (def.model.len > 0) def_client = c.modelClient(def.model, c.cfg.model.max_tokens) catch return;
         defer if (def_client) |*dc| dc.deinit();
@@ -23730,8 +23720,11 @@ pub const Core = struct {
     /// session): it is run and answered the same, but the desk's history
     /// does not show it as the owner's words, which they never typed.
     /// `"answers":ID,"created":ISO`: the line by the field said that this
-    /// answers the open question ID; it does while that holds
-    /// (`fieldAnswers`), else it is a message like any.
+    /// answers the open question ID. `"denies":ID,"created":ISO`: it said
+    /// that this denies the call ID a run waits with. What is sent does
+    /// that, or nothing: when the item doesn't take it any more, and when
+    /// words that name no item would deny a call (it opened after the page
+    /// looked), it is refused (409) and stands nowhere (`fieldRefuses`).
     fn deskSend(c: *Core, a: std.mem.Allocator, body: []const u8) !appserver.Answer {
         const v = jv.parse(a, body) orelse return deskErr(a, .bad_request, "{\"conv\":NAME,\"text\":TEXT}");
         const conv = jv.str(jv.get(v, "conv")) orelse "main";
@@ -23739,8 +23732,10 @@ pub const Core = struct {
         if (text.len == 0) return deskErr(a, .bad_request, "an empty message");
         if (text.len > 64 * 1024) return deskErr(a, .bad_request, "a message is at most 64 KB");
         if (!c.deskConv(conv)) return deskErr(a, .not_found, "no such conversation");
-        // a token pasted here isn't sent on to Telegram
-        if (c.cfg.desk.echo and !butler.anyTokenLike(text)) c.deskEcho(a, conv, text);
+        const words: FieldWords = if (text[0] == '/') .message else FieldWords.of(v);
+        if (text[0] != '/') if (c.fieldRefuses(conv, words)) |why| return deskErr(a, .conflict, why);
+        // a token pasted here isn't sent on to Telegram, nor is an answer (it isn't on the item's card either)
+        if (c.cfg.desk.echo and words != .answers and !butler.anyTokenLike(text)) c.deskEcho(a, conv, text);
         // (only a command can be a control's: anything else is the owner's words whatever the page says)
         const control = (jv.boolean(jv.get(v, "control")) orelse false) and text[0] == '/';
         if (!control) c.deskOwner(conv, text, "desk");
@@ -23752,19 +23747,74 @@ pub const Core = struct {
             if (reply.len > 0) c.sayIn(conv, reply);
             return .{ .body = "{\"ok\":true}" };
         }
-        if (text[0] != '/') if (jv.int(jv.get(v, "answers"))) |n| {
-            const id: u64 = @intCast(@max(n, 0));
-            if (c.fieldAnswers(conv, id, jv.str(jv.get(v, "created")) orelse "")) switch (c.answerItem(id, "", text, .bar)) {
-                .closed, .unknown => {},
-                else => |took| {
-                    c.touch(conv);
-                    if (took != .taken) c.sayIn(conv, c.tookText(a, id, took));
-                    return .{ .body = "{\"ok\":true}" };
-                },
-            };
-        };
-        try c.textIn(conv, text, .bar);
+        switch (words) {
+            .message => try c.textIn(conv, text, .bar),
+            .answers, .denies => |it| {
+                c.touch(conv);
+                switch (c.answerItem(it.id, "", text, .bar)) {
+                    .taken => {},
+                    // (it closed in the moment since it was looked at)
+                    .closed, .unknown => c.sayIn(conv, "Not sent: " ++ question_closed ++ "."),
+                    else => |took| c.sayIn(conv, c.tookText(a, it.id, took)),
+                }
+            },
+        }
         return .{ .body = "{\"ok\":true}" };
+    }
+
+    /// What the line by the desk's message field said the words sent from
+    /// it are.
+    const FieldWords = union(enum) {
+        message,
+        /// The answer to a question in words.
+        answers: Named,
+        /// The no to a call a run waits with.
+        denies: Named,
+
+        /// The item by its number and when it was made.
+        const Named = struct { id: u64, created: []const u8 };
+
+        fn of(v: std.json.Value) FieldWords {
+            const created = jv.str(jv.get(v, "created")) orelse "";
+            if (jv.int(jv.get(v, "answers"))) |n| return .{ .answers = .{ .id = @intCast(@max(n, 0)), .created = created } };
+            if (jv.int(jv.get(v, "denies"))) |n| return .{ .denies = .{ .id = @intCast(@max(n, 0)), .created = created } };
+            return .message;
+        }
+    };
+
+    const question_closed = "that question is closed";
+    const question_beside = "another question waits too. Answer it on its card.";
+
+    /// Why `words` sent in `conv` are refused (after "Not sent: "); null:
+    /// they aren't. An answer: its question must be the one open question in
+    /// words there. Not with an approval of a run there, not with a second
+    /// question in words (they could be for either), and never one that asks
+    /// for a secret: that is typed in its own field, which shows it nowhere.
+    /// A no: its call must be the one a run waits with there. A message:
+    /// none may wait there (`wordsAnswer`), unless several do.
+    fn fieldRefuses(c: *Core, conv: []const u8, words: FieldWords) ?[]const u8 {
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        var calls: usize = 0;
+        var questions: usize = 0;
+        for (c.inbox.items.items) |it| {
+            if (it.status != .open or it.settling or !std.mem.eql(u8, it.conversation, conv)) continue;
+            if (it.isRun() and std.mem.eql(u8, it.kind, "approval")) calls += 1;
+            if (it.inWordsOnly()) questions += 1;
+        }
+        const named = switch (words) {
+            .message => return if (calls == 1) "a question opened just now. Read it first." else null,
+            .answers, .denies => |n| n,
+        };
+        const it = c.inbox.find(named.id) orelse return question_closed;
+        if (it.status != .open or it.settling or util.parseIso(named.created) != it.created) return question_closed;
+        if (!std.mem.eql(u8, it.conversation, conv)) return "that question isn't open in this conversation";
+        if (words == .denies) {
+            if (!it.isRun() or it.text != .reason) return "that question is answered on its card";
+            return if (calls > 1) question_beside else null;
+        }
+        if (!it.inWordsOnly() or it.asksSecret()) return "that question is answered on its card";
+        return if (calls > 0 or questions > 1) question_beside else null;
     }
 
     /// `{"said":TEXT}`: a press that did nothing, and why.
@@ -28702,7 +28752,7 @@ test "an_answer_in_words_keeps_where_it_was_given" {
         const id = try f.core.addItem(.{ .kind = "approval", .by = "owner", .conversation = "main", .waiter = "run", .title = "Run a command (shell): make", .body = "Run a command (shell): make", .choices = &choices, .text = .reason, .expires = f.core.now() + 600 });
         const cmd = try std.fmt.allocPrint(a, "/answer {d} not now", .{id});
         switch (w[0]) {
-            .desk => _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"not now\"}"),
+            .desk => _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"not now\",\"denies\":{d},\"created\":\"{s}\"}}", .{ id, try deskCreated(&f, id) })),
             .desk_command => _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{cmd})),
             .telegram => try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "not now", .message_id = 900 }),
             .telegram_reply => {
@@ -56238,6 +56288,103 @@ fn deskAnswers(f: *Fix, text: []const u8, id: u64) !void {
     try expectHas(deskCall(f, .POST, "send", "", body).body, "\"ok\":true");
 }
 
+/// `text` sent from main's message field, saying it is for item `id` as
+/// `how` ("answers", "denies"; "": it names none), is refused with `why`:
+/// it stands nowhere and nothing comes of it.
+fn deskRefuses(f: *Fix, how: []const u8, id: u64, created: []const u8, text: []const u8, why: []const u8) !void {
+    const a = f.e.arena.allocator();
+    const waiting = f.core.itemsWaiting();
+    const written = f.core.desk_written.load(.acquire);
+    const names = if (how.len == 0) "" else try std.fmt.allocPrint(a, ",\"{s}\":{d},\"created\":\"{s}\"", .{ how, id, created });
+    const got = deskCall(f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\"{s}}}", .{ text, names }));
+    try expectHas(got.body, why);
+    try t.expectEqual(std.http.Status.conflict, got.status);
+    try expectNot(deskCall(f, .GET, "history", "conv=main", "").body, text);
+    try t.expectEqual(0, f.rec.count(text));
+    try t.expectEqual(waiting, f.core.itemsWaiting());
+    try t.expectEqual(written, f.core.desk_written.load(.acquire));
+    f.core.queue_mutex.lockUncancelable(t.io);
+    defer f.core.queue_mutex.unlock(t.io);
+    for (f.core.queue.items) |q| try expectNot(q.text, text);
+}
+
+/// A question to be answered in words, open in `conv`; its number.
+fn openQuestion(f: *Fix, conv: []const u8, title: []const u8) !u64 {
+    return f.core.addItem(.{ .kind = "question", .by = "workflow:w/s", .conversation = conv, .waiter = "harness", .title = title, .body = title, .text = .answer });
+}
+
+/// A run's call that waits for a yes in `conv`; its number.
+fn openApproval(f: *Fix, conv: []const u8) !u64 {
+    const choices = [_]inbox_mod.Choice{ .{ .key = "once", .label = "Allow once" }, .{ .key = "deny", .label = "Deny" } };
+    return f.core.addItem(.{ .kind = "approval", .by = "owner", .conversation = conv, .waiter = "run", .title = "Run a command (shell): make", .body = "Run a command (shell): make", .choices = &choices, .text = .reason });
+}
+
+test "words_for_a_question_that_no_longer_takes_them_are_refused_and_stand_nowhere" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try addTopic(&f, "house-search", 5012);
+    const closed = "\"error\":\"that question is closed\"";
+    const beside = "\"error\":\"another question waits too. Answer it on its card.\"";
+    const one = try openQuestion(&f, "main", "Which colour?");
+    const created = try deskCreated(&f, one);
+    // a number that isn't there, and one that is another question's by now
+    try deskRefuses(&f, "answers", 77, created, "wordsA", closed);
+    try deskRefuses(&f, "answers", one, "2026-01-02T03:04:05Z", "wordsB", closed);
+    try deskRefuses(&f, "answers", one, "", "wordsC", closed);
+    // another conversation's
+    const far = try openQuestion(&f, "house-search", "Which street?");
+    try deskRefuses(&f, "answers", far, try deskCreated(&f, far), "wordsD", "\"error\":\"that question isn't open in this conversation\"");
+    // a second one in words here, and an approval beside it
+    const two = try openQuestion(&f, "main", "Which size?");
+    try deskRefuses(&f, "answers", one, created, "wordsE", beside);
+    try t.expectEqual(.taken, f.core.answerItem(two, "", "large", .bar));
+    const call = try openApproval(&f, "main");
+    try deskRefuses(&f, "answers", one, created, "wordsF", beside);
+    try t.expectEqual(.taken, f.core.answerItem(call, "deny", null, .bar));
+    // one that asks for a secret
+    try t.expectEqual(.taken, f.core.answerItem(one, "", "red", .bar));
+    const pin = try openQuestion(&f, "main", "What is the PIN of the alarm?");
+    try deskRefuses(&f, "answers", pin, try deskCreated(&f, pin), "wordsG", "\"error\":\"that question is answered on its card\"");
+    // answered already
+    try deskRefuses(&f, "answers", one, created, "wordsH", closed);
+    try t.expectEqual(0, f.rec.count("You, on the desk"));
+}
+
+test "the_desks_words_deny_only_the_call_their_page_named" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const one = try openApproval(&f, "main");
+    const created = try deskCreated(&f, one);
+    // it opened after the page last looked: nothing is denied by words that weren't for it
+    try deskRefuses(&f, "", 0, "", "wordsA", "\"error\":\"a question opened just now. Read it first.\"");
+    try deskRefuses(&f, "denies", one, "2026-01-02T03:04:05Z", "wordsB", "\"error\":\"that question is closed\"");
+    try deskRefuses(&f, "denies", 77, created, "wordsC", "\"error\":\"that question is closed\"");
+    // a question in words is no call to deny
+    const words = try openQuestion(&f, "house", "Which street?");
+    try deskRefuses(&f, "denies", words, try deskCreated(&f, words), "wordsD", "\"error\":\"that question isn't open in this conversation\"");
+    // two wait: they could be for either
+    const two = try openApproval(&f, "main");
+    try deskRefuses(&f, "denies", one, created, "wordsE", "\"error\":\"another question waits too. Answer it on its card.\"");
+    try t.expectEqual(.taken, f.core.answerItem(two, "deny", null, .bar));
+    // a command goes its own way
+    try expectHas(deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/inbox\"}").body, "\"ok\":true");
+    // named, they are its no, a question in words beside it or not
+    _ = try openQuestion(&f, "main", "Which colour?");
+    const body = try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"not that one\",\"denies\":{d},\"created\":\"{s}\"}}", .{ one, created });
+    try expectHas(deskCall(&f, .POST, "send", "", body).body, "\"ok\":true");
+    try expectHas(try inboxFile(&f), "\"answer\":{\"key\":\"deny\",\"text\":\"not that one\",");
+    try expectHas(deskCall(&f, .GET, "history", "conv=main", "").body, "\"text\":\"not that one\"");
+    try f.rec.waitFor("You, on the desk: not that one");
+    // sent once more, after an answer that was lost: refused, not a message
+    try expectHas(deskCall(&f, .POST, "send", "", body).body, "that question is closed");
+    f.core.queue_mutex.lockUncancelable(t.io);
+    defer f.core.queue_mutex.unlock(t.io);
+    try t.expectEqual(0, f.core.queue.items.len);
+}
+
 test "desk_alone_a_question_in_words_is_a_card_and_the_message_field_answers_it" {
     var f: Fix = undefined;
     try f.initAlone("", "");
@@ -56306,11 +56453,11 @@ test "a_message_on_the_desk_beside_an_open_question_says_what_it_waits_for" {
     // not said to be its answer: a message, and it says what it waits for
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"one\"}");
     _ = try waitDesk(&f, "history", "conv=main", "Queued until you answer “Which colour?”; /stop cancels the current turn.");
-    // two are open in words: it could be meant for either
+    // two are open in words, one of them no run's: this message waits for the run's alone
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/setup home\"}");
     _ = try waitDesk(&f, "history", "conv=main", "\"item\":2");
-    try deskAnswers(&f, "two", 1);
-    try deskAnswers(&f, "three", 2);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"two\"}");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"three\"}");
     var i: u32 = 0;
     const n = while (i < 250) : (i += 1) {
         const h = deskCall(&f, .GET, "history", "conv=main", "").body;
@@ -56321,6 +56468,27 @@ test "a_message_on_the_desk_beside_an_open_question_says_what_it_waits_for" {
     try t.expectEqual(6, n); // each line stands there and in what is read aloud
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"id\":1,");
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"id\":2,");
+}
+
+test "a_message_waits_for_the_questions_of_its_conversations_own_turn_alone" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    // another run's question here (an app's, a schedule's): nothing waits for it
+    const other: inbox_mod.New = .{ .kind = "question", .by = "app:notes", .conversation = "main", .waiter = "run", .title = "Which street?", .body = "Which street?", .text = .answer };
+    _ = try f.core.addItem(other);
+    try f.e.script(1, "{\"delay_ms\":1500," ++ comptime model.textReply("Ordered.")[1..]);
+    try f.e.script(2, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(3, model.textReply("Blue it is."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"order it\"}");
+    try waitRequest(&f, 1);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"and one more\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"text\":\"Queued; /stop cancels the current turn.\"");
+    _ = try waitDesk(&f, "history", "conv=main", "Which colour?");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"and another\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "Queued until you answer “Which colour?”; /stop cancels the current turn.");
+    try expectNot(deskCall(&f, .GET, "history", "conv=main", "").body, "2 open questions");
 }
 
 test "the_desks_message_field_never_answers_a_question_that_asks_for_a_secret" {
@@ -56336,8 +56504,7 @@ test "the_desks_message_field_never_answers_a_question_that_asks_for_a_secret" {
     _ = try waitDesk(&f, "history", "conv=main", "\"item\":1");
     // the page is told, and what it sends anyway answers nothing
     try expectHas(try waitDesk(&f, "state", "", "{\"v\":1,\"id\":1,"), "\"secret\":true");
-    try deskAnswers(&f, "hello there", 1);
-    _ = try waitDesk(&f, "history", "conv=main", "Queued until you answer ");
+    try deskRefuses(&f, "answers", 1, try deskCreated(&f, 1), "hello there", "that question is answered on its card");
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "{\"v\":1,\"id\":1,");
     // its own field does
     const body = try std.fmt.allocPrint(a, "{{\"id\":1,\"created\":\"{s}\",\"key\":\"\",\"text\":\"open sesame\"}}", .{try deskCreated(&f, 1)});
@@ -56345,7 +56512,7 @@ test "the_desks_message_field_never_answers_a_question_that_asks_for_a_secret" {
     _ = try waitDesk(&f, "history", "conv=main", "Thanks.");
 }
 
-test "an_approval_beside_a_question_in_words_takes_the_desks_message_as_before" {
+test "an_approval_beside_a_question_in_words_takes_the_desks_message" {
     var f: Fix = undefined;
     try f.initAlone("", "");
     defer f.deinit();
@@ -56354,9 +56521,11 @@ test "an_approval_beside_a_question_in_words_takes_the_desks_message_as_before" 
     try f.core.startWorker();
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"say hi\"}");
     _ = try waitDesk(&f, "history", "conv=main", "\"item\":1");
-    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/setup home\"}");
-    _ = try waitDesk(&f, "history", "conv=main", "\"item\":2");
-    try deskAnswers(&f, "no, leave it", 2);
+    try t.expectEqual(2, try openQuestion(&f, "main", "Which colour?"));
+    // never the question beside it
+    try deskRefuses(&f, "answers", 2, try deskCreated(&f, 2), "the blue one", "another question waits too. Answer it on its card.");
+    const body = try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"conv\":\"main\",\"text\":\"no, leave it\",\"denies\":1,\"created\":\"{s}\"}}", .{try deskCreated(&f, 1)});
+    try expectHas(deskCall(&f, .POST, "send", "", body).body, "\"ok\":true");
     _ = try waitDesk(&f, "history", "conv=main", "Not said.");
     try expectHas(try f.e.request(2), "no, leave it");
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "{\"v\":1,\"id\":2,");

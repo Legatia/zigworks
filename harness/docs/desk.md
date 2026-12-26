@@ -215,14 +215,22 @@ type in the message field answers it too while it is the only one open in
 that conversation, and the line over the field says so before you send
 ("Sending this answers the open question."). It doesn't when the
 question's text hasn't been in view, when it came less than half a second
-before you sent, or when it asks for a secret (a password, a token, a
-code): that one is answered on its card. With an approval open beside it,
-your words are the approval's. A message sent while two or more such
-questions are open is a message, and harness says what it waits for
-("Queued until you answer the 2 open questions; /stop cancels the current
-turn."). An app or another page may send `answers` and `created` with
-`POST send`, the question's number and time; harness checks all of this
-but what was in view.
+before you sent, or when it asks for a secret (a password, a PIN, a token,
+or any "code"): that one is answered on its card. With an approval open
+beside it, your words deny the approval ("Sending this denies the open
+question."). A message sent while two or more such questions are open is a
+message, and harness says what it waits for ("Queued until you answer the 2
+open questions; /stop cancels the current turn.").
+What is sent does what that line said, or nothing. When the question closed
+in the meantime, or an approval opened just before you sent, the words are
+back in the field with the reason: "Not sent: that question is closed.",
+"Not sent: another question waits too. Answer it on its card.", "Not sent: a
+question opened just now. Read it first." Words whose reply was lost, sent
+again, are still for the question they were for. An app or another page
+names what its words are for with `POST send`: `answers` or `denies` (the
+item's number) and `created` (its time). Without them they are a message,
+refused (409) while an approval waits in that conversation. harness checks
+all of this but what was in view.
 While anything runs, **Stop** beside Send does what `/stop` does: it stops
 every run, background ones too, and a live session. A live session shows in
 the top bar: the app and desktop it is on, until when, its last action, and

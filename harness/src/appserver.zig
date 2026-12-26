@@ -3867,7 +3867,10 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     try expectHas(js, "const it = !approvals && open.length === 1 ? open[0] : null;");
     try expectHas(js, "  if (!it || it.secret || meant.read) return;");
     try expectHas(js, "  meant.read = openItems().some((box) => keyOf(box.it) === key && isRead(box));");
-    try expectHas(js, "const to = text[0] !== \"/\" && meant.read && meant.it.conversation === S.conv && !tooSoon(meant.at) ? meant.it : null;");
+    try expectHas(js, "  const by = (m) => !!m.it && m.read && m.it.conversation === S.conv && !tooSoon(m.at);");
+    // and denies only the one call it names
+    try expectHas(js, "  const it = calls.length === 1 ? calls[0] : null;");
+    try expectHas(js, "  if (by(denied)) return { key: denied.key, names: { denies: denied.it.id, created: denied.it.created } };");
     // read: held for half a second as a new row is
     try expectHas(js, "  hold(box.querySelector(\".choices\"), S.drawn);");
     // an open item's text is there whole: only a closed one's folds
@@ -4819,7 +4822,7 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     try expectHas(js, "const i = has.findIndex((m) => isRow(x, m));");
     try expectHas(js, "(x.row ? m.id === x.row : m.id > (x.after || 0)) && sameWords(m.text, x.text);");
     try expectHas(js, "      unsent(x.conv, x.text, \"the page was reloaded before harness had it\");");
-    try t.expectEqual(1, std.mem.count(u8, js, "post(\"send\", { conv: mine.conv, text, ...(to && { answers: to.id, created: to.created }) });"));
+    try t.expectEqual(1, std.mem.count(u8, js, "post(\"send\", { conv: mine.conv, text, ...(to && to.names) });"));
     // the address names the open conversation, and another one named there is opened
     try expectHas(js, "if (to && to !== S.conv && (!S.data || listed(to))) openConv(to);\n  else address();");
     // the card never stands over its frame's top

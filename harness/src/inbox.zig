@@ -99,33 +99,58 @@ pub const Early = struct {
 /// What a question that asks for a secret says (`Item.asksSecret`): whole
 /// words, small or capital letters, with or without an "s" at the end.
 const secret_words = [_][]const u8{
-    "password",      "passwd",            "passphrase",  "passcode",       "pass code",      "pin",
-    "token",         "secret",            "api key",     "api-key",        "apikey",         "access key",
-    "private key",   "secret key",        "licence key", "license key",    "seed phrase",    "recovery phrase",
-    "recovery key",  "recovery code",     "backup code", "one-time code",  "one time code",  "verification code",
-    "security code", "confirmation code", "login code",  "sign-in code",   "access code",    "sms code",
-    "door code",     "gate code",         "alarm code",  "code they sent", "otp",            "2fa",
-    "cvv",           "cvc",               "credential",  "card number",    "account number", "iban",
-    "login detail",  "passwort",          "kennwort",    "geheimzahl",     "mot de passe",
-    "contraseña",
-    "geslo",
-    "hasło",
+    "password",      "passwd",      "passphrase",     "passcode",    "code",
+    "pin",           "tan",         "puk",            "otp",         "2fa",
+    "cvv",           "cvc",         "token",          "secret",      "credential",
+    "authenticator", "api key",     "api-key",        "apikey",      "access key",
+    "private key",   "secret key",  "licence key",    "license key", "recovery key",
+    "wi-fi key",     "wifi key",    "network key",    "seed phrase", "recovery phrase",
+    "login detail",  "card number", "account number", "iban",        "social security",
 };
+
+/// The same in German, French, Spanish, Slovene and Polish, a comma after
+/// each but the last.
+const secret_words_abroad =
+    "passwort,kennwort,geheimzahl,zugangsdaten,sicherheitscode,bestätigungscode,zugangscode," ++
+    "wlan-schlüssel,wlan-key,authentifikator,sozialversicherung,sozialversicherungsnummer," ++
+    "mot de passe,clé wi-fi,clé wifi,clé du wi-fi,clé du wifi,authentificateur,sécurité sociale," ++
+    "contraseña,código,clave,autenticador,seguridad social," ++
+    "geslo,gesla,koda,kodo,ključ wi-fi,ključ za wi-fi,avtentikator,emšo,EMŠO," ++
+    "hasło,hasła,kod,kodu,klucz wi-fi,klucz do wi-fi,uwierzytelniająca,pesel";
 
 /// Whether `text` has `word` standing by itself (see `secret_words`).
 fn says(text: []const u8, word: []const u8) bool {
     var at: usize = 0;
     while (std.ascii.findIgnoreCasePos(text, at, word)) |i| : (at = i + 1) {
-        if (i > 0 and inAWord(text[i - 1])) continue;
+        if (i > 0) {
+            // (back to where the character before it begins)
+            var b = i - 1;
+            while (b > 0 and text[b] & 0xc0 == 0x80) b -= 1;
+            if (letterAt(text, b)) continue;
+        }
         var end = i + word.len;
         if (end < text.len and std.ascii.toLower(text[end]) == 's') end += 1;
-        if (end == text.len or !inAWord(text[end])) return true;
+        if (end == text.len or !letterAt(text, end)) return true;
     }
     return false;
 }
 
-fn inAWord(ch: u8) bool {
-    return std.ascii.isAlphanumeric(ch) or ch >= 0x80;
+/// Whether the character that begins at `i` is a letter or a digit: no
+/// punctuation of Unicode's is (quotes, dashes, "…", a no-break space,
+/// guillemets, "¿"), nor a symbol or an emoji.
+fn letterAt(text: []const u8, i: usize) bool {
+    const next: u8 = if (i + 1 < text.len) text[i + 1] else 0;
+    return switch (text[i]) {
+        0...0x7f => |ch| std.ascii.isAlphanumeric(ch),
+        // U+0080 to U+00BF
+        0xc2 => false,
+        // U+2000 to U+2BFF
+        0xe2 => next >= 0xb0,
+        // U+3000 to U+303F
+        0xe3 => next != 0x80,
+        0xf0 => next != 0x9f,
+        else => true,
+    };
 }
 
 pub const Item = struct {
@@ -188,6 +213,9 @@ pub const Item = struct {
     early: ?Early = null,
     /// An answer is being acted on (a grant written, a post sent).
     settling: bool = false,
+    /// Its conversation's own turn waits on it, or a helper of that: the
+    /// messages there wait too.
+    turn: bool = false,
 
     pub fn offers(it: *const Item, key: []const u8) bool {
         for (it.choices) |ch| if (std.mem.eql(u8, ch.key, key)) return true;
@@ -213,10 +241,15 @@ pub const Item = struct {
     /// Whether it asks for a password, a token, a code or the like, going by
     /// its words: only its own field takes that, never the desk's message
     /// field (what is typed there stands in the conversation). One word too
-    /// many here only sends the owner to the field.
+    /// many here only sends the owner to the field. Harness's own setup
+    /// question is known by its title: what is under it says that a token
+    /// isn't asked for here.
     pub fn asksSecret(it: *const Item) bool {
         if (it.text != .answer) return false;
-        for (secret_words) |w| if (says(it.title, w) or says(it.body, w)) return true;
+        const own = std.mem.eql(u8, it.kind, "setup");
+        for (secret_words) |w| if (says(it.title, w) or (!own and says(it.body, w))) return true;
+        var abroad = std.mem.splitScalar(u8, secret_words_abroad, ',');
+        while (abroad.next()) |w| if (says(it.title, w) or (!own and says(it.body, w))) return true;
         return false;
     }
 
@@ -1177,9 +1210,42 @@ test "a_question_that_asks_for_a_secret_says_so_to_a_page_while_it_is_open" {
     for ([_][]const u8{ "What is the password of the router?", "Your API key?", "Which PIN does the alarm take?", "Paste the two tokens here", "Wie ist das Passwort?" }) |x| {
         try t.expect((try q.of(&b, x, x)).asksSecret());
     }
-    for ([_][]const u8{ "Which colour?", "Shopping or spinning?", "Should I change the code?", "Which passwordless login?", "Who is the secretary?" }) |x| {
-        try t.expect(!(try q.of(&b, x, x)).asksSecret());
+    // a word ends where no letter follows, a quote, a dash or a no-break space among them
+    for ([_][]const u8{
+        "What is the “password”?",
+        "Your PIN—the one for the alarm",
+        "The password…",
+        "«PIN»?",
+        "The\u{a0}password\u{a0}?",
+        "What's the 6-digit code they texted you?",
+        "Which code did the bank send?",
+        "What does the authenticator say?",
+        "Which TAN?",
+        "The SIM's PUK?",
+        "What is the Wi-Fi key?",
+        "Your social security number?",
+        "Wie lautet der WLAN-Schlüssel?",
+        "Der Bestätigungscode?",
+        "Quelle est la clé Wi-Fi ?",
+        "¿Cuál es el código?",
+        "Kakšna je koda?",
+        "Podaj kod z SMS-a",
+        "Should I change the code?",
+    }) |x| {
+        t.expect((try q.of(&b, x, x)).asksSecret()) catch |e| {
+            std.debug.print("no secret: {s}\n", .{x});
+            return e;
+        };
     }
+    for ([_][]const u8{ "Which colour?", "Shopping or spinning?", "Which postcode?", "Which passwordless login?", "Who is the secretary?", "Which tango?", "Which épin is it?", "Kodak or Leica?" }) |x| {
+        t.expect(!(try q.of(&b, x, x)).asksSecret()) catch |e| {
+            std.debug.print("a secret: {s}\n", .{x});
+            return e;
+        };
+    }
+    // harness's own question for an address says that a token isn't asked for
+    const address = try b.add(.{ .kind = "setup", .title = "What is its address?", .body = "What is its address? Its token goes in the terminal, not here.", .text = .answer }, test_now, test_token);
+    try t.expect(!address.asksSecret());
     const it = try q.of(&b, "One more thing", "One more thing\nWhat is the door code?");
     try t.expect(it.asksSecret() and it.inWordsOnly());
     var out: std.ArrayList(u8) = .empty;
