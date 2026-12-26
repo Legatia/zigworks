@@ -6196,7 +6196,7 @@ function undoButton(c, what) {
 // what each row of the list was drawn from
 const drawnFrom = new WeakMap();
 
-/** The list as harness has it. A row that is the same stays the element it is: its question, what came of its Undo, the focus and picked words stay with it. */
+/** The list as harness has it. A row that is the same stays the element it is: its question, what came of its Undo, the focus and picked words stay with it. (The focus in a row drawn anew, or gone: see "the focus in a pane".) */
 function renderChanges() {
   const list = $("chgList");
   $("chgEmpty").hidden = true;
@@ -6208,7 +6208,6 @@ function renderChanges() {
   // ("didn't load" stands there instead)
   $("chgEmpty").hidden = all.length > 0 || !$("chgFailed").hidden;
   const had = new Map([...list.children].map((li) => [li.dataset.n, li]));
-  const focused = document.activeElement.closest("#chgList li");
   const rows = all.map((c) => {
     const li = had.get(String(c.n));
     const from = JSON.stringify([c.said, when(c.at), c.undone_at ? when(c.undone_at) : "", !!c.undo]);
@@ -6225,13 +6224,6 @@ function renderChanges() {
     else list.insertBefore(li, next);
   }
   if (armedUndo && !list.querySelector(".armed")) armedUndo = null;
-  // its row was drawn anew, or is gone: the focus goes to the new one's Undo or facts, or to the tab
-  if (focused && !focused.isConnected) {
-    const li = chgRow(focused.dataset.n);
-    const to = li ? li.querySelector("button.btn") || li.querySelector(".chg-meta") : $("tabChanges");
-    if (li && to.tagName !== "BUTTON") to.tabIndex = -1;
-    to.focus({ preventScroll: true });
-  }
 }
 
 /** The row of change `c`. */
@@ -6320,35 +6312,52 @@ for (const d of document.querySelectorAll(".side details.fold")) {
   d.addEventListener("toggle", () => { try { localStorage.setItem("desk." + d.id, d.open ? "open" : "shut"); } catch (_) {} });
 }
 
-// ---- the focus in a pane. What harness says next may take away the
-// control that has it (Model and Voice, once replies aren't read aloud any
-// more): the nearest one above it that is there has it then, else the
-// pane's tab, never nothing. Keys still meant for the one that went do
-// nothing there, until half a second went by without one.
+// ---- the focus in a pane. What harness says next may hide the control
+// that has it (Model and Voice, once replies aren't read aloud any more) or
+// take it out of the page ("Show all" of a refused Undo, a change's row): in
+// the list of changes that change's Undo has it then, or its facts; else the
+// nearest control above it that is there, else the pane's tab, never
+// nothing. Keys still meant for the one that went do nothing there, until
+// half a second went by without one.
 {
   const dlg = $("settings");
   const there = (e) => e.isConnected && !e.matches(":disabled") && e.getClientRects().length > 0 && getComputedStyle(e).visibility === "visible";
-  let had = null; // the control of a pane that has the focus, and those above it
+  let had = null; // the control of a pane that has the focus, the change it is of, and those above it, the nearest first
   let handed = null;
   let handedAt = 0;
   dlg.addEventListener("focusin", (e) => {
     const pane = e.target.closest(".pane");
     if (!pane) return void (had = null);
     const all = [...pane.querySelectorAll("button, input, select, textarea, summary, a[href]")];
-    had = { on: e.target, above: all.filter((x) => x.tabIndex >= 0 && e.target.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_PRECEDING) };
+    const row = e.target.closest("#chgList li");
+    had = { on: e.target, change: row && row.dataset.n, above: all.filter((x) => x.tabIndex >= 0 && e.target.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_PRECEDING).reverse() };
   });
   // (left by the owner, seen before the control hears of it: "Save words" is
   // off then; not when the window loses the keyboard)
-  dlg.addEventListener("blur", (e) => { if (document.hasFocus() && there(e.target)) had = null; }, true);
-  new MutationObserver(() => {
+  dlg.addEventListener("blur", (e) => {
+    if (!had || !document.hasFocus() || !there(e.target)) return;
+    const left = had;
+    had = null;
+    // (one that is being taken out of the page hears of it while it is still in it: that one wasn't left)
+    queueMicrotask(() => {
+      if (had || left.on.isConnected || document.activeElement !== document.body) return;
+      had = left;
+      handOn();
+    });
+  }, true);
+  const handOn = () => {
     const at = document.activeElement;
     if (!had || !dlg.open || there(had.on) || (at !== had.on && at !== document.body)) return;
+    const li = had.change && chgRow(had.change);
+    const facts = li && li.querySelector(".chg-meta");
     // (of options the chosen one, as Tab goes there)
-    const to = had.above.reverse().find((x) => there(x) && (x.type !== "radio" || x.checked)) || tabs.find((x) => x.getAttribute("aria-selected") === "true");
+    const to = [li && li.querySelector("button.btn"), facts].find((x) => x && there(x)) || had.above.find((x) => there(x) && (x.type !== "radio" || x.checked)) || tabs.find((x) => x.getAttribute("aria-selected") === "true");
+    if (to === facts) to.tabIndex = -1;
     handed = to;
     handedAt = performance.now();
     to.focus({ preventScroll: true });
-  }).observe(dlg, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "disabled", "open", "class"] });
+  };
+  new MutationObserver(handOn).observe(dlg, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "disabled", "open", "class"] });
   dlg.addEventListener("keydown", (e) => {
     if (e.target !== handed || performance.now() - handedAt > 500 || e.key === "Tab" || e.key === "Escape") return;
     handedAt = performance.now();

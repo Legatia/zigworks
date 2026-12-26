@@ -285,8 +285,11 @@ is open again.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
 When the control with the keyboard's focus goes (Model and Voice, once
-harness says that replies aren't read aloud), the focus goes to the one
-above it in the same tab. A field with an edit that isn't saved stays.
+harness says that replies aren't read aloud; "Show all", once its sentence
+fits; a portrait that is gone), the focus goes to the one above it in the
+same tab. In a list of changes loaded anew it stays with its change: on
+Undo, else on the line of number and time. A field with an edit that isn't
+saved stays.
 
 An option chosen with the arrow keys (the theme, a personality, a
 portrait, or a provider in its list) is saved 0.6 s after the last arrow,

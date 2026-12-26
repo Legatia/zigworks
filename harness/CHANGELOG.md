@@ -450,8 +450,9 @@ under `harness-vVERSION`.
   comes with the refusal. A very long text pasted into "Your own words" no
   longer holds the page up for seconds.
 - A photo refused after "Your own portrait" was folded opens it.
-- When replies are switched off elsewhere, the keyboard's focus stays in the
-  Voice tab as Model and Voice go.
+- When the control with the keyboard's focus goes, the focus stays in its
+  tab: Model and Voice, as replies are switched off elsewhere; "Show all" of
+  a change that couldn't be undone; a portrait that is gone.
 - System shows the workspace folder, and says when the provider in use has no
   address set.
 
