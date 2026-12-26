@@ -6544,7 +6544,7 @@ pub const Core = struct {
         const a = arena.allocator();
         var buf: [conversations.max_name]u8 = undefined;
         const conv = c.convAt(&buf, chat, thread);
-        const got = c.undoRun(a, conv, rid, true) catch |e| return c.sayIn(conv, std.fmt.allocPrint(a, "Not undone: {s}.", .{@errorName(e)}) catch "Not undone.");
+        const got = c.undoRun(a, conv, rid, true) catch |e| return c.sayIn(conv, std.fmt.allocPrint(a, "Not undone: {s}.", .{snapshots_mod.whyNot(e)}) catch "Not undone.");
         if (!got.done) return c.sayIn(conv, got.text);
         c.undoneThere(a, got, .{ .chat = chat, .msg = message_id });
         const place: Place = .{ .name = conv, .chat = chat, .thread = thread };
@@ -6599,7 +6599,7 @@ pub const Core = struct {
     fn deskUndo(c: *Core, a: std.mem.Allocator, found: deskwin.History.Found, data: []const u8) !appserver.Answer {
         const key = if (c.log.key) |*k| k else return deskSaid(a, "That button is out of date.");
         const rid = undo_mod.check(key, data) orelse return deskSaid(a, "That button is out of date.");
-        const got = c.undoRun(a, found.conv, rid, true) catch |e| return deskSaid(a, try std.fmt.allocPrint(a, "Not undone: {s}.", .{@errorName(e)}));
+        const got = c.undoRun(a, found.conv, rid, true) catch |e| return deskSaid(a, try std.fmt.allocPrint(a, "Not undone: {s}.", .{snapshots_mod.whyNot(e)}));
         if (!got.done) return deskSaid(a, got.text);
         c.undoneThere(a, got, null);
         return if (got.did == .before) deskSaid(a, got.text) else .{ .body = "{\"ok\":true}" };
@@ -6815,7 +6815,7 @@ pub const Core = struct {
     /// run with changes in this conversation.
     fn undoCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
         const rid: ?u64 = if (rest.len == 0) null else std.fmt.parseInt(u64, rest, 10) catch return "Use /undo, or /undo RUN with a run's number (its message's Undo, or /undo RUN in the terminal, names it).";
-        const got = try c.undoRun(a, conv, rid, false);
+        const got = c.undoRun(a, conv, rid, false) catch |e| return std.fmt.allocPrint(a, "Not undone: {s}.", .{snapshots_mod.whyNot(e)});
         c.undoneThere(a, got, null);
         return got.text;
     }
@@ -22165,7 +22165,7 @@ pub const Core = struct {
         const got = c.snaps.take(a, src, .{ .when = .hand, .label = label, .must_exist = true }) catch |e| return switch (e) {
             error.NoSuchFolder => if (std.mem.startsWith(u8, src.name, "env:")) std.fmt.allocPrint(a, "No environment {s}.", .{src.name["env:".len..]}) else std.fmt.allocPrint(a, "No folder {s} in the workspace.", .{folder}),
             error.LinkOnTheWay => std.fmt.allocPrint(a, "No snapshot of {s}: it is a symbolic link.", .{src.name}),
-            else => std.fmt.allocPrint(a, "No snapshot of {s}: {s}.", .{ src.name, @errorName(e) }),
+            else => std.fmt.allocPrint(a, "No snapshot of {s}: {s}.", .{ src.name, snapshots_mod.whyNot(e) }),
         };
         if (got.refused) |why| return std.fmt.allocPrint(a, "No snapshot of {s}: {s}.", .{ src.name, why });
         _ = c.snaps.prune(a, c.folderRoles()) catch {};
@@ -22229,7 +22229,7 @@ pub const Core = struct {
             error.CannotUndo => std.fmt.allocPrint(a, "Not restored: {s} is too big to snapshot first, so a restore could not be undone.", .{src.name}),
             error.LinkOnTheWay => std.fmt.allocPrint(a, "Not restored: {s} is a symbolic link.", .{src.name}),
             error.NotMountedThen => std.fmt.allocPrint(a, "Not restored: {s} was not mounted when snapshot {d} was taken; a restore would delete the files on it.", .{ src.name, fi.id }),
-            else => std.fmt.allocPrint(a, "Not restored: {s}.", .{@errorName(e)}),
+            else => std.fmt.allocPrint(a, "Not restored: {s}.", .{snapshots_mod.whyNot(e)}),
         };
         _ = c.snaps.prune(a, c.folderRoles()) catch {};
         // (it may have brought an undone run's changes back)
@@ -54502,7 +54502,7 @@ const Helpers = struct {
             }
             const versions = agents.versionTexts(c.io, a, c.paths.agents_state, name) catch &.{};
             if (versions.len == 0) return c.sayIn(conv, "Nothing to put back: no earlier version is kept.");
-            c.defs.save(name, versions[versions.len - 1]) catch |e| return c.sayIn(conv, std.fmt.allocPrint(a, "Not undone: {s}.", .{@errorName(e)}) catch "Not undone.");
+            c.defs.save(name, versions[versions.len - 1]) catch |e| return c.sayIn(conv, std.fmt.allocPrint(a, "Not undone: {s}.", .{snapshots_mod.whyNot(e)}) catch "Not undone.");
             break :blk if (std.mem.eql(u8, kind, "retired")) std.fmt.allocPrint(a, "Undone: {s} is back.", .{name}) catch "Undone." else std.fmt.allocPrint(a, "Undone: {s} is as it was.", .{name}) catch "Undone.";
         };
         util.writeReplace(c.io, rec_path, kept.items) catch {};

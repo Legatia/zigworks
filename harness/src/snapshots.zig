@@ -367,7 +367,7 @@ pub const Store = struct {
             };
             const abs = try std.fs.path.join(arena, &.{ src.path, try native(arena, ff.path) });
             const stored = s.storeObject(arena, abs) catch |e| switch (e) {
-                error.OutOfMemory, error.NoSpaceLeft => return e,
+                error.OutOfMemory, error.NoSpaceLeft, error.DiskQuota => return e,
                 // gone or unreadable since the walk: not kept, and named
                 else => {
                     try found.skipped.append(arena, .{ .path = ff.path, .why = "unreadable" });
@@ -1858,8 +1858,13 @@ fn isLink(io: Io, p: []const u8) bool {
     return st.kind == .sym_link;
 }
 
+test "a_full_disk_is_told_in_words" {
+    try std.testing.expectEqualStrings("the disk is full", whyNot(error.NoSpaceLeft));
+    try std.testing.expectEqualStrings("the disk is full", whyNot(error.DiskQuota));
+}
+
 /// Why a file could not be put back, in words for the owner.
-fn whyNot(e: anyerror) []const u8 {
+pub fn whyNot(e: anyerror) []const u8 {
     return switch (e) {
         error.LinkOnTheWay => "a symbolic link on the way",
         error.NotAFolder => "a file is where a folder should be",
@@ -1867,6 +1872,7 @@ fn whyNot(e: anyerror) []const u8 {
         error.NewDrive => "on a drive the snapshot has no files of",
         error.NotAFile => "not a file",
         error.AccessDenied, error.PermissionDenied, error.FileBusy => "in use or not allowed",
+        error.NoSpaceLeft, error.DiskQuota => "the disk is full",
         else => @errorName(e),
     };
 }
