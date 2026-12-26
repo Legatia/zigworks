@@ -2676,14 +2676,14 @@ test "undo_where_a_file_became_a_folder_or_a_folder_a_file" {
     try t.expectEqualStrings("2", try f.get("plans/deep/two.md"));
 }
 
-/// The end of the path a drive is mounted at, in `testPlace`; "" for none.
+/// The name of the folder a drive is mounted at, in `testPlace`; "" for none.
 threadlocal var test_drive: []const u8 = "";
 
 fn testPlace(io: Io, p: []const u8, up: usize) ?Place {
     _ = Io.Dir.cwd().statFile(io, p, .{}) catch return .missing;
     var over = p;
     for (0..up) |_| {
-        if (test_drive.len > 0 and std.mem.endsWith(u8, over, test_drive)) return .mounted;
+        if (std.mem.eql(u8, std.fs.path.basename(over), test_drive)) return .mounted;
         over = std.fs.path.dirname(over) orelse break;
     }
     return .plain;
@@ -2721,7 +2721,7 @@ test "undo_leaves_the_files_of_a_drive_mounted_during_the_run" {
         if (there) try f.tmp.dir.createDirPath(t.io, "src");
         const before = try runSnap(&f, .before, 41, 0);
         try f.put("photos/one.jpg", "the owner's");
-        test_drive = "/src";
+        test_drive = "src";
         _ = try runSnap(&f, .after, 41, 0);
         const u = try f.store.undo(a, 41, f.root, null);
         try t.expectEqualStrings("it was not mounted before the run", u.folders[0].refused orelse "");
@@ -2743,7 +2743,7 @@ test "undo_leaves_the_files_of_a_drive_mounted_inside_the_folder" {
     try f.put("a.md", "2");
     try f.put("made/b.md", "by the run");
     try f.put("usb/photos/one.jpg", "the owner's");
-    test_drive = "/usb";
+    test_drive = "usb";
     const after = try runSnap(&f, .after, 41, 0);
     const u = try f.store.undo(a, 41, f.root, null);
     try t.expectEqual(1, u.folders[0].failed.len);
@@ -2770,7 +2770,7 @@ test "undo_writes_nothing_where_a_drive_was_that_is_gone" {
     f.store.place_of = testPlace;
     defer test_drive = "";
     try f.put("one.jpg", "the owner's");
-    test_drive = "/src";
+    test_drive = "src";
     _ = try runSnap(&f, .before, 41, 0);
     try f.tmp.dir.deleteFile(t.io, "src/one.jpg");
     test_drive = "";
