@@ -220,7 +220,10 @@ is open again.
   or a made-up character." ticked first, and stays in `avatars/NAME/`).
   A one-line field is saved when you leave it or press Enter; Escape
   drops the edit and saves nothing. One harness refused stays in its
-  field, with Escape as with Close. Your own words are several lines, so
+  field, with Escape as with Close. No field cuts what is typed or
+  pasted: over 40 letters the limit is said under the name and how it
+  addresses you, and harness's own answer comes with the refusal. Your
+  own words are several lines, so
   they have **Save words**, and Settings stays open over words that are
   not saved until you save or discard them; closed while they are being
   saved, it closes once harness has taken them. After a reload of the

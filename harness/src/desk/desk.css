@@ -798,6 +798,8 @@ html.modal.gutter { scrollbar-gutter: stable; }
 /* a field the keyboard comes to shows with the room under it; the words with their buttons */
 .setting > input, .setting > select { scroll-margin-bottom: var(--said); }
 .dlg textarea { scroll-margin-bottom: 64px; }
+/* (a pasted book: see oneWay) */
+#whoWords.long { unicode-bidi: isolate; }
 .outcome.ok, .outcome.todo { font: 600 12px/18px var(--display); letter-spacing: 0.04em; color: var(--cyan); }
 .outcome.todo { color: var(--magenta); }
 /* (on a field's edge the tag's ground is the dialog's above the line and the field's under it) */

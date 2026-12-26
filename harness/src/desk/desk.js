@@ -4464,7 +4464,9 @@ function lookAgain() {
   const view = unseen.size && open && !document.hidden && paneView();
   for (const [id, u] of unseen) {
     const p = $(id);
-    if (!p || p.hidden || !p.classList.contains("bad")) {
+    // (or its setting isn't there any more, and the owner is where it was)
+    const gone = view && p && p.closest("[hidden]");
+    if (!p || p.hidden || !p.classList.contains("bad") || (gone && !gone.classList.contains("pane"))) {
       unseen.delete(id);
       continue;
     }
@@ -4896,10 +4898,25 @@ function fill(input, value) {
     if (whole) input.select();
   }
   filled.set(input, input.value);
+  gauge(input);
 }
 
-/** A value longer than its field is cut with an ellipsis; its tooltip then holds it whole. */
-const cutTitle = (input) => { input.title = document.activeElement !== input && input.scrollWidth > input.clientWidth + 1 ? input.value : ""; };
+/** A value longer than its field is cut with an ellipsis; its tooltip then holds it whole (of a pasted book the beginning). */
+const cutTitle = (input) => {
+  const v = input.value;
+  input.title = document.activeElement !== input && input.scrollWidth > input.clientWidth + 1 ? (v.length > 1000 ? v.slice(0, 999) + "…" : v) : "";
+};
+
+// The most letters harness takes in a field, counted as it counts them (an
+// emoji is one). No field cuts what is typed or pasted: the hint says the
+// most while there are more, and harness's own answer comes with the refusal.
+const most = { whoName: 40, whoAddress: 40 };
+function gauge(input) {
+  const n = most[input.id];
+  if (!n) return;
+  const v = input.value.trim();
+  $(input.id + "Hint").hidden = v.length <= n || (v.length <= 2 * n && [...v].length <= n);
+}
 
 /** The refused value of the field `id`, and what is said of it at `at`, are no longer to be corrected: another value takes its place. (Not while the owner is in the field.) */
 function dropRefused(id, at) {
@@ -5006,6 +5023,7 @@ function savedOnChange(id, at, now, send) {
     if (going !== null) input.value = going;
     else tell(at, "");
     filled.set(input, input.value);
+    gauge(input);
   });
 }
 
@@ -5351,6 +5369,7 @@ function renderWho() {
   // (typed in this tab before the page was loaded anew: they stand as not saved, unless harness has them by now)
   if (ownBack !== null && S.data) {
     if (ownBack.trim() !== (w.words || "").trim()) {
+      oneWay(ownBack.length);
       field.value = ownBack;
       wordsPut = w.words || "";
     }
@@ -5374,20 +5393,10 @@ for (const [id, at, key, has] of whoFields) {
     if (has === "own_name") S.who.name = v || ((S.who.choices || []).find((c) => c.id === S.who.id) || {}).name || "";
   }));
 }
-// a name as long as it may be: the limit is said under it from the first
-// letter that doesn't go in, however the field got full, until there is room
-for (const id of ["whoName", "whoAddress"]) {
-  const input = $(id);
-  const hint = $(id + "Hint");
-  const room = () => input.maxLength - input.value.length + input.selectionEnd - input.selectionStart;
-  const goesIn = (text, left) => { hint.hidden = text.replace(/[\r\n]/g, "").length <= left; };
-  // (letters being composed are cut to the room there was once they are done; a correction stands for letters that are there)
-  let composed = 0;
-  input.addEventListener("beforeinput", (e) => { if (e.data && !e.isComposing && e.inputType !== "insertReplacementText") goesIn(e.data, room()); });
-  input.addEventListener("compositionstart", () => { composed = room(); });
-  input.addEventListener("compositionend", (e) => goesIn(e.data, composed));
-  input.addEventListener("input", () => { if (input.value.length < input.maxLength) hint.hidden = true; });
-  input.addEventListener("blur", () => { hint.hidden = true; });
+for (const id of Object.keys(most)) {
+  // (letters being composed are counted once they are done)
+  $(id).addEventListener("input", (e) => { if (!e.isComposing) gauge($(id)); });
+  $(id).addEventListener("compositionend", () => gauge($(id)));
 }
 
 /** Another personality answers; its portrait comes with it, where that portrait is installed (bringPortrait). */
@@ -5515,7 +5524,13 @@ function wordsSaid() {
   p.classList.add("todo");
 }
 
+// Each paragraph has its own direction. A browser finds it anew for every
+// line, which takes seconds for a pasted book: more than 100,000 letters have
+// the direction of the first one.
+const oneWay = (letters) => $("whoWords").classList.toggle("long", letters > 100000);
+$("whoWords").addEventListener("beforeinput", (e) => { if (e.data && e.data.length > 1000) oneWay($("whoWords").value.length + e.data.length); });
 $("whoWords").addEventListener("input", () => {
+  oneWay($("whoWords").value.length);
   wordsAsked = false;
   wordsBtn();
   wordsSaid();
@@ -5797,10 +5812,13 @@ function renderConnectors() {
   const on = all.filter((c) => c.state !== "off").length - todo;
   putParts($("connCount"), all.length === 0 ? [] : [all.length + (all.length === 1 ? " connector" : " connectors"), on + " connected"].concat(todo ? todo + " not signed in or without a token" : []));
   $("connCount").hidden = all.length === 0;
-  const q = $("connFind").value.trim().toLowerCase();
+  const words = [...new Set($("connFind").value.trim().toLowerCase().split(/\s+/))];
   // the connected first, each state's by title
   // (each word by itself: "google cloud" finds Google's Cloud SQL)
-  const shown = all.filter((c) => q.split(/\s+/).every((w) => (c.name + " " + c.title + " " + c.about).toLowerCase().includes(w)));
+  const shown = all.filter((c) => {
+    const said = (c.name + " " + c.title + " " + c.about).toLowerCase();
+    return words.every((w) => said.includes(w));
+  });
   shown.sort((x, y) => (x.state === "off") - (y.state === "off") || x.title.localeCompare(y.title, "en", { sensitivity: "base", numeric: true }));
   for (const c of shown) {
     const [said, how] = connStates[c.state] || connStates.off;
@@ -6521,7 +6539,7 @@ function gateUploads() {
   // the photo of a portrait that is there is lost with an upload: said before it
   const there = (S.settings.avatars || []).includes(name);
   const replaces = there && !!typed;
-  put($("upNameHint"), replaces ? typed + " is there already: Upload replaces it." : typed === "butler" ? "“butler” is the built-in portrait's name." : typed === "none" ? "“none” means no portrait." : "a-z, 0-9 and -." + (typed.length >= $("upName").maxLength ? " Up to 32 characters." : ""));
+  put($("upNameHint"), replaces ? typed + " is there already: Upload replaces it." : typed === "butler" ? "“butler” is the built-in portrait's name." : typed === "none" ? "“none” means no portrait." : "a-z, 0-9 and -." + (typed.length > 32 ? " Up to 32 characters." : ""));
   $("upNameHint").classList.toggle("bad", refused);
   $("upNameHint").classList.toggle("there", replaces);
   const photo = (id) => ($(id).files.length === 1 ? "" : "a photo");
