@@ -19,10 +19,12 @@ A post is a line of kind `send`: `to`, `event` (`sent`, `refused`,
 and the item a post that did not get through is kept as. A definition
 saved or removed is a line of kind `agent`: `saved` (`name`, `by`,
 `agent`, `item`, `widens`, `sha256` of the new file) or `removed`
-(`name`, `by`). Inbox items are lines of kind `inbox`: `open` (`item`,
-`type`, `conversation`, `rid`, `title`), `shown`, `answered` (`item`,
-`key`, `via`, the size of its text), `expired`, `void`, `withdrawn`,
-`done`, `remind`; gate lines name the item ("allowed once by the owner
+(`name`, `by`). A `model` line has the `provider` and its `model`. Inbox
+items are lines of kind `inbox`, each with the `item` and its `title`:
+`open` (`type`, `conversation`, `rid`), `shown`, `answered` (`key`, `via`,
+`answer` in words, as "allowed once" or "denied with your reason", and the
+size of a text typed for it), `expired`, `void`, `withdrawn`, `done`; and
+`remind`; gate lines name the item ("allowed once by the owner
 (item 41)"). Triggers are lines of kind `trigger` (`name`, `event`):
 `poll` (status, bytes, new, queued, why), `check` (events, yes, tokens),
 `start` (the run, event ids), `done`, `dropped`, `paused`, `resumed`,

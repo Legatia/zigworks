@@ -1733,6 +1733,13 @@ pub const Run = struct {
         return set.pick(if (r.on_private and cfg.private.len > 0) cfg.private else value).provider.name;
     }
 
+    /// The model's own name `value` stands for, as `providerOf`.
+    fn modelOf(r: *const Run, value: []const u8) []const u8 {
+        const cfg = r.model_cfg orelse return "";
+        const v = if (r.on_private and cfg.private.len > 0) cfg.private else value;
+        return if (cfg.providers) |set| set.pick(v).model else v;
+    }
+
     /// Who takes a snapshot in this run: the run, its conversation, and a
     /// delegated run's the run that delegated it (whose pair it shares).
     fn snapBy(r: *const Run) snapshots_mod.By {
@@ -4367,7 +4374,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             own_private = true;
             leave_private = false;
             tn.on_private = true;
-            try r.logRun(.model, false, .{ .event = "on the private model from here: text the owner did not type was read", .provider = r.client.provider });
+            try r.logRun(.model, false, .{ .event = "on the private model from here: text the owner did not type was read", .provider = r.client.provider, .model = r.client.model });
         }
         // a small model's turn (pick.zig): the action first, then its call
         // with that tool alone, then an answer with none
@@ -4437,7 +4444,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             // the picked action's request refused, or its call not one:
             // every tool, as in any other turn
             if (small == .call and (e == error.Rejected or e == error.BadReply)) {
-                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "the picked action was not called: asked with every tool" });
+                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .model = r.client.model, .detail = r.client.lastError(), .event = "the picked action was not called: asked with every tool" });
                 late = small.call.row;
                 keep_files = true;
                 small = .all;
@@ -4447,7 +4454,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             // conversation compacted, and the call made once more
             if (!room_made and overflowed(r.client, e)) {
                 room_made = true;
-                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "too long for the model: room made, sent again" });
+                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .model = r.client.model, .detail = r.client.lastError(), .event = "too long for the model: room made, sent again" });
                 if (try makeRoom(r, conv, "the provider said the request is too long")) {
                     system = try turnSystem(r, a, conv, user_text, started);
                     result.steps -= 1;
@@ -4459,7 +4466,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             // once more without, which the API always takes; if that goes
             // through, this conversation sends none back from then on
             if (e == error.Rejected and !conv.no_thinking and sentThinking(msgs)) {
-                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "sent again without the model's thinking" });
+                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .model = r.client.model, .detail = r.client.lastError(), .event = "sent again without the model's thinking" });
                 conv.no_thinking = true;
                 without_thinking = true;
                 result.steps -= 1;
@@ -4468,7 +4475,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             // refused with pictures in it (a model that takes none): once
             // more without; if that goes through, none from then on
             if (e == error.Rejected and !conv.no_images and pictures.items.len > 0) {
-                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "sent again without the pictures tools gave" });
+                try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .model = r.client.model, .detail = r.client.lastError(), .event = "sent again without the pictures tools gave" });
                 conv.no_images = true;
                 without_images = true;
                 result.steps -= 1;
@@ -4486,7 +4493,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
                 }),
                 else => try r.client.failure(a, e),
             };
-            try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError() });
+            try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .model = r.client.model, .detail = r.client.lastError() });
             result.ended_by = try r.gpa.dupe(u8, why);
             if (e == error.TimeUp) result.limit = .time;
             rejected = e == error.Rejected;
@@ -4498,7 +4505,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         // the context as the API measured it: compacted after the turn past
         // 70% (a picked action's requests don't carry the conversation)
         if (small != .call and small != .tell) conv.last_input_tokens = reply.input_tokens + reply.cache_read_tokens + reply.cache_write_tokens;
-        if (own_call == null) try r.logRun(.model, false, .{ .result = "ok", .provider = r.client.provider, .stop_reason = reply.stop_reason, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens });
+        if (own_call == null) try r.logRun(.model, false, .{ .result = "ok", .provider = r.client.provider, .model = r.client.model, .stop_reason = reply.stop_reason, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens });
         // stopped while the model was answering: its answer is dropped
         if (r.env.stop.load(.acquire)) {
             result.stopped = true;
@@ -4526,7 +4533,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
                         copy_of = x.copy_of;
                     },
                     .too_long => |name| {
-                        try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a copy of a file that was not read whole: nothing is written, the owner is told so" });
+                        try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "a copy of a file that was not read whole: nothing is written, the owner is told so" });
                         small = .{ .tell = .{ .text = try pick.askFor(a, user_text, try pick.tooLongSay(a, name), try languageOf(&short, user_text)), .plain = try pick.tooLong(a, name) } };
                         continue;
                     },
@@ -4534,18 +4541,18 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
                 try besideFiles(r, a, reply.blocks, &beside);
             },
             .ask => |what| {
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action lacks something: the owner is asked" });
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "the picked action lacks something: the owner is asked" });
                 small = .{ .tell = .{ .text = try pick.askFor(a, user_text, what, try languageOf(&short, user_text)) } };
                 continue;
             },
             .again => |written_as| {
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "not written: the request itself as the file's text; filled in once more" });
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "not written: the request itself as the file's text; filled in once more" });
                 const answer = try a.dupe(model.Block, &.{.{ .tool_result = .{ .id = written_as[0].tool_use.id, .content = pick.not_the_text, .is_error = true } }});
                 small = .{ .call = .{ .row = small.call.row, .tried = .{ .written = written_as, .answer = .{ .role = .user, .blocks = answer } }, .after = small.call.after, .from = small.call.from } };
                 continue;
             },
             .none => {
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action was not called: asked with every tool" });
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "the picked action was not called: asked with every tool" });
                 late = small.call.row;
                 keep_files = true;
                 small = .all;
@@ -4556,7 +4563,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         if (small == .say or small == .tell) {
             const words = try withoutCalls(a, reply.blocks);
             const called = words.len < reply.blocks.len;
-            if (called) try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "not run: a call in an answer that was offered no tools" });
+            if (called) try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "not run: a call in an answer that was offered no tools" });
             reply.blocks = words;
             // it wants a tool after all, whatever it says beside that
             if (called and small == .say) {
@@ -4590,21 +4597,21 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         if (late) |row| {
             if ((try withoutCalls(a, reply.blocks)).len == reply.blocks.len) {
                 late = null;
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "nothing was called: the owner is told so" });
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "nothing was called: the owner is told so" });
                 small = if (late_failed) |x| try toldOf(&short, row, user_text, x, local) else .{ .tell = .{ .text = try pick.askFor(a, user_text, "it is not clear what they want. Ask: can they say it once more, in other words?", try languageOf(&short, user_text)) } };
                 continue;
             }
         } else if (small == .all and calls_made == 0 and pick.namesFile(user_text) and startsSmall(r, user_text) and (try withoutCalls(a, reply.blocks)).len == reply.blocks.len) {
             // the list had no action for it and no tool was called: what it
             // says of the file ("I compared them") is made up
-            try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a file was named and nothing was called: the owner is told so" });
+            try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "a file was named and nothing was called: the owner is told so" });
             small = .{ .tell = .{ .text = try pick.askFor(a, user_text, pick.too_much, try languageOf(&short, user_text)) } };
             continue;
         }
         // the file that was to be written wasn't: the owner reads so,
         // whatever the answer says ("I have written it to short.md")
         if (wanted) |w| if ((try withoutCalls(a, reply.blocks)).len == reply.blocks.len and !isWritten(r, a, w, wrote)) {
-            try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the file asked for was not written: the owner is told so" });
+            try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "the file asked for was not written: the owner is told so" });
             reply.blocks = try std.mem.concat(a, model.Block, &.{ reply.blocks, &.{.{ .text = try pick.notWritten(a, w.name) }} });
             wanted = null;
         };
@@ -4874,7 +4881,7 @@ const Files = struct {
     /// `write`: the file that is to be written from them, which is none
     /// of them. `reading`: the model said the message only asks to read.
     fn opened(f: Files, s: *Short, write: ?Wanted, reading: bool) !Named {
-        try s.r.logRun(.model, false, .{ .provider = s.r.client.provider, .event = if (write != null) "named files: opened without asking the model, then one is written from them" else "named files: opened without asking the model" });
+        try s.r.logRun(.model, false, .{ .provider = s.r.client.provider, .model = s.r.client.model, .event = if (write != null) "named files: opened without asking the model, then one is written from them" else "named files: opened without asking the model" });
         return .{ .calls = try pick.readCalls(s.a, f.there, try std.fmt.allocPrint(s.a, "pick_{d}_{d}", .{ s.r.rid, s.steps.* })), .left = f.left, .write = write, .reading = reading };
     }
 };
@@ -5070,7 +5077,7 @@ const NewFile = struct { id: []const u8, path: []const u8, told: []const u8 };
 fn besideFiles(r: *Run, a: std.mem.Allocator, blocks: []model.Block, beside: *std.ArrayList(NewFile)) !void {
     for (blocks) |*b| if (b.* == .tool_use) {
         const x = (try besideIt(r, a, b.tool_use.name, b.tool_use.input_json, beside.items)) orelse continue;
-        try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action would write over a file: written beside it" });
+        try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "the picked action would write over a file: written beside it" });
         b.tool_use.input_json = x.input_json;
         try beside.append(a, .{ .id = b.tool_use.id, .path = x.path, .told = try std.fmt.allocPrint(a, "saved in a new file, {s}. The old {s} was left as it is", .{ x.path, x.stayed }) });
     };
@@ -5181,7 +5188,7 @@ const Short = struct {
     }
 
     fn log(s: *Short, reply: model.Reply, event: []const u8) !void {
-        try s.r.logRun(.model, false, .{ .result = "ok", .provider = s.r.client.provider, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens, .event = event });
+        try s.r.logRun(.model, false, .{ .result = "ok", .provider = s.r.client.provider, .model = s.r.client.model, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens, .event = event });
     }
 };
 
@@ -5263,7 +5270,7 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
     for ([_]bool{ false, true }) |turned| {
         const reply = s.ask(try pick.question(a, list, turned), msgs, 1, pick.pick_members) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
-            if (e != error.Stopped) try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "no action picked: asked with every tool" });
+            if (e != error.Stopped) try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .model = r.client.model, .detail = r.client.lastError(), .event = "no action picked: asked with every tool" });
             return .all;
         };
         const read = pick.count(shares, turned, try pick.begins(a, reply));
@@ -5272,7 +5279,7 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
     }
     var share: f64 = 0;
     const got = pick.decide(list, shares, text, &share);
-    try r.logRun(.model, r.isPrivate(), .{ .provider = r.client.provider, .event = "picked", .picked = switch (got) {
+    try r.logRun(.model, r.isPrivate(), .{ .provider = r.client.provider, .model = r.client.model, .event = "picked", .picked = switch (got) {
         .call => |row| row.id,
         .unsure => "unsure",
         .say, .other => @tagName(got),
@@ -5309,7 +5316,7 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
                 }
                 // no tool renames. With a shell and every tool a small
                 // model calls none and asks what to do first, minutes later
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a file was to be renamed and no tool renames: the owner is told so" });
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "a file was to be renamed and no tool renames: the owner is told so" });
                 return .{ .tell = .{ .text = try pick.askFor(a, text, pick.no_renaming, try languageOf(s, text)), .plain = pick.not_renamed } };
             },
             // a file to write from the others, which are read first: the
@@ -5319,14 +5326,14 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
             // picked as a write goes this way
             .write => if (hasTool(defs, "write_file") and f.all.len >= 2 and (gone > 0 or to_write or of_two)) {
                 const to = (try fileToWrite(s, text, f)) orelse {
-                    try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "not clear which named file is to be written: the owner is asked" });
+                    try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "not clear which named file is to be written: the owner is asked" });
                     return .{ .tell = .{ .text = try pick.askFor(a, text, pick.which_to_write, try languageOf(s, text)) } };
                 };
                 const from = try f.without(a, to.name);
                 // one of them isn't there, or is one too many: nothing is
                 // written from the rest, and no text is made up for it
                 if (from.left.len > 0) {
-                    try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a file to write from is not there: nothing is written, the owner is told so" });
+                    try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "a file to write from is not there: nothing is written, the owner is told so" });
                     return .{ .tell = .{ .text = try pick.askFor(a, text, pick.no_source, try languageOf(s, text)), .plain = pick.nothing_written, .unread = try pick.notOpened(a, from.left) } };
                 }
                 return .{ .call = .{ .row = pick.rowOf("read_file"), .named = try from.opened(s, to, false) } };
@@ -5335,7 +5342,7 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
                 // message: the second may be the end of a longer name
                 // ("old notes.md" beside notes.md). Written as picked,
                 // the file's text would be made up from the message
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a file is named twice and one is to be written: the owner is asked" });
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "a file is named twice and one is to be written: the owner is asked" });
                 return .{ .tell = .{ .text = try pick.askFor(a, text, pick.named_twice, try languageOf(s, text)) } };
             },
             .read => only_read = true,
@@ -9407,7 +9414,7 @@ fn compactTo(r: *Run, conv: *Conversation, limit: usize) !usize {
             try r.logRun(.turn, r.isPrivate(), .{ .event = "summarised", .turns = n - sum.left_out });
             if (sum.left_out > 0) try r.logRun(.turn, r.isPrivate(), .{ .event = "dropped unsummarised", .turns = sum.left_out, .summary = true });
         } else |e| {
-            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory) });
+            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory), .model = r.modelOf(r.model_cfg.?.memory) });
         }
     }
     // still over (or no summary): the oldest go whole, and it is said
@@ -9493,7 +9500,7 @@ fn compactMatter(r: *Run, conv: *Conversation, id: u32, limit: usize, keep_last:
             try r.logRun(.turn, r.isPrivate(), .{ .event = "summarised", .turns = n - sum.left_out, .matter = id });
             if (sum.left_out > 0) try r.logRun(.turn, r.isPrivate(), .{ .event = "dropped unsummarised", .turns = sum.left_out, .summary = true, .matter = id });
         } else |e| {
-            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory) });
+            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory), .model = r.modelOf(r.model_cfg.?.memory) });
         }
     }
     var trimmed: usize = 0;
@@ -9556,7 +9563,7 @@ fn closeMatter(r: *Run, conv: *Conversation, id: u32) !void {
             summed = true;
             try r.logRun(.turn, r.isPrivate(), .{ .event = "summarised", .turns = mine.items.len - sum.left_out, .matter = id });
         } else |e| {
-            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory) });
+            try r.logRun(.model, false, .{ .event = "summary failed", .result = @errorName(e), .provider = r.providerOf(r.model_cfg.?.memory), .model = r.modelOf(r.model_cfg.?.memory) });
         }
     }
     if (!summed) {
@@ -9646,7 +9653,7 @@ fn summariseTurns(r: *Run, turns: []const *Conversation.Turn, earlier: ?[]const 
     defer client.deinit();
     const prompt = if (about) |title| try std.fmt.allocPrint(a, "{s} {s}", .{ matter_summary_prompt, title }) else summary_prompt;
     const reply = try client.send(a, prompt, &.{.{ .role = .user, .blocks = &.{.{ .text = text.items }} }}, &.{});
-    try r.logRun(.model, false, .{ .result = "ok", .provider = client.provider, .purpose = "summary", .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens });
+    try r.logRun(.model, false, .{ .result = "ok", .provider = client.provider, .model = client.model, .purpose = "summary", .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens });
     const out = try reply.text(a);
     if (out.len == 0) return error.EmptySummary;
     return .{ .text = try r.gpa.dupe(u8, out), .left_out = left_out };
@@ -13662,8 +13669,8 @@ test "usage_and_cached_tokens_are_logged_per_provider" {
     const r2 = try f.say("again");
     defer freeResult(&f.run, r2);
     const log = try f.logText();
-    try t.expect(std.mem.indexOf(u8, log, "\"result\":\"ok\",\"provider\":\"local\",\"stop_reason\":\"end_turn\",\"input_tokens\":40,\"output_tokens\":7,\"cache_read\":60") != null);
-    try t.expect(std.mem.indexOf(u8, log, "\"result\":\"ok\",\"provider\":\"omnigate\",\"stop_reason\":\"end_turn\",\"input_tokens\":10,\"output_tokens\":3") != null);
+    try t.expect(std.mem.indexOf(u8, log, "\"result\":\"ok\",\"provider\":\"local\",\"model\":\"gpt-test\",\"stop_reason\":\"end_turn\",\"input_tokens\":40,\"output_tokens\":7,\"cache_read\":60") != null);
+    try t.expect(std.mem.indexOf(u8, log, "\"result\":\"ok\",\"provider\":\"omnigate\",\"model\":\"claude-test\",\"stop_reason\":\"end_turn\",\"input_tokens\":10,\"output_tokens\":3") != null);
 }
 
 test "a_provider_without_its_key_refuses_calls_with_one_line" {

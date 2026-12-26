@@ -883,45 +883,51 @@ pub fn outcome(a: std.mem.Allocator, it: *const Item, zone: zones.Zone) ![]const
     const ans = it.answer orelse return "open";
     var cb: [5]u8 = undefined;
     const hm = clock(&cb, ans.at, zone);
-    const eql = std.mem.eql;
-    const key = ans.key orelse "";
-    const has_text = if (ans.text) |x| x.len > 0 else (it.hidden != null and it.hidden.?.answer != null);
     return switch (it.status) {
         .open => "open",
-        .expired => if (eql(u8, it.kind, "approval")) "no answer in time; not allowed." else "no answer in time.",
+        .expired => if (std.mem.eql(u8, it.kind, "approval")) "no answer in time; not allowed." else "no answer in time.",
         .void => if (whyClosed(it, "it could not be shown")) |why| std.fmt.allocPrint(a, "cancelled: {s}.", .{why}) else "cancelled.",
         .withdrawn => if (whyClosed(it, "its run stopped")) |why| std.fmt.allocPrint(a, "withdrawn: {s}.", .{why}) else "withdrawn.",
         .done => std.fmt.allocPrint(a, "delivered, {s}", .{hm}),
-        .answered => blk: {
-            if (eql(u8, it.kind, "approval")) {
-                if (eql(u8, key, "once")) break :blk std.fmt.allocPrint(a, "allowed once, {s}", .{hm});
-                if (eql(u8, key, "day")) break :blk std.fmt.allocPrint(a, "allowed for 24 h, {s}", .{hm});
-                if (eql(u8, key, "always")) break :blk std.fmt.allocPrint(a, "allowed always (a line in rules), {s}", .{hm});
-                break :blk std.fmt.allocPrint(a, "denied{s}, {s}", .{ if (has_text) " with your reason" else "", hm });
-            }
-            if (eql(u8, key, "text")) break :blk std.fmt.allocPrint(a, "answered in words, {s}", .{hm});
-            // nobody on it in time: harness tapped its yes itself
-            if (ans.via == .fallback) if (it.choiceLabel(key)) |label| {
-                const said = try a.dupe(u8, label);
-                if (said.len > 0) said[0] = std.ascii.toLower(said[0]);
-                break :blk std.fmt.allocPrint(a, "{s} (no one answered: harness did it), {s}", .{ said, hm });
-            };
-            // a plain kind's outcome is its button's own words
-            if (plain(it.kind)) if (it.choiceLabel(key)) |label| {
-                const said = try a.dupe(u8, label);
-                if (said.len > 0) said[0] = std.ascii.toLower(said[0]);
-                break :blk std.fmt.allocPrint(a, "{s}, {s}", .{ said, hm });
-            };
-            if (eql(u8, key, "use")) break :blk std.fmt.allocPrint(a, "{s}, {s}", .{ if (has_text) "replaced with your version" else "used as it is", hm });
-            if (eql(u8, key, "drop")) break :blk std.fmt.allocPrint(a, "dropped, {s}", .{hm});
-            if (eql(u8, key, "dismiss")) break :blk std.fmt.allocPrint(a, "dismissed, {s}", .{hm});
-            if (eql(u8, key, "allow")) break :blk std.fmt.allocPrint(a, "allowed for this {s} for 30 days, {s}", .{ whatRan(it), hm });
-            if (eql(u8, key, "again")) break :blk std.fmt.allocPrint(a, "sent again, {s}", .{hm});
-            if (eql(u8, key, "resume")) break :blk std.fmt.allocPrint(a, "resumed, {s}", .{hm});
-            if (eql(u8, key, "remove")) break :blk std.fmt.allocPrint(a, "removed, {s}", .{hm});
-            break :blk std.fmt.allocPrint(a, "answered: {s}, {s}", .{ it.choiceLabel(key) orelse key, hm });
-        },
+        .answered => std.fmt.allocPrint(a, "{s}, {s}", .{ try answered(a, it), hm }),
     };
+}
+
+/// What an answered item's answer was, in words starting small ("allowed
+/// once", "denied with your reason"): `outcome` without its time, and what
+/// the log's line of it says.
+pub fn answered(a: std.mem.Allocator, it: *const Item) ![]const u8 {
+    const eql = std.mem.eql;
+    const ans = it.answer orelse return "";
+    const key = ans.key orelse "";
+    const has_text = if (ans.text) |x| x.len > 0 else (it.hidden != null and it.hidden.?.answer != null);
+    if (eql(u8, it.kind, "approval")) {
+        if (eql(u8, key, "once")) return "allowed once";
+        if (eql(u8, key, "day")) return "allowed for 24 h";
+        if (eql(u8, key, "always")) return "allowed always (a line in rules)";
+        return if (has_text) "denied with your reason" else "denied";
+    }
+    if (eql(u8, key, "text")) return "answered in words";
+    // nobody on it in time: harness tapped its yes itself
+    if (ans.via == .fallback) if (it.choiceLabel(key)) |label| {
+        const said = try a.dupe(u8, label);
+        if (said.len > 0) said[0] = std.ascii.toLower(said[0]);
+        return std.fmt.allocPrint(a, "{s} (no one answered: harness did it)", .{said});
+    };
+    // a plain kind's outcome is its button's own words
+    if (plain(it.kind)) if (it.choiceLabel(key)) |label| {
+        const said = try a.dupe(u8, label);
+        if (said.len > 0) said[0] = std.ascii.toLower(said[0]);
+        return said;
+    };
+    if (eql(u8, key, "use")) return if (has_text) "replaced with your version" else "used as it is";
+    if (eql(u8, key, "drop")) return "dropped";
+    if (eql(u8, key, "dismiss")) return "dismissed";
+    if (eql(u8, key, "allow")) return std.fmt.allocPrint(a, "allowed for this {s} for 30 days", .{whatRan(it)});
+    if (eql(u8, key, "again")) return "sent again";
+    if (eql(u8, key, "resume")) return "resumed";
+    if (eql(u8, key, "remove")) return "removed";
+    return std.fmt.allocPrint(a, "answered: {s}", .{it.choiceLabel(key) orelse key});
 }
 
 /// What a press on a closed item is told, on a page and in a chat.
