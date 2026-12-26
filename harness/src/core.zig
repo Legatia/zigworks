@@ -33218,7 +33218,7 @@ test "an_undo_whose_own_snapshots_pushed_the_runs_out_is_undone_already_not_too_
     f.core.chatTurn("write a");
     const u = try undoButtonOf(&f, "Wrote a.");
     const shown = "Wrote a.\n\nChanged 1 file in notes/.";
-    const already = try std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{u.rid});
+    const already = try std.fmt.allocPrint(a, "Run {d} was undone before; its snapshots were pruned since.", .{u.rid});
     // two presses, the second from before the first one's edit
     f.core.handleCallbackText(42, 42, 0, u.msg, u.data, shown);
     try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: {s}\n\nUndid run {d}: removed notes/a.md.", .{ u.msg, shown, u.rid }));
@@ -33235,7 +33235,7 @@ test "an_undo_whose_own_snapshots_pushed_the_runs_out_is_undone_already_not_too_
     const restore = back[std.mem.indexOf(u8, back, "/restore notes ").?..std.mem.indexOf(u8, back, " takes the undo back.").?];
     try expectHas(try f.core.command(a, restore), "Restored notes to ");
     try t.expect(isIn(&f, notes, "a.md"));
-    try expectNot(try f.core.command(a, cmd), "undone already");
+    try expectNot(try f.core.command(a, cmd), "undone before");
 }
 
 test "a_secret_typed_into_a_snapshots_label_is_masked" {

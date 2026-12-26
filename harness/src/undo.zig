@@ -201,7 +201,7 @@ pub const Runs = struct {
         const all = for (r.list) |x| {
             if (x.rid == rid and rid != 0) break x.whole;
         } else return null;
-        if (all) return try std.fmt.allocPrint(a, already_text, .{rid});
+        if (all) return try std.fmt.allocPrint(a, "Run {d} was undone before; its snapshots were pruned since.", .{rid});
         if (res.already > 0) return null;
         return try std.fmt.allocPrint(a, "The rest of run {d} is too old to undo: its snapshots were pruned.", .{rid});
     }
@@ -381,7 +381,7 @@ test "a_run_undone_before_is_not_too_old_once_its_snapshots_are_gone" {
     try t.expectEqual(null, try r.said(a, 41, gone));
     r.note(41, true);
     r.note(42, false);
-    const already = "Run 41's changes are undone already.";
+    const already = "Run 41 was undone before; its snapshots were pruned since.";
     try t.expectEqualStrings(already, (try r.said(a, 41, gone)).?);
     try t.expectEqualStrings(already, (try r.said(a, 41, .{})).?);
     try t.expectEqualStrings(already, (try r.said(a, 41, .{ .found = true, .already = 1, .folders = &.{same}, .pruned = &.{"notes"} })).?);
@@ -393,7 +393,7 @@ test "a_run_undone_before_is_not_too_old_once_its_snapshots_are_gone" {
     try t.expectEqual(null, try r.said(a, 0, .{}));
     // the rest of it undone too; the oldest goes past 64
     r.note(42, true);
-    try t.expectEqualStrings("Run 42's changes are undone already.", (try r.said(a, 42, gone)).?);
+    try t.expectEqualStrings("Run 42 was undone before; its snapshots were pruned since.", (try r.said(a, 42, gone)).?);
     for (100..163) |n| r.note(n, true);
     try t.expectEqual(null, try r.said(a, 41, gone));
     try t.expect(try r.said(a, 42, gone) != null);
