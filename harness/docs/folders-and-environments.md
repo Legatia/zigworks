@@ -94,7 +94,8 @@ only if its size or modification time changed, or that time is within
 `/snapshots [FOLDER]` lists them (id, time, why, run, definition, who
 started it, files, changes, label). `/changes FOLDER ID` says which files
 were added, changed and removed since the snapshot before. `/restore
-FOLDER ID` puts the folder back: refused while a run is going, it takes a
+FOLDER ID` puts the folder back (the last word is the id, so a folder's
+name may have spaces: `/restore my notes 3`): refused while a run is going, it takes a
 snapshot first, writes back each file that differs (in place, never
 through a symbolic link), deletes files the snapshot doesn't have (files
 it skipped stay), and says what it wrote and deleted and the id that

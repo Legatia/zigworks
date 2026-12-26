@@ -21619,13 +21619,13 @@ pub const Core = struct {
         return std.fmt.allocPrint(a, "Snapshot {d} of {s}: {d} file{s}, {d} changed.", .{ got.id, src.name, got.files, if (got.files == 1) "" else "s", got.changed });
     }
 
-    /// FOLDER and ID of `/changes` and `/restore`.
+    /// FOLDER and ID of `/changes` and `/restore`: the last word is the id,
+    /// all before it the folder ("my notes 3").
     fn folderAndId(rest: []const u8) ?struct { folder: []const u8, id: u64 } {
-        var words = std.mem.tokenizeAny(u8, rest, " \t");
-        const folder = words.next() orelse return null;
-        const id = std.fmt.parseInt(u64, words.next() orelse return null, 10) catch return null;
-        if (words.next() != null) return null;
-        return .{ .folder = folder, .id = id };
+        const all = std.mem.trim(u8, rest, " \t\r\n");
+        const end = std.mem.lastIndexOfAny(u8, all, " \t") orelse return null;
+        const id = std.fmt.parseInt(u64, all[end + 1 ..], 10) catch return null;
+        return .{ .folder = std.mem.trim(u8, all[0..end], " \t"), .id = id };
     }
 
     /// `/changes FOLDER ID`: files added, changed and removed since the
@@ -33543,6 +33543,32 @@ test "snapshots_by_hand_changes_and_restore_from_the_chat" {
     try t.expectEqualStrings("No folder nosuch in the workspace.", try f.core.command(a, "/snapshot nosuch"));
     try t.expectEqualStrings("No snapshot 99 of notes.", try f.core.command(a, "/restore notes 99"));
     try t.expect(std.mem.startsWith(u8, try f.core.command(a, "/changes notes x"), "Use /changes FOLDER ID"));
+}
+
+test "a_folder_with_a_space_or_a_number_in_its_name_is_put_back_too" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    for ([_][]const u8{ "my notes", "2025 12" }) |name| {
+        const dir = try std.fs.path.join(a, &.{ f.core.workspace, name });
+        try Io.Dir.cwd().createDirPath(t.io, dir);
+        const a_md = try std.fs.path.join(a, &.{ dir, "a.md" });
+        for ([_][]const u8{ "one", "two!" }) |data| {
+            try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = a_md, .data = data });
+            _ = try f.core.snaps.take(a, (try f.core.snapSource(a, name)).src, .{ .when = .hand });
+        }
+        try t.expectEqualStrings("Since 1: changed a.md.", try f.core.command(a, try std.fmt.allocPrint(a, "/changes {s} 2", .{name})));
+        // what it says undoes it does
+        const said = try f.core.command(a, try std.fmt.allocPrint(a, "/restore {s} 1", .{name}));
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "Restored {s} to 1: wrote a.md. /restore {s} 3 undoes it.", .{ name, name }), said);
+        try t.expectEqualStrings("one", try Io.Dir.cwd().readFileAlloc(t.io, a_md, a, .unlimited));
+        const way = said[std.mem.indexOf(u8, said, "/restore").?..];
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "Restored {s} to 3: wrote a.md. /restore {s} 4 undoes it.", .{ name, name }), try f.core.command(a, way[0..std.mem.indexOf(u8, way, " undoes").?]));
+        try t.expectEqualStrings("two!", try Io.Dir.cwd().readFileAlloc(t.io, a_md, a, .unlimited));
+    }
+    for ([_][]const u8{ "/restore my notes", "/restore", "/restore 3", "/restore notes 1 x" }) |line|
+        try t.expect(std.mem.startsWith(u8, try f.core.command(a, line), "Use /restore FOLDER ID"));
 }
 
 test "a_folder_too_big_for_snapshots_is_said_in_status" {
