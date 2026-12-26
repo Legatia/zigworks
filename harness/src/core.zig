@@ -2991,6 +2991,8 @@ pub const Core = struct {
             show: struct { id: u64, hush: bool },
             /// `deliverNotices`.
             notices,
+            /// A closed item's message (`applyEdits`).
+            edit: Edit,
         };
         const Line = struct { conv: []const u8, text: []const u8 };
 
@@ -3012,6 +3014,11 @@ pub const Core = struct {
             const a = h.arena.allocator();
             const own: What = switch (what) {
                 .show, .notices => what,
+                .edit => |e| blk: {
+                    var x = e;
+                    inline for (.{ "body", "text", "pointer", "title", "desk" }) |n| @field(x, n) = a.dupe(u8, @field(e, n)) catch return false;
+                    break :blk .{ .edit = x };
+                },
                 inline .say, .promise => |l, tag| @unionInit(What, @tagName(tag), .{ .conv = a.dupe(u8, l.conv) catch return false, .text = a.dupe(u8, l.text) catch return false }),
             };
             h.list.append(a, own) catch return false;
@@ -3026,6 +3033,7 @@ pub const Core = struct {
                     .promise => |l| c.sayPromise(l.conv, l.text),
                     .show => |x| _ = c.showItemHow(x.id, null, x.hush),
                     .notices => c.deliverNotices(),
+                    .edit => |e| c.applyEdits(&.{e}, null),
                 }
             }
             h.list.clearRetainingCapacity();
@@ -6865,6 +6873,7 @@ pub const Core = struct {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         for (edits) |e| {
+            if (held) |h| if (h.add(.{ .edit = e })) continue;
             var buf: [conversations.max_name]u8 = undefined;
             var place: Place = .{ .name = c.convAt(&buf, e.chat, e.thread), .chat = e.chat, .thread = e.thread, .item = e.item };
             // main's pointer: its line again, its topic's title a link
@@ -10745,17 +10754,24 @@ pub const Core = struct {
     /// once.
     fn ensureTopic(c: *Core, a: std.mem.Allocator, name: []const u8) void {
         if (conversations.isFixed(name) or c.acpHas(name)) return;
-        const ch = c.chan orelse return;
+        // (said without the lock: a post may wait for its channel)
+        c.say(c.topicForPost(a, name) orelse return);
+    }
+
+    /// `ensureTopic`'s, one at a time. What the owner is to be told; null:
+    /// nothing.
+    fn topicForPost(c: *Core, a: std.mem.Allocator, name: []const u8) ?[]const u8 {
+        const ch = c.chan orelse return null;
         // the terminal: printed with the name
-        const open_fn = ch.open_topic orelse return;
+        const open_fn = ch.open_topic orelse return null;
         c.topic_mutex.lockUncancelable(c.io);
         defer c.topic_mutex.unlock(c.io);
         {
             c.convs.mutex.lockUncancelable(c.io);
             defer c.convs.mutex.unlock(c.io);
-            if (c.convs.find(name) != null) return;
+            if (c.convs.find(name) != null) return null;
         }
-        const owner = c.owner orelse return;
+        const owner = c.owner orelse return null;
         const why: []const u8 = blk: {
             if (!c.topics_on) break :blk "topics are off for the bot; switch on topics in private chats in @BotFather";
             const thread = open_fn(ch.ctx, owner, name) catch |e| break :blk std.fmt.allocPrint(a, "Telegram said {s}", .{@errorName(e)}) catch "Telegram refused";
@@ -10764,12 +10780,12 @@ pub const Core = struct {
             _ = c.convs.add(.{ .name = name, .chat = owner, .thread = thread, .created = util.nowSeconds(c.io) }) catch |e|
                 break :blk std.fmt.allocPrint(a, "state/conversations could not be written ({s})", .{@errorName(e)}) catch "it could not be kept";
             c.log.write(.config, false, .{ .event = "conversation added", .name = name, .thread = thread, .why = "a post to it" }) catch {};
-            return;
+            return null;
         };
-        for (c.told_topics.items) |n| if (std.mem.eql(u8, n, name)) return;
-        c.told_topics.append(c.gpa, c.gpa.dupe(u8, name) catch return) catch {};
+        for (c.told_topics.items) |n| if (std.mem.eql(u8, n, name)) return null;
+        c.told_topics.append(c.gpa, c.gpa.dupe(u8, name) catch return null) catch {};
         c.log.write(.chat, false, .{ .event = "topic not opened", .name = name, .why = why }) catch {};
-        c.say(std.fmt.allocPrint(a, "The topic {s} could not be opened ({s}), so its posts come here with [{s}] in front.", .{ name, why, name }) catch "A topic could not be opened; its posts come here.");
+        return std.fmt.allocPrint(a, "The topic {s} could not be opened ({s}), so its posts come here with [{s}] in front.", .{ name, why, name }) catch "A topic could not be opened; its posts come here.";
     }
 
     /// Whether a run can post to `e` through the attached channel (the
@@ -58209,6 +58225,53 @@ test "the_settings_lock_is_free_while_a_channel_hangs_in_the_tick" {
     try t.expectEqual(0, f.rec.count("Race 1: keep one"));
     after.do(f.core);
     try t.expectEqual(1, f.rec.count("Race 1: keep one"));
+}
+
+test "an_item_closed_to_make_room_under_a_lock_changes_its_message_after_it" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    // as many open items as are kept; the oldest stands in Telegram
+    while (f.core.inbox.otherOpen() < inbox_mod.max_open_other) _ = try f.core.addItem(.{ .kind = "skipped", .by = "task:check", .title = "Skipped a call", .body = "Skipped a call" });
+    try t.expectEqual(0, f.rec.count("EDIT "));
+    var after: Core.Held = .{ .arena = .init(t.allocator) };
+    defer after.arena.deinit();
+    Core.held = &after;
+    const id = f.core.addItem(.{ .kind = "race", .by = "chat", .title = "Race 1: keep one", .body = "Race 1: keep one", .choices = &.{.{ .key = "drop", .label = "Drop all" }} });
+    Core.held = null;
+    _ = try id;
+    try t.expectEqual(inbox_mod.max_open_other, f.core.inbox.otherOpen());
+    try t.expectEqual(0, f.rec.count("EDIT "));
+    after.do(f.core);
+    try t.expectEqual(1, f.rec.count("EDIT "));
+    try t.expectEqual(1, f.rec.count("Skipped a call\nNo answer in time."));
+    try t.expectEqual(1, f.rec.count("Race 1: keep one"));
+}
+
+fn opensTopic(f: *Fix, name: []const u8) void {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    f.core.ensureTopic(arena.allocator(), name);
+}
+
+test "the_topics_lock_is_free_while_a_channel_hangs_on_a_refusal" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    f.rec.topics_fail = true;
+    var hang: Recorder.Hang = .{ .text = "The topic flats could not be opened" };
+    f.rec.hang = &hang;
+    const th = try std.Thread.spawn(.{}, opensTopic, .{ &f, "flats" });
+    const got = hang.waitHanging();
+    const free = f.core.topic_mutex.tryLock();
+    if (free) f.core.topic_mutex.unlock(t.io);
+    hang.letGo();
+    th.join();
+    try got;
+    try t.expect(free);
+    // the owner is told once
+    opensTopic(&f, "flats");
+    try t.expectEqual(1, f.rec.count("The topic flats could not be opened"));
 }
 
 test "a_question_telegram_did_not_take_is_answered_on_the_desk" {
