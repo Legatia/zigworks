@@ -78,6 +78,8 @@ under `harness-vVERSION`.
   question was open. It stood there without a word. A message that still
   waited in line stays in the chat too, with the same line; it was gone. One
   whose answer did not get through says "The answer was not delivered."
+- The report of a job for later is no longer shown as your message in the
+  desk's chat after a restart.
 - A helper's task no longer stands in the desk's chat as your message after a
   restart.
 - Quiet hours like 07:00-07:00 are refused with "The two times are the

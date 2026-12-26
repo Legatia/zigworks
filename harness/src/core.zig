@@ -22576,6 +22576,8 @@ pub const Core = struct {
                 // a helper's task is the model's words, though the run is
                 // by who its parent's is by
                 if (going.helper(v)) continue;
+                // a job's report is harness's note, not the owner's message
+                if (outside_mod.ofJob(a, v)) continue;
                 if (!std.mem.eql(u8, jv.str(jv.get(v, "by")) orelse "", "owner")) continue;
                 const conv = jv.str(jv.get(v, "conversation")) orelse continue;
                 const words = jv.str(jv.get(v, "text")) orelse continue;
@@ -56819,6 +56821,12 @@ test "the_owner_answers_a_workers_question_with_a_command" {
     try t.expectEqualStrings("Job 1 has its answer and goes on.", try f.core.command(a, "/job answer 1 develop"));
     try f.rec.waitFor("It used develop.");
     try expectHas((try jobState(&f, 1)).answer, "; asked: The answer: develop");
+    // harness's notes to the agent are nobody's message, also after a restart
+    try waitLog(&f, "\"text\":\"It used develop.\"");
+    try reopenAlone(&f, null);
+    const h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ "\"from\":\"you\",\"text\":\"go\"", "\"text\":\"The coder asks which branch.\"", "\"text\":\"It used develop.\"" });
+    try t.expectEqual(1, std.mem.count(u8, h, "\"from\":\"you\""));
 }
 
 test "the_job_tool_lists_shows_and_stops_and_is_not_a_helpers" {
