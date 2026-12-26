@@ -48431,12 +48431,24 @@ const Evening = struct {
     const section = "evening-at";
     const usage = "Use /evening 21:00, /evening off or /evening now.";
 
-    /// When [evening-at] runs, as triggers.ini is now; null: no such schedule.
+    /// When [evening-at] sends the evening message; null: no such schedule,
+    /// or one whose workflow waits for a /reload (a `/task add` applies
+    /// triggers.ini whole, also while a run goes on).
     fn at(c: *Core) ?u16 {
-        c.settings_mutex.lockUncancelable(c.io);
-        defer c.settings_mutex.unlock(c.io);
-        const tr = c.findTrigger(section) orelse return null;
-        return tr.at;
+        var buf: std.heap.ArenaAllocator = .init(c.gpa);
+        defer buf.deinit();
+        const a = buf.allocator();
+        const live = c.workflowText(a, name) orelse "";
+        const m = blk: {
+            c.settings_mutex.lockUncancelable(c.io);
+            defer c.settings_mutex.unlock(c.io);
+            const tr = c.findTrigger(section) orelse return null;
+            for (c.wf_defs) |w| if (std.mem.eql(u8, w.name, name) and w.allows("schedule:" ++ section, false)) return tr.at;
+            break :blk tr.at;
+        };
+        const path = std.fs.path.join(a, &.{ c.paths.workflows, name ++ ".wf" }) catch return m;
+        const file = Io.Dir.cwd().readFileAlloc(c.io, path, a, .limited(workflows.max_file + 1)) catch return m;
+        return if (std.mem.eql(u8, file, live)) m else null;
     }
 
     /// Whether workflows/evening.wf is read now.
@@ -56888,6 +56900,31 @@ test "a_setting_written_while_a_run_goes_on_is_answered_at_once_in_one_sentence"
     try t.expectEqualStrings("Evening off is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening off"));
     try deskAnswers(&f, "small", 2);
     try f.rec.waitFor("Small it is.");
+}
+
+test "a_schedule_in_force_before_its_evening_workflow_is_not_said_to_be_on" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withButler(&f, true);
+    try f.e.script(1, model.toolReply("tu_1", "ask_owner", "{\"question\":\"Which colour?\"}"));
+    try f.e.script(2, model.textReply("Blue it is."));
+    try f.core.startWorker();
+    try f.core.handleText("order it");
+    try f.rec.waitFor("Question [1]\nWhich colour?");
+    _ = try f.core.command(a, "/evening 21:00");
+    // a schedule added meanwhile applies triggers.ini whole: [evening-at]
+    // comes in force, workflows/evening.wf waits for /reload
+    try expectHas(try f.core.command(a, "/task add bins | every 15m | Say which bins go out"), "bins");
+    try t.expect(f.core.findTrigger("evening-at") != null and !Evening.loaded(f.core));
+    try t.expectEqualStrings("The evening message is off. 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening"));
+    try t.expectEqualStrings("Evening 21:00 is written; it applies after /reload, when nothing is running.", try f.core.command(a, "/evening now"));
+    try deskAnswers(&f, "the blue one", 1);
+    try f.rec.waitFor("Blue it is.");
+    waitIdle(f.core);
+    try expectHas(try f.core.reload(), "Settings reloaded.");
+    try expectHas(try f.core.command(a, "/evening"), "The evening message: at 21:00.");
 }
 
 test "a_run_by_hand_is_the_owners_in_every_line" {

@@ -199,6 +199,9 @@ under `harness-vVERSION`.
   while a run goes on, in one sentence: "Bedtime 23:30 is written; it applies
   after /reload, when nothing is running." The answer took 20 seconds, and
   `/bedtime` alone said only that it is off.
+- `/evening 21:00` during a run stays "written; it applies after /reload"
+  when a `/task add` follows in the same run; it said "at 21:00", and nothing
+  would have been sent.
 - `/Help` is `/help`: a command's word may have capitals. `/goals run NAME`,
   `/workflows run NAME`, `/tasks rm NAME` and `/triggers pause NAME` do what
   `/goal`, `/workflow`, `/task` and `/trigger` do; they showed the list.
