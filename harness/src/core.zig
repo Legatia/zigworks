@@ -5208,6 +5208,7 @@ pub const Core = struct {
         const text = std.mem.trim(u8, m.text, " \t\r\n");
         // read before the queue's lock is taken
         const private = c.convPrivate(conv);
+        const shown = c.deskShows(conv);
         var abuf: [agents_name_max]u8 = undefined;
         const agent_name = c.convAgent(&abuf, conv);
         if (m.file != null or m.voice != null or m.forwarded or text.len == 0) {
@@ -5248,7 +5249,7 @@ pub const Core = struct {
                     const said_private = private or e.private;
                     edits_mod.Turns.stop(e);
                     // (it adds an entry: `e` may move)
-                    try c.requeueEdited(conv, agent_name, text, said_private, ran, m);
+                    try c.requeueEdited(conv, agent_name, text, said_private, shown, ran, m);
                     how = .stopped;
                 },
                 .done => {
@@ -5300,7 +5301,7 @@ pub const Core = struct {
     /// being stopped after `ran` calls, queued to run next in `conv` (before
     /// the messages that came after it), its turn told what happened;
     /// `private`: the message or the conversation is private.
-    fn requeueEdited(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, private: bool, ran: u32, m: Incoming) !void {
+    fn requeueEdited(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, private: bool, shown: bool, ran: u32, m: Incoming) !void {
         const conv_owned = try c.gpa.dupe(u8, conv);
         errdefer c.gpa.free(conv_owned);
         const agent_owned = try c.gpa.dupe(u8, agent_name);
@@ -5316,6 +5317,8 @@ pub const Core = struct {
             if (std.mem.eql(u8, q.conv, conv)) break i;
         } else c.queue.items.len;
         try c.queue.insert(c.gpa, at, .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note, .private = private, .msg_chat = m.chat, .msg = m.message_id });
+        // in the log while it waits, as any other (`enqueue`)
+        if (shown and !private) c.traceQueued(&c.queue.items[at]);
         _ = c.msg_turns.add(.{ .chat = m.chat, .message = m.message_id, .state = .queued, .conv = conv_owned.ptr, .private = private });
         c.queue_wake.signal(c.io);
     }
@@ -55328,6 +55331,30 @@ test "desk_alone_harness_s_lines_behind_a_long_answer_are_there_after_a_restart_
     const was = try std.mem.replaceOwned(u8, a, try logText(&f), "\",\"after\":\"The reply", "\\n\\nThe reply");
     try reopenAlone(&f, .{ .log = was, .inbox = "" });
     try expectOrder(try deskSays(&f, "main"), &.{ "you: M1\n", "…||" ++ cut ++ "\n" });
+}
+
+test "a_message_edited_while_it_is_answered_is_kept_over_the_stop_too" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const now = f.core.now();
+    const late = "{\"delay_ms\":4000," ++ (comptime model.textReply("Late."))[1..];
+    try f.e.script(1, late);
+    try f.e.script(2, late);
+    try f.core.startWorker();
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "find flats", .message_id = 1, .date = now });
+    try waitAsked(&f, 1);
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "find houses", .message_id = 1, .edited = true, .date = now });
+    // it waits till that turn has stopped; killed then
+    const waits = "\"event\":\"queued\",\"conversation\":\"main\",\"text\":\"find houses\"";
+    try waitLog(&f, waits);
+    const log = try logText(&f);
+    const end = std.mem.indexOfScalarPos(u8, log, std.mem.indexOf(u8, log, waits).?, '\n').? + 1;
+    // (its turn's own line names it: it stands once)
+    try waitAsked(&f, 2);
+    try t.expectEqual(1, std.mem.count(u8, appCall(&f, "log", .GET, "log", "", "").body, "\"text\":\"find houses\""));
+    try reopenAlone(&f, .{ .log = log[0..end], .inbox = "" });
+    try expectOrder(try deskHistory(&f, "main"), &.{ "\"from\":\"you\",\"text\":\"find flats\"", "\"from\":\"you\",\"text\":\"find houses\"", "\"text\":\"Not answered: harness stopped.\"" });
 }
 
 /// Waits for the model's `n`th request.
