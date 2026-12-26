@@ -9101,6 +9101,8 @@ pub const Core = struct {
         c.mcp_note = note.items;
         c.mcp_warn = warn.items;
         c.mcp_retry = retry.items;
+        // harness's own restart, cut by a /stop: mailmcp may be down, and its token still owed
+        if (kept != null and flag.load(.acquire)) c.mail_token_owed.store(true, .release);
         c.mcp_keeper_stop.store(false, .release);
         c.mcp_keeper = std.Thread.spawn(.{}, mcpKeeper, .{c}) catch null;
     }
@@ -32424,6 +32426,33 @@ test "reload_holds_no_lock_while_servers_start_and_stop_cuts_it_short" {
     if (t2 >= 2800 * std.time.ns_per_ms) std.debug.print("reload ended after {d} ms\n", .{@divFloor(t2, std.time.ns_per_ms)});
     try t.expect(t2 < 2800 * std.time.ns_per_ms);
     try t.expect(std.mem.indexOf(u8, f.core.mcp_note, "slow: did not start (Stopped)") != null);
+}
+
+test "a_stop_during_harness_s_own_restart_of_the_servers_leaves_the_mail_token_owed" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try windowsPath(&f);
+    const a = f.e.arena.allocator();
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[mail]\ncommand = {s}\n", .{try slowServer(a, f.e.dir, "mail", 8, fake)}) });
+    // the owner's own /reload, stopped: nothing is owed
+    const own = try std.Thread.spawn(.{}, reloadQuietly, .{f.core});
+    t.io.sleep(.fromMilliseconds(300), .awake) catch {};
+    _ = f.core.stopAll();
+    own.join();
+    try expectHas(f.core.mcp_note, "mail: did not start (Stopped)");
+    try t.expect(!f.core.mail_token_owed.load(.acquire));
+    // a token renewed: harness starts the servers again by itself
+    f.core.mail_token_owed.store(true, .release);
+    const th = try std.Thread.spawn(.{}, Core.mailTokenOver, .{f.core});
+    t.io.sleep(.fromMilliseconds(300), .awake) catch {};
+    try t.expect(f.core.restarting.load(.acquire) and !f.core.mail_token_owed.load(.acquire));
+    _ = f.core.stopAll();
+    th.join();
+    try expectHas(f.core.mcp_note, "mail: did not start (Stopped)");
+    // the next look starts them once more
+    try t.expect(f.core.mail_token_owed.load(.acquire));
 }
 
 test "a_value_added_while_a_turn_runs_is_masked_in_every_tool_from_then_on" {
