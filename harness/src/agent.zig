@@ -7574,7 +7574,8 @@ fn takeSnapshot(r: *Run, a: std.mem.Allocator, store: *snapshots_mod.Store, f: *
         .skip = snapshots_mod.skipsFor(f.*, a, folder) catch return null,
     };
     return store.take(a, src, .{ .when = when, .by = r.snapBy() }) catch |e| {
-        r.log.write(.files, false, .{ .event = "snapshot skipped", .folder = name, .why = @errorName(e), .when = when, .rid = r.snapBy().rid }) catch {};
+        const by = r.snapBy();
+        r.log.write(.files, false, .{ .event = "snapshot skipped", .folder = name, .why = @errorName(e), .when = when, .rid = by.rid, .parent = by.helperOf(), .conversation = by.in() }) catch {};
         return null;
     };
 }

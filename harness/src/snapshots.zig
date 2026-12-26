@@ -72,7 +72,24 @@ pub const When = enum { before, after, hand, tool };
 /// Who took it: the run (its id, label and definition) and what started
 /// it; a run's also the conversation it reports to, and a delegated run's
 /// the run that delegated it (`parent`), whose snapshots these are.
-pub const By = struct { rid: u64 = 0, run: []const u8 = "", agent: []const u8 = "", by: []const u8 = "owner", conversation: []const u8 = "", parent: u64 = 0 };
+pub const By = struct {
+    rid: u64 = 0,
+    run: []const u8 = "",
+    agent: []const u8 = "",
+    by: []const u8 = "owner",
+    conversation: []const u8 = "",
+    parent: u64 = 0,
+
+    /// Its `parent` in the log's lines; null: it is no helper's.
+    pub fn helperOf(b: By) ?u64 {
+        return if (b.parent > 0) b.parent else null;
+    }
+
+    /// Its `conversation` in the log's lines; null: none.
+    pub fn in(b: By) ?[]const u8 {
+        return if (b.conversation.len > 0) b.conversation else null;
+    }
+};
 
 pub const Take = struct {
     when: When,
@@ -299,7 +316,7 @@ pub const Store = struct {
         if (found.missing and opts.must_exist) return error.NoSuchFolder;
         if (found.refused) |why| {
             try s.setRefused(src.name, why);
-            s.logLine(.{ .event = "snapshot skipped", .folder = src.name, .why = why, .when = opts.when, .rid = opts.by.rid });
+            s.logLine(.{ .event = "snapshot skipped", .folder = src.name, .why = why, .when = opts.when, .rid = opts.by.rid, .parent = opts.by.helperOf(), .conversation = opts.by.in() });
             return .{ .refused = why };
         }
         var before: std.StringHashMapUnmanaged(File) = .empty;
@@ -373,7 +390,7 @@ pub const Store = struct {
         try Io.Dir.cwd().writeFile(s.io, .{ .sub_path = tmp, .data = out.items, .flags = .{ .permissions = util.private_file } });
         try Io.Dir.rename(Io.Dir.cwd(), tmp, Io.Dir.cwd(), final, s.io);
         s.clearRefused(src.name);
-        s.logLine(.{ .event = "snapshot", .folder = src.name, .id = id, .when = opts.when, .label = label, .files = files.items.len, .changed = changed, .bytes = bytes, .rid = opts.by.rid, .agent = opts.by.agent, .by = opts.by.by });
+        s.logLine(.{ .event = "snapshot", .folder = src.name, .id = id, .when = opts.when, .label = label, .files = files.items.len, .changed = changed, .bytes = bytes, .rid = opts.by.rid, .agent = opts.by.agent, .by = opts.by.by, .parent = opts.by.helperOf(), .conversation = opts.by.in() });
         return .{ .id = id, .files = files.items.len, .changed = changed, .bytes = bytes };
     }
 

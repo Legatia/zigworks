@@ -135,7 +135,8 @@ under `harness-vVERSION`.
   it kept what the run changed.", with the `/restore notes 12` that puts the
   whole folder back as it was before the run, and that time. It said "Too old
   to undo". After the next start the desk's chat says where such a run may have
-  changed files. What you change there later isn't put down to it.
+  changed files, a helper's work among it. What you change there later isn't
+  put down to it.
 - `/changes`, `/restore`, `harness snapshot changes` and `harness snapshot
   restore` take a folder with a space in its name: `/restore my notes 3`.
   They answered with their usage.

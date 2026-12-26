@@ -23647,6 +23647,13 @@ pub const Core = struct {
         const Files = enum { differ, same, unknown };
         const Skipped = struct { rid: i64, folder: []const u8 };
 
+        /// The run a snapshot's line is of: a helper's "before" is the run's
+        /// that delegated to it, which takes the "after".
+        fn runOf(v: std.json.Value) i64 {
+            const parent = Unanswered.num(v, "parent");
+            return if (parent > 0) parent else Unanswered.num(v, "rid");
+        }
+
         /// A line of kind `files`, or harness's start.
         fn read(u: *RunSnaps, v: std.json.Value, ev: []const u8) void {
             const eql = std.mem.eql;
@@ -23654,7 +23661,7 @@ pub const Core = struct {
             const folder = jv.str(jv.get(v, "folder")) orelse return;
             if (eql(u8, ev, "snapshot")) {
                 const when = jv.str(jv.get(v, "when")) orelse return;
-                const rid = Unanswered.num(v, "rid");
+                const rid = runOf(v);
                 u.list.append(u.a, .{
                     .rid = rid,
                     .folder = folder,
@@ -57395,6 +57402,43 @@ test "desk_alone_a_run_cut_off_that_no_start_judged_names_no_way_back" {
     const log = try std.mem.concat(a, u8, &.{ try without(&f), try std.fmt.allocPrint(a, "{{\"seq\":900,\"kind\":\"files\",\"time\":\"2026-12-22T14:00:00Z\",\"event\":\"snapshot\",\"folder\":\"notes\",\"id\":{d},\"when\":\"hand\",\"files\":2,\"changed\":0}}\n", .{one.id + 1}) });
     try reopenAlone(&f, .{ .log = log, .inbox = "" });
     try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.\n", try deskSays(&f, "main"));
+}
+
+test "desk_alone_a_run_cut_off_answers_for_what_its_helper_changed" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const gives = comptime model.toolReply("tu_d", "delegate", "{\"tasks\":[{\"task\":\"write it\",\"tools\":[\"write_file\"]}]}");
+    try f.e.script(1, gives);
+    try f.e.script(2, try writesNote(&f, "h"));
+    try f.e.script(3, model.textReply("written"));
+    try f.e.script(4, model.textReply("Done."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "Done.");
+    turnsDone(&f);
+    const one = try changedRun(&f, "main");
+    const ended = try std.fmt.allocPrint(a, "you: M1\nharness: Done.||Changed 1 file in notes/. /undo {d}\n", .{one});
+    // its end is the run's: no start takes it for cut off
+    try reopenAlone(&f, null);
+    try expectLacks(try logText(&f), "\"event\":\"cut off\"");
+    try t.expectEqualStrings(ended, try deskSays(&f, "main"));
+    // the run is killed while its helper is at work
+    try f.e.script(5, gives);
+    try f.e.script(6, try writesNote(&f, "k"));
+    try f.e.script(7, comptime late_reply);
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M2\"}");
+    try waitAsked(&f, 7);
+    const two = try lastRunId(&f, "chat");
+    const cut = try killedNow(&f);
+    for (0..2) |n| {
+        if (n > 0) try reopenAlone(&f, null);
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "{s}you: M2\nharness: Not answered: harness stopped.||{s}\n", .{ ended, try mayText(a, cut.id) }), try deskSays(&f, "main"));
+        try t.expectEqualStrings(try cutText(&f, cut.id), try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{two})));
+    }
 }
 
 test "desk_alone_a_run_a_kill_cut_off_can_t_be_undone" {

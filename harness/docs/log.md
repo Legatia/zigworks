@@ -87,7 +87,8 @@ labels (`run`, `conversation`, `by`, `agent`, `to`, `event`, `tool`,
 `decision`, `why`, `instance`, `step`) stay readable. Snapshots are `files` lines: `snapshot` (folder, id, why
 it was taken, label, files, changed, bytes stored, and the run's rid,
 definition and who started it), `snapshot skipped` (folder, why, when
-and the run's rid),
+and the run's rid; both have the run's `conversation`, and a helper's the
+`parent`, the run it worked for),
 `restore` (folder, id, the id that undoes it, files written and
 deleted), `undo` (run, folders, files put back, files left), `cut off` (at the
 first start after harness was killed: the run it cut off, the folder, the
