@@ -156,14 +156,16 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
 }
 
 /// Whether an undo put anything back: now; or not, as all of it was as
-/// before the run already (`before`), or some of it was and the rest could
-/// not be put back (`rest`: what was done stands, more may be undone later).
+/// before the run already (`before`), some of it was left, failed or was
+/// refused and may be undone later (`rest`), or there is nothing more to
+/// undo (`nothing`: too old, or no file changed).
 pub const Did = enum { now, before, rest, nothing };
 
 pub fn did(res: snapshots.Undone) Did {
     for (res.folders) |uf| if (uf.undone.len > 0) return .now;
-    if (res.already == 0) return .nothing;
-    return if (whollyDone(res)) .before else .rest;
+    for (res.folders) |uf| if (uf.left.len + uf.failed.len > 0) return .rest;
+    if (refusedAny(res)) return .rest;
+    return if (res.already > 0 and res.pruned.len == 0) .before else .nothing;
 }
 
 /// Nothing of the run was left, failed, refused or pruned.
@@ -342,7 +344,7 @@ test "what_an_undo_says" {
     try t.expectEqualStrings("Nothing of run 41 was undone.\nnotes: not undone, it is a symbolic link.", try outcome(x, 41, .{ .found = true, .folders = &.{.{ .name = "notes", .refused = "it is a symbolic link" }} }, true));
 }
 
-test "an_undo_did_all_of_it_the_rest_of_it_or_nothing" {
+test "an_undo_did_all_of_it_left_some_of_it_or_has_nothing_more" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -354,12 +356,16 @@ test "an_undo_did_all_of_it_the_rest_of_it_or_nothing" {
     try t.expectEqual(.now, did(.{ .found = true, .already = 1, .folders = &.{ undid, left } }));
     // all of it was as before the run
     try t.expectEqual(.before, did(.{ .found = true, .already = 2, .folders = &.{same} }));
-    // some of it was, and the rest of it stays: more can be undone later
-    try t.expectEqual(.rest, did(.{ .found = true, .already = 1, .folders = &.{left} }));
-    try t.expectEqual(.rest, did(.{ .found = true, .already = 1, .folders = &.{failed} }));
-    try t.expectEqual(.rest, did(.{ .found = true, .already = 1, .folders = &.{ same, refused } }));
-    try t.expectEqual(.rest, did(.{ .found = true, .already = 1, .folders = &.{same}, .pruned = &.{"work"} }));
-    try t.expectEqual(.nothing, did(.{ .found = true, .folders = &.{left} }));
+    // some of it stays, whatever of it was as before: it can be undone later
+    for ([_]usize{ 0, 1 }) |already| {
+        try t.expectEqual(.rest, did(.{ .found = true, .already = already, .folders = &.{left} }));
+        try t.expectEqual(.rest, did(.{ .found = true, .already = already, .folders = &.{failed} }));
+        try t.expectEqual(.rest, did(.{ .found = true, .already = already, .folders = &.{ same, refused } }));
+        try t.expectEqual(.rest, did(.{ .found = true, .already = already, .folders = &.{left}, .pruned = &.{"work"} }));
+        // what is left of it is too old: no press can undo more
+        try t.expectEqual(.nothing, did(.{ .found = true, .already = already, .folders = &.{same}, .pruned = &.{"work"} }));
+        try t.expectEqual(.nothing, did(.{ .found = true, .already = already, .pruned = &.{"work"} }));
+    }
     try t.expectEqual(.nothing, did(.{}));
     try t.expectEqualStrings("Nothing more of run 41 was undone.\nnotes/b.md changed since; left as it is.", try outcome(a, 41, .{ .found = true, .already = 1, .folders = &.{left} }, true));
     try t.expectEqualStrings("Nothing of run 41 was undone.\nnotes/b.md changed since; left as it is.", try outcome(a, 41, .{ .found = true, .folders = &.{left} }, true));

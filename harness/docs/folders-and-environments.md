@@ -148,10 +148,13 @@ wherever you pressed; while a run is going, it says so and the button
 stays. A second press ("Run 41's changes are undone already.") is told so
 and edits nothing, also when the undo's own snapshots pushed the run's
 out (harness knows the last 64 runs undone since it started, until a
-`/restore`); the desk says it under the message. While a part of the
-run can't be put back (a file changed since, say), the next press says
-"Nothing more of run 41 was undone." with the reason, and the button
-stays. `/undo` undoes the newest run with changes in the
+`/restore`); the desk says it under the message. An undo that puts back a
+part of the run writes what it did, and what it left and why, into the
+message, and the button goes; `/undo 41` tries the rest. One that puts back
+nothing while something is left (a file changed since, say) says why, and
+the button stays. Once nothing of it can be undone any more (its snapshots
+were pruned), the next press writes that into the message, and the button
+goes. `/undo` undoes the newest run with changes in the
 conversation you send it in (the run's button goes too), `/undo RUN` that
 run, and `harness undo RUN` does the same from the command line (refused
 while `harness run` holds the folder, like `harness snapshot restore`).

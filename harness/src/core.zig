@@ -6122,7 +6122,7 @@ pub const Core = struct {
             said.text = text;
             said.did = .before;
         } else if (said.did == .now or said.did == .before) c.undone.note(rid, undo_mod.whollyDone(res));
-        // nothing more now: the messages and their button stay as they are
+        // nothing now, more later: the messages and their button stay as they are
         if (said.did == .rest) {
             said.done = false;
             return said;
@@ -57771,6 +57771,37 @@ test "an_undo_that_leaves_the_rest_of_a_run_keeps_its_button" {
     const undid = try std.fmt.allocPrint(a, "Undid run {d}: removed notes/b.md.", .{u.rid});
     try expectHas(deskCall(&f, .GET, "history", "conv=main", "").body, undid);
     try t.expectEqual(1, f.rec.count(undid));
+}
+
+test "an_undo_of_one_file_changed_since_keeps_its_button_until_it_is_too_old" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, model.textReply("Wrote a."));
+    f.core.chatTurn("write a");
+    const u = try undoButtonOf(&f, "Wrote a.");
+    const id = try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "a.md" }), .data = "by hand" });
+    // said to the press, on the desk and in Telegram; the button stays
+    const shown = "Wrote a.\n\nChanged 1 file in notes/.";
+    const why = try std.fmt.allocPrint(a, "Nothing of run {d} was undone.", .{u.rid});
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "{{\"said\":\"{s}\\nnotes/a.md changed since; left as it is.\"}}", .{why}), try pressDesk(&f, id, 0));
+    f.core.handleCallbackText(42, 42, 0, u.msg, u.data, shown);
+    try t.expectEqual(1, f.rec.count(why));
+    try t.expectEqual(0, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg})));
+    try t.expectEqual(0, std.mem.count(i64, f.rec.cleared.items, &.{u.msg}));
+    try t.expectEqual(id, try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]"));
+    // its snapshots gone, no press can undo it: the message says so, the button goes
+    _ = try withNotes(&f, "[notes]\nsnapshots = 1\n");
+    _ = try f.core.snaps.prune(a, f.core.folderRoles());
+    try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, id, 0));
+    const h = deskCall(&f, .GET, "history", "conv=main", "").body;
+    try expectHas(h, "Too old to undo: its snapshots were pruned.");
+    try expectNot(h, "\"buttons\":[\"Undo\"]");
+    try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: {s}\n\nToo old to undo: its snapshots were pruned.", .{ u.msg, shown })));
 }
 
 test "until_an_owner_is_paired_a_runs_undo_is_on_the_desk" {
