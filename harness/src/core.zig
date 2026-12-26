@@ -7467,6 +7467,8 @@ pub const Core = struct {
         m.title = try c.masks.scrubAlloc(a, n.title);
         m.body = try c.masks.scrubAlloc(a, n.body);
         if (n.draft) |d| m.draft = try c.masks.scrubAlloc(a, d);
+        // (as in the body, whose end they are)
+        if (n.adds) |x| m.adds = try c.masks.scrubAlloc(a, x);
         const id = blk: {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
@@ -37698,6 +37700,23 @@ test "a_text_too_long_for_an_inbox_item_fails_its_step" {
     try t.expectEqual(agent.Answer.full, got.answer);
     try expectHas(got.text, "too long to ask the owner");
     try t.expect(!ask.deferred);
+}
+
+test "a_closed_question_of_a_step_loses_its_always_lines_with_a_secret_in_them_too" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    var ask: WfAsker = .{ .core = f.core, .label = "workflow ok#2/call", .tag = "[ok#2 call] ", .to = "main", .timeout_s = 60 };
+    const adds = "\n\"Always\" allows it from now on, adding this rule: allow shell echo search-key-123";
+    const got = WfAsker.ask(&ask, a, .{ .text = "Run a command (shell): echo" ++ adds, .adds = adds, .always = "allow shell echo search-key-123", .who = .{ .by = "workflow:ok/call", .agent = "" } });
+    try t.expect(ask.deferred);
+    try expectHas(try f.core.inboxJson(a, true), "adding this rule: allow shell echo [secret:");
+    try t.expect(std.mem.indexOf(u8, try inboxFile(&f), "search-key-123") == null);
+    _ = f.core.answerItem(got.item, "deny", null, .bar);
+    const closed = try f.core.inboxJson(a, true);
+    try expectHas(closed, "Run a command (shell): echo");
+    try t.expect(std.mem.indexOf(u8, closed, "allows it from now on") == null);
 }
 
 test "each_question_of_a_call_keeps_its_own_answer" {
