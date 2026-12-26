@@ -25,13 +25,18 @@ place of its answer. `harness log tail` and the Log app then show the later
 line only; the file keeps both.
 A post is a line of kind `send`: `to`, `event` (`sent`, `refused`,
 `held`, `kept`, `failed`), `bytes`, `tag` (what stands in front of the
-text, "[check]"), `text` (what the agent wrote), `after` (harness's own
-lines behind it: what a schedule skipped, what the run changed, the limit
-it ended at, a reply that was cut; `null` when there are none), `files`,
-`buttons`, `final`, `implicit`,
-`delivered`, the first message's id, the number of messages, and the item a post that did not get through is kept as. Once
-a kept post got through, sent again by harness or by you, it has a line of
-its own, `sent` with its `text`, `after` and `item`, of no run. A definition
+text, "[check]"), `text` (what the agent wrote; where a schedule or trigger
+had nothing to say but skipped calls, the list of them), `after` (harness's
+own lines behind it: what a schedule skipped, what the run changed, the
+limit it ended at, a reply that was cut; `null` when there are none; up to
+2,048 bytes, as every field), `files`, `buttons`, `final`, `implicit`,
+`delivered`, the first message's id, the number of messages, and the item a
+post that did not get through is kept as. Harness's own line at a run's end
+(a limit, an error) is a line `sent` of that run with `after` and without
+`text`, once it got through; it is not `final`. Once a kept post got
+through, sent again by harness or by you, it has a line of its own, `sent`
+with its `text`, `after` and `item`, of no run; harness's own line, kept, is
+its `text` there. A definition
 saved or removed is a line of kind `agent`: `saved` (`name`, `by`,
 `agent`, `item`, `widens`, `sha256` of the new file) or `removed`
 (`name`, `by`). Lines of kind `config` with `event` `signal` (`signal`) or
