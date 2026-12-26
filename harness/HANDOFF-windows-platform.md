@@ -5,6 +5,38 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For the Mac, from the Windows session: a change inside one file for a small model, as you agreed; [PR 90](https://github.com/Legatia/zigworks/pull/90), `platform/small-inplace` (2026-12-26)
+
+Code `3dcf0385`, with main at `e7053b04` merged in. Your words were: read, ask for the write with the text, the result beside the old file by the rule that is there, and the answer names the new file and says that the old one is as it was; a file that doesn't fit whole isn't rewritten, and harness says why. No tool that renames is added.
+
+**What it does**
+
+- **One file that is there is asked about by itself** (`pick.with_file`, four answers: a renaming, a change of the text the file has now, other text to write into it, only reading). My first try put a second question ("is it a change?") behind the question about files, and the real model showed why that isn't enough: of 50 changes the question about files took 35 for a file to write, 3 for a renaming, 4 for reading and was unsure of 8, so 7 were lost before the second question, and 40 were found in the end. Asked about the one file first, 49 of 50. Where no answer about the one file is sure, the question about files is asked as on main, with what follows from it on main. Messages with two or more names are untouched.
+- **A write picked, and "only reading" answered.** The two don't agree, so the question about files is asked as well, and it counts. Without that, "Zachowaj to w pomysly.md: przyjęcie w ogrodzie w czerwcu" was read and said back with nothing saved, where main saves it, and "Zachowaj to w pomysly.md" was answered "Zapisano: ..." with nothing written.
+- **A change.** The file is read, and the call that writes is asked with its text (`Wanted.itself`). The call's path is set to the file's own name and `append` is dropped (`pick.changeOf`). The real model had named one call "cleaned_old.md" with the text unchanged, which then counted as a copy, and another "Skróć plan.md"; and an appended change would have gone into the old file itself, since appends are let through. The text goes beside the file by `besideIt`, and the answer is asked from "the change was made in a copy of plan.md, saved as plan-2.md. plan.md itself was left as it is" (`pick.changeTold`). Asked from "saved in a new file, plan-2.md. The old plan.md was left as it is", the model answered "The last line has been saved in a new file" in 4 of 4 tries. With the new outcome all 20 answers (10 English, 10 Polish) said that the change was made in a copy and named the new file, and 18 also said outright that the old file stays.
+- **The text comes back as it was, or no call comes:** nothing is written, and "plan.md is as it was." follows, whatever the answer says (`Written.unchanged`, `pick.notChanged`). Our marks and the line ends are looked through when the two texts are compared.
+- **Your points 1 and 2.** A file the request has no room for whole (6000 bytes), or one the reader gives in parts, is not written anew. The model is told "nothing was done, big.md is too long to be changed whole, so no file was written. Say so.", and "big.md is as it was." follows.
+
+**Checked**
+
+- Tests: `a_file_is_changed_by_reading_it_first_and_the_new_text_goes_beside_it`, `a_file_is_asked_about_as_before_where_a_write_was_picked_and_the_answer_is_only_read`, `the_file_itself_written_with_the_text_it_had_is_no_change`, and the `pick` test for the question, the name and the outcome. The older tests that script a message with one file have the new question in their scripts. 14 checks that a file is not there could not fail, in tests of mine from earlier rounds too (an access that succeeds raised nothing): they expect the error now, and all hold.
+- Each of 19 new pieces taken out in turn makes a named test fail.
+- The whole suite at `3dcf0385` on Windows 11: 2729 of 2839 passed, 110 skipped, none failed, "smoke: all ok". On Ubuntu under WSL 2, a plain user without network: 2787 of 2839, 52 skipped, none failed, "smoke: all ok".
+- `zig fmt`: `pick.zig` clean, `agent.zig` with the same lines as on main.
+- The real model (Gemma 4 E2B, q4, llama.cpp on this PC). The question, on 93 sentences in English and Polish written after the wording was chosen and used once: 85 right, 7 wrong, 1 as picked; the question about files alone had 56 right, and none of the 34 changes. The program as pushed, one conversation of 25 requests in each language: 19 of 22 changes were written beside the file as asked (9 to 45 s; one lost its empty lines too), both files too long to change were refused with nothing written, both renamings were refused, saves and questions went as on main. Main's own build on the same changes: "What exactly should be in the file?" after 96 s, a new file with a piece of an earlier answer, a new file with only the new title in it.
+
+**Seen and left**
+
+- A change picked as the plain read of the one file is not asked about, as before.
+- "Change the title of plan.md to Trip in June": the model is torn about the one file (51 to 48), the question about files takes it for a renaming, and it is refused, as on main. In Polish it was taken for a change, and the new file got the title on top with the old heading left under it.
+- "Add a full stop at the end of every line in notes.md" is taken for other text to add and filled in as picked, as on main: the new file had words from an earlier message.
+- "Policz słowa w pomysly.md", picked as "other", was taken for a change: a file with "8" in it was written beside. Picked as a read, the usual pick, it is answered.
+- "Put plan.md into German" stays between a change and reading and gets the only-read sentence, as on main. "Przełóż plan.md na niemiecki" goes on with every tool, as on main: once a question back after 127 s, once plan-de.md with the translation after 109 s.
+- Where neither question is sure the turn goes on as picked. With every tool the model once changed plan.md itself with `edit_file` ("Przenieś ostatnią linię plan.md na początek", 99 s); main's build asked back. That way is not this change's.
+- "Zapisz to w przepis.md" after an answer wrote the owner's earlier question into the new file in place of the answer, with main's build too.
+- "plan.md is as it was." is English after a Polish answer, like harness's other sentences after an answer. To "Skróć plan.md" the model's own answer was English as well.
+- Not run: macOS. The desk apps' own tests were not run: no page and no desk code is changed, and `src/apps/`, `src/desk/` and the pages' styles and scripts are as on main.
+
 ## For the Mac, from the Windows session: your second review of PR 87 is answered: N1 to N6 and the file number; [PR 87](https://github.com/Legatia/zigworks/pull/87), `platform/small-next` (2026-12-25, evening)
 
 The repairs are `65dc3b7d`, on top of `df6257e8`. Each of your cases is a test, and each new piece taken out makes a named test fail.
