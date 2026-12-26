@@ -21696,6 +21696,7 @@ pub const Core = struct {
             if (r.failed.len > 20) try out.print(a, " and {d} more", .{r.failed.len - 20});
             try out.append(a, '.');
         }
+        if (r.left_out > 0) try out.print(a, " {d} file{s} the snapshot had left out stay{s}.", .{ r.left_out, if (r.left_out == 1) "" else "s", if (r.left_out == 1) "s" else "" });
         try out.print(a, " /restore {s} {d} undoes it.", .{ src.name, r.before_id });
         return out.items;
     }
@@ -33569,6 +33570,24 @@ test "a_folder_with_a_space_or_a_number_in_its_name_is_put_back_too" {
     }
     for ([_][]const u8{ "/restore my notes", "/restore", "/restore 3", "/restore notes 1 x" }) |line|
         try t.expect(std.mem.startsWith(u8, try f.core.command(a, line), "Use /restore FOLDER ID"));
+}
+
+test "restore_says_how_many_files_the_snapshot_had_left_out" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nskip = cache, *.tmp\n");
+    try Io.Dir.cwd().createDirPath(t.io, try std.fs.path.join(a, &.{ notes, "cache", "deep" }));
+    for ([_][]const u8{ "cache/one", "cache/deep/two" }) |p| try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, p }), .data = "x" });
+    try t.expectEqualStrings("Snapshot 1 of notes: 1 file, 1 changed.", try f.core.command(a, "/snapshot notes"));
+    // kept from now on: the first snapshot doesn't have them
+    _ = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "new.md" }), .data = "x" });
+    try t.expectEqualStrings("Restored notes to 1: deleted new.md. 2 files the snapshot had left out stay. /restore notes 2 undoes it.", try f.core.command(a, "/restore notes 1"));
+    for ([_][]const u8{ "cache/one", "cache/deep/two", "old.md" }) |p| try t.expect(isIn(&f, notes, p));
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ notes, "cache/one" }));
+    try t.expectEqualStrings("Restored notes to 1: nothing differed. 1 file the snapshot had left out stays. /restore notes 3 undoes it.", try f.core.command(a, "/restore notes 1"));
 }
 
 test "a_folder_too_big_for_snapshots_is_said_in_status" {

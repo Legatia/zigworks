@@ -86,7 +86,10 @@ folder. A folder inside one
 that keeps snapshots can't set its own.
 
 Not kept, and named in the snapshot: `.git` folders, `skip` matches (by
-name or by path), symbolic links, files over 100 MiB. A folder over 20,000
+name or by path), symbolic links, files over 100 MiB. What a run does to
+those goes unnoticed, and so does a file it wrote with the size, time and mode
+it had: no line counts them, and a link the run made stays after `/restore`.
+A folder over 20,000
 files or 1 GiB gets none, and `/status` says why. A file is read again
 only if its size or modification time changed, or that time is within
 2 s of the last snapshot.
@@ -97,8 +100,9 @@ were added, changed and removed since the snapshot before. `/restore
 FOLDER ID` puts the folder back (the last word is the id, so a folder's
 name may have spaces: `/restore my notes 3`): refused while a run is going, it takes a
 snapshot first, writes back each file that differs (in place, never
-through a symbolic link), deletes files the snapshot doesn't have (files
-it skipped stay), and says what it wrote and deleted and the id that
+through a symbolic link), deletes files the snapshot doesn't have (those
+it had left out stay, also what lies in a folder `skip` named then and
+doesn't now: "2 files the snapshot had left out stay."), and says what it wrote and deleted and the id that
 undoes it. Only you restore; no tool does. The CLI does the same:
 `harness snapshot list FOLDER`, `take FOLDER [LABEL]`, `changes FOLDER
 ID`, `restore FOLDER ID`.

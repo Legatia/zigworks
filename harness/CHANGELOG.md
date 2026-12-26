@@ -139,6 +139,9 @@ under `harness-vVERSION`.
 - `/changes`, `/restore`, `harness snapshot changes` and `harness snapshot
   restore` take a folder with a space in its name: `/restore my notes 3`.
   They answered with their usage.
+- `/restore` keeps the files in a folder that `skip` left out when the
+  snapshot was taken, also where `skip` doesn't name it any more, and says how
+  many: "2 files the snapshot had left out stay." It deleted them.
 - A conversation that begins in Telegram or another channel is listed on an
   open desk at once, with its dot. It came with the next reload.
 - "Waiting on you in House: ..." in Main says how it was answered on the

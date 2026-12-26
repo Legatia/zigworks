@@ -124,6 +124,9 @@ pub const Restored = struct {
     deleted: []const []const u8,
     /// Files that could not be written or deleted, and why.
     failed: []const Failed,
+    /// Files there now that the snapshot had left out (a `skip` pattern of
+    /// then, a file too big then): they stay.
+    left_out: usize = 0,
 };
 
 pub const Pruned = struct { snapshots: usize = 0, objects: usize = 0 };
@@ -636,7 +639,7 @@ pub const Store = struct {
         for (b.skipped) |x| try skipped.put(arena, x.path, {});
         for (found.files.items) |ff| {
             const old = (was.fetchSwapRemove(ff.path) orelse {
-                if (skipped.contains(ff.path)) continue;
+                if (leftOut(&skipped, ff.path)) continue;
                 return false;
             }).value;
             if (old.size != ff.size or old.exec != ff.exec) return false;
@@ -728,7 +731,8 @@ pub const Store = struct {
 
     /// Puts `src` back as at snapshot `id`. It takes a snapshot first, so
     /// it can be undone (none possible: error.CannotUndo); deletes the
-    /// files that `id` neither kept nor skipped; writes back each file of
+    /// files that `id` neither kept nor left out (itself, or a folder it is
+    /// in), and counts those it had left out; writes back each file of
     /// `id` that is missing or differs, in place (an existing file keeps
     /// what it was given, a Windows folder's ACEs too; a new one inherits
     /// them), never through a symbolic link: a link where `id` has a file
@@ -746,13 +750,19 @@ pub const Store = struct {
         const now = try s.load(arena, fdir, first.id);
         var keep: std.StringHashMapUnmanaged(void) = .empty;
         for (target.files) |f| try keep.put(arena, f.path, {});
-        for (target.skipped) |f| try keep.put(arena, f.path, {});
+        var skipped: std.StringHashMapUnmanaged(void) = .empty;
+        for (target.skipped) |f| try skipped.put(arena, f.path, {});
+        var left_out: usize = 0;
         var written: std.ArrayList([]const u8) = .empty;
         var deleted: std.ArrayList([]const u8) = .empty;
         var failed: std.ArrayList(Failed) = .empty;
         // what `id` has no place for goes first, so a file can become a folder
         for (now.files) |f| {
             if (keep.contains(f.path)) continue;
+            if (leftOut(&skipped, f.path)) {
+                left_out += 1;
+                continue;
+            }
             s.deleteBack(arena, src.path, f.path) catch |e| {
                 try failed.append(arena, .{ .path = f.path, .why = whyNot(e) });
                 continue;
@@ -770,7 +780,7 @@ pub const Store = struct {
             try written.append(arena, f.path);
         }
         s.logLine(.{ .event = "restore", .folder = src.name, .id = id, .before_id = first.id, .written = written.items.len, .deleted = deleted.items.len });
-        return .{ .before_id = first.id, .written = written.items, .deleted = deleted.items, .failed = failed.items };
+        return .{ .before_id = first.id, .written = written.items, .deleted = deleted.items, .failed = failed.items, .left_out = left_out };
     }
 
     /// Keeps each folder's newest snapshots (its section's `snapshots`,
@@ -1171,6 +1181,17 @@ const Now = union(enum) {
     file: struct { sha: [64]u8, exec: bool },
     other,
 };
+
+/// Whether a snapshot left `path` out: itself, or a folder it is in
+/// (`skipped`: its paths).
+fn leftOut(skipped: *const std.StringHashMapUnmanaged(void), path: []const u8) bool {
+    if (skipped.count() == 0) return false;
+    var end = path.len;
+    while (true) {
+        if (skipped.contains(path[0..end])) return true;
+        end = std.mem.lastIndexOfScalar(u8, path[0..end], '/') orelse return false;
+    }
+}
 
 /// Whether `now` is what a snapshot has for its path (null: none).
 fn sameAs(now: Now, entry: ?File) bool {
@@ -1672,6 +1693,25 @@ test "restore_puts_back_deletes_added_files_and_can_be_undone" {
     try t.expect(f.gone("src/b"));
     try expectHas(try f.logText(), "\"event\":\"restore\",\"folder\":\"src\",\"id\":1,\"before_id\":2,\"written\":2,\"deleted\":1");
     try t.expectError(error.NoSuchSnapshot, f.store.restore(a, src, 99, .{}));
+}
+
+test "restore_leaves_what_the_snapshot_had_left_out" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const src: Source = .{ .name = "src", .path = f.src, .skip = &.{ .{ .folder = "", .pattern = "cache" }, .{ .folder = "", .pattern = "*.log" } } };
+    for ([_][]const u8{ "a", "cache/one", "cache/deep/two", "x.log" }) |p| try f.put(p, "1");
+    _ = try f.store.take(a, src, .{ .when = .hand });
+    // kept from now on, which changed none of them: the folder is as it was
+    try t.expect(try f.store.isAs(a, "src", 1, f.root, null));
+    try f.put("cache.txt", "3");
+    try f.put("c", "3");
+    try t.expect(!try f.store.isAs(a, "src", 1, f.root, null));
+    const r = try f.store.restore(a, f.source(), 1, .{});
+    try expectNames(&.{ "c", "cache.txt" }, r.deleted);
+    try t.expectEqual(0, r.written.len);
+    for ([_][]const u8{ "a", "cache/one", "cache/deep/two", "x.log" }) |p| try t.expectEqualStrings("1", try f.get(p));
 }
 
 test "restore_never_writes_through_a_symbolic_link" {
