@@ -693,6 +693,7 @@ function heldRows(change, shown, own) {
     else if (shifted(was.get(r), seenAt(r))) holdMoved(r, shown);
   }
   found();
+  if (S.drawn) noteSpot();
 }
 const rows = () => document.querySelectorAll("#needs .choices, #log .choices");
 
@@ -5230,12 +5231,15 @@ function showAvatarSize(size) {
   if (avatarSize() === size) return renderStageBtn();
   // the log stays at its end if it was there; a place being read further up stays
   const atEnd = logStood();
-  document.documentElement.dataset.avatar = size;
-  renderStageBtn();
-  // (its line about a live session is another at each size)
-  if (S.data) renderCard();
-  if (atEnd && logFar() > 0) $("log").scrollTop = logPlace();
-  fitStage();
+  // (and the button that was pressed stays under the hand, where the page is scrolled)
+  steady(() => {
+    document.documentElement.dataset.avatar = size;
+    renderStageBtn();
+    // (its line about a live session is another at each size)
+    if (S.data) renderCard();
+    if (atEnd && logFar() > 0) $("log").scrollTop = logPlace();
+    fitStage();
+  });
 }
 
 let sizeHad = null;
@@ -7169,6 +7173,117 @@ document.addEventListener("visibilitychange", () => {
     bar.observe($("liveLast"));
   } else addEventListener("resize", () => { above(); fitStage(); renderLive(); if (link !== "ok") barSays($("linkNote"), $("linkNote").says); });
   if (document.fonts) document.fonts.ready.then(renderLive);
+}
+
+// Where the owner is in the page: what has the focus, if it is in view, else
+// what stands at the top of what is scrolled (`e`), with how far down that is
+// (`at`), or how much of it has gone over the top (`gone`). When the window
+// changes its size (a phone turned, an edge dragged, one column for two) the
+// page is laid out anew, and what scrolls keeps only its number of pixels:
+// that comes back here, as near as the window has room. It holds through a
+// whole row of changes, so a window made small and large again shows what it
+// did before; what the owner scrolls, presses or types makes it another.
+let spot = null;
+let spotEnd = 0;
+let spotSize = "";
+let handInSide = false;
+const oneColumn = matchMedia("(max-width: 900px)");
+const windowSize = () => [innerWidth, innerHeight].join();
+const topOf = (e) => e.getBoundingClientRect().top;
+/** Whether the middle of `e` is in view, in all that it scrolls in. */
+function midSeen(e) {
+  const r = e.getBoundingClientRect();
+  const y = (r.top + r.bottom) / 2;
+  if (!r.height || y < 0 || y > innerHeight) return false;
+  for (let box = e.parentElement; box && box !== document.body; box = box.parentElement) {
+    if (getComputedStyle(box).overflowY === "visible") continue;
+    const q = box.getBoundingClientRect();
+    if (y < q.top || y > q.bottom) return false;
+  }
+  return true;
+}
+/** What scrolls the side panel (null: the page, in one column), and between which edges what it shows is to stand. */
+function sideView() {
+  const side = document.querySelector(".side");
+  if (oneColumn.matches) return { by: null, top: 0, from: 8, to: innerHeight - 8, far: scrollY };
+  const r = side.getBoundingClientRect();
+  return { by: side, top: r.top, from: r.top + 8, to: Math.min(r.bottom, innerHeight) - 28, far: side.scrollTop };
+}
+function spotNow() {
+  const side = document.querySelector(".side");
+  const a = document.activeElement;
+  const v = sideView();
+  if (a && a !== document.body && !a.matches(".item, #log, [role=tabpanel], dialog") && midSeen(a)) {
+    // (what is held at the top of its item stands for the item)
+    const e = side.contains(a) && a.closest(".title-foot") ? a.closest(".item") : a;
+    return { a, e, at: side.contains(a) && v.far > 0 ? topOf(e) - v.top : null, gone: 0, top: topOf(e) };
+  }
+  if (v.far <= 0 || document.querySelector("dialog[open]")) return null;
+  const parts = [...(v.by ? [] : document.querySelectorAll(".stage, .chat")), ...side.querySelectorAll(".item, h2, .fold li")];
+  const e = parts.find((x) => x.getBoundingClientRect().bottom > v.top + 24);
+  if (!e) return null;
+  const r = e.getBoundingClientRect();
+  return { a: null, e, at: r.top - v.top, gone: r.top < v.top ? (v.top - r.top) / r.height : 0, top: r.top, two: !!v.by };
+}
+/** Finds it, unless a change of the window's size is under way, or it stands where it was left. */
+function noteSpot() {
+  if (performance.now() < spotEnd || (spotSize && spotSize !== windowSize())) return;
+  spotSize = windowSize();
+  const a = document.activeElement;
+  if (spot && spot.e.isConnected && Math.abs(topOf(spot.e) - spot.top) < 2 && (spot.a ? spot.a === a : !midSeen(a))) return;
+  spot = spotNow();
+}
+function toSpot() {
+  const s = spot;
+  if (!s || !s.e.isConnected || !s.e.getClientRects().length || (globalThis.visualViewport && visualViewport.scale > 1.01)) return;
+  // (beside the chat the side panel was scrolled by itself: in one column it is what is read only if it was the last that was touched)
+  if (!s.a && s.two && oneColumn.matches && !handInSide) return;
+  heldRows(() => {
+    const v = sideView();
+    const by = (d) => { if (Math.abs(d) >= 1) v.by ? (v.by.scrollTop += d) : window.scrollBy(0, d); };
+    if (s.at !== null && document.querySelector(".side").contains(s.e)) {
+      const r = s.e.getBoundingClientRect();
+      const to = s.gone ? v.top - s.gone * r.height : v.top + s.at;
+      by(r.top - (s.a ? Math.max(v.from, Math.min(to, v.to - r.height)) : to));
+    } else if (s.at !== null && !v.by) by(topOf(s.e) + s.gone * s.e.offsetHeight - (s.gone ? 0 : s.at));
+    if (s.a && document.activeElement === s.a) {
+      const f = frameOf(s.a);
+      if (f.offsetHeight + 16 <= innerHeight) {
+        roomUnder(f);
+        f.scrollIntoView({ block: "nearest" });
+        const r = f.getBoundingClientRect();
+        // (its ring too)
+        if (!f.closest("dialog")) window.scrollBy(0, r.top < 8 ? r.top - 8 : Math.max(0, r.bottom + 8 - innerHeight));
+      }
+    }
+  }, S.drawn);
+  s.top = topOf(s.e);
+}
+{
+  let runs = false;
+  const next = () => {
+    toSpot();
+    runs = performance.now() < spotEnd;
+    if (runs) requestAnimationFrame(next);
+    else spotSize = windowSize();
+  };
+  addEventListener("resize", () => {
+    if (spotSize === windowSize() && !runs) return;
+    // (its lines wrap, the stage and the chat share the window, over the next few frames)
+    spotEnd = performance.now() + 300;
+    toSpot();
+    if (!runs) requestAnimationFrame(next);
+    runs = true;
+  });
+  // the owner's own hand on it, meanwhile: theirs holds
+  for (const on of ["wheel", "touchmove", "pointerdown", "keydown"]) addEventListener(on, (e) => {
+    if (e.target !== document.body && e.target.closest) handInSide = !!e.target.closest(".side");
+    if (performance.now() >= spotEnd) return;
+    spotEnd = 0;
+    spotSize = windowSize();
+    spot = null;
+  }, { capture: true, passive: true });
+  for (const on of ["focusin", "input", "scroll"]) addEventListener(on, noteSpot, true);
 }
 
 // ---- start ----

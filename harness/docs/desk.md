@@ -91,6 +91,11 @@ under Needs you, and its title stays in view while the rest of the item
 scrolls beneath it. A new item too tall for the chat is shown from its
 title on.
 
+When the window changes its size, or a phone is turned, what you are at
+stays in view: the field or button with the focus, or else the item or line
+at the top of what you had scrolled to. Making the window as it was brings
+back what it showed.
+
 **What allows is read first.** An answer that allows something ("Allow
 once", "Always allow", "Approve", "Send" of a draft) is taken only when
 the first and the last line of the item's title, of its text and of its
@@ -162,7 +167,8 @@ run stopped."), and only "It is closed." when it is not among the last
 twenty of the past hour, or when your own answer from here had no reply and
 may have been the one. A press on an item that has closed is told how, as in
 Telegram and the terminal: "Already answered: allowed once, 14:03." What
-comes after it is held for half a second, as every new item is. One without
+comes after it is held for half a second, as every new item is (counted from
+the first frame that shows it, and anew if the window is hidden within it). One without
 a title is titled by its kind. A title is the first line of its item's text;
 where harness cut that line (at 200 bytes) the title ends at its last whole
 word with "…" and the text goes on from there, so no word stands twice, here

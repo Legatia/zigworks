@@ -438,6 +438,27 @@ under `harness-vVERSION`.
 - When harness stops answering while "This app has a new version." stands
   under an app, the line that says so fills the same strip. A dark band was
   left between the two.
+- The half second in which a new answer, or one that has moved, takes no
+  press counts from the first frame that shows it, on the desk, in the bar,
+  in the floating window and in the desk app's own questions. It counted
+  from the moment the page had made it: in a window that was hidden, or slow
+  to draw, a click already on its way could land on an answer nobody had
+  seen yet.
+- When the window changes its size, or a phone is turned, the field or
+  button you are at stays in view, or else the item or line you were
+  reading; making the window as it was brings back what it showed. The page
+  kept its number of pixels and showed another place.
+- The button for the avatar's size stays where it was pressed when the page
+  is scrolled.
+- What is said under an item ("Not answered: ...") no longer covers the edge
+  of its field or its answers at the foot of the side panel.
+- Words typed but not sent are there again after a visit to the Inbox app.
+- A window that was signed out says so of a message it couldn't send, and no
+  longer that harness isn't answering.
+- A question that waits stands in the conversation from the start, and what
+  harness says after the answer comes below it.
+- Lately is hidden while it is empty, and the note under "Deny" says what a
+  deny does.
 
 ### Times
 
