@@ -99,7 +99,8 @@ pub const Early = struct {
 };
 
 /// What a question that asks for a secret says (`Item.asksSecret`): whole
-/// words, small or capital letters, with or without an "s" at the end.
+/// words, small or capital letters, with or without accents and an "s" at
+/// the end (`bareAt` gives both sides' letters).
 const secret_words = [_][]const u8{
     "password",      "passwd",      "passphrase",     "passcode",    "code",
     "pin",           "tan",         "puk",            "otp",         "2fa",
@@ -110,21 +111,20 @@ const secret_words = [_][]const u8{
     "login detail",  "card number", "account number", "iban",        "social security",
 };
 
-/// The same in German, French, Spanish, Slovene and Polish, a comma after
-/// each but the last.
+/// The same in German, French, Spanish, Slovene and Polish, without their
+/// accents, a comma after each but the last.
 const secret_words_abroad =
-    "wlan-schlüssel,wlan-key,authentifikator,sozialversicherung,sozialversicherungsnummer," ++
-    "mot de passe,clé wi-fi,clé wifi,clé du wi-fi,clé du wifi,authentificateur,sécurité sociale," ++
-    "contraseña,código,clave,autenticador,seguridad social," ++
-    "geslo,gesla,koda,kodo,ključ wi-fi,ključ za wi-fi,avtentikator,emšo,EMŠO," ++
-    "hasło,hasła,kod,kodu,klucz wi-fi,klucz do wi-fi,uwierzytelniająca,pesel";
+    "wlan-schlussel,wlan-schluessel,wlan-key,authentifikator,sozialversicherung,sozialversicherungsnummer," ++
+    "mot de passe,cle wi-fi,cle wifi,cle du wi-fi,cle du wifi,authentificateur,securite sociale," ++
+    "contrasena,codigo,clave,autenticador,seguridad social," ++
+    "geslo,gesla,koda,kodo,kljuc wi-fi,kljuc za wi-fi,avtentikator,emso," ++
+    "haslo,hasla,kod,kodu,klucz wi-fi,klucz do wi-fi,uwierzytelniajaca,pesel";
 
 /// German puts words together: these count inside a longer one too
-/// ("Routerpasswort", "Bankzugangsdaten"); with an umlaut, in capitals of
-/// their own (only ASCII's are compared as small ones).
+/// ("Routerpasswort", "Bankzugangsdaten").
 const secret_parts =
-    "passwort,passwörter,passwÖrter,kennwort,kennwörter,kennwÖrter,einmalcode,aktivierungscode," ++
-    "freischaltcode,bestätigungscode,bestÄtigungscode,sicherheitscode,zugangscode,zugangsdaten,geheimzahl";
+    "passwort,passworter,passwoerter,kennwort,kennworter,kennwoerter,einmalcode,aktivierungscode," ++
+    "freischaltcode,bestatigungscode,bestaetigungscode,sicherheitscode,zugangscode,zugangsdaten,geheimzahl";
 
 /// Whether `text` asks for a secret, going by its words.
 fn saysSecret(text: []const u8) bool {
@@ -132,23 +132,87 @@ fn saysSecret(text: []const u8) bool {
     var abroad = std.mem.splitScalar(u8, secret_words_abroad, ',');
     while (abroad.next()) |w| if (says(text, w)) return true;
     var parts = std.mem.splitScalar(u8, secret_parts, ',');
-    while (parts.next()) |w| if (std.ascii.findIgnoreCase(text, w) != null) return true;
+    while (parts.next()) |w| {
+        for (0..text.len) |i| if (wordAt(text, i, w) != null) return true;
+    }
     return false;
+}
+
+/// One character of a text as the lists above write it: a small letter
+/// without its accent, "-" and " " also for their kinds that don't break.
+const Bare = struct {
+    ch: u8,
+    len: usize,
+    /// Any other character that isn't ASCII.
+    const other = 0x80;
+    /// An accent that follows its letter as a character of its own.
+    const mark = 0x81;
+};
+
+/// The letters from U+00C0 and from U+0100 on without their accents; "?":
+/// none of a to z.
+const latin_1 = "aaaaaa?ceeeeiiii?nooooo?ouuuuy??";
+const latin_a = "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiii??jjkkkllllllllllnnnnnnnnnoooooo??rrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs";
+
+fn bareAt(text: []const u8, i: usize) Bare {
+    const c = text[i];
+    if (c < 0x80) return .{ .ch = std.ascii.toLower(c), .len = 1 };
+    const len = std.unicode.utf8ByteSequenceLength(c) catch 1;
+    if (i + len > text.len) return .{ .ch = Bare.other, .len = 1 };
+    const next = if (len > 1) text[i + 1] & 0x3f else 0;
+    const ch: u8 = switch (c) {
+        0xc3 => if (text[i + 1] == 0xbf) 'y' else latin_1[next & 0x1f],
+        0xc4 => latin_a[next],
+        0xc5 => latin_a[64 + @as(usize, next)],
+        0xcc => Bare.mark,
+        0xcd => if (next < 0x30) Bare.mark else Bare.other,
+        0xc2 => if (next == 0x20) ' ' else Bare.other,
+        0xe2 => switch (std.mem.readInt(u16, text[i + 1 ..][0..2], .big)) {
+            0x8090...0x8093 => '-',
+            0x80af => ' ',
+            else => Bare.other,
+        },
+        else => Bare.other,
+    };
+    return .{ .ch = if (ch == '?') Bare.other else ch, .len = len };
+}
+
+/// Where `word` ends if it stands at `i` of `text`, accents after its last
+/// letter included.
+fn wordAt(text: []const u8, i: usize, word: []const u8) ?usize {
+    var at = i;
+    for (word, 0..) |w, n| {
+        if (n > 0) at = pastMarks(text, at);
+        if (at >= text.len) return null;
+        const p = bareAt(text, at);
+        if (p.ch != w) return null;
+        at += p.len;
+    }
+    return pastMarks(text, at);
+}
+
+fn pastMarks(text: []const u8, from: usize) usize {
+    var at = from;
+    while (at < text.len) {
+        const p = bareAt(text, at);
+        if (p.ch != Bare.mark) break;
+        at += p.len;
+    }
+    return at;
 }
 
 /// Whether `text` has `word` standing by itself (see `secret_words`).
 fn says(text: []const u8, word: []const u8) bool {
-    var at: usize = 0;
-    while (std.ascii.findIgnoreCasePos(text, at, word)) |i| : (at = i + 1) {
+    for (0..text.len) |i| {
+        var end = wordAt(text, i, word) orelse continue;
         if (i > 0) {
-            // (back to where the character before it begins)
+            // (back to where the letter before it begins)
             var b = i - 1;
-            while (b > 0 and text[b] & 0xc0 == 0x80) b -= 1;
+            while (b > 0 and (text[b] & 0xc0 == 0x80 or bareAt(text, b).ch == Bare.mark)) b -= 1;
             if (letterAt(text, b)) continue;
             // (a QR code is a picture)
             if (i >= 3 and std.mem.eql(u8, word, "code") and std.ascii.eqlIgnoreCase(text[i - 3 .. i - 1], "qr") and (text[i - 1] == '-' or text[i - 1] == ' ')) continue;
         }
-        var end = i + word.len;
         if (end < text.len and std.ascii.toLower(text[end]) == 's') end += 1;
         if (end == text.len or !letterAt(text, end)) return true;
     }
@@ -1306,6 +1370,19 @@ test "a_question_that_asks_for_a_secret_says_so_to_a_page_while_it_is_open" {
         "Die Kartengeheimzahl?",
         "Der Freischaltcode?",
         "Wie lautet der Simfreischaltcode?",
+        // capitals with accents, none where some belong, accents that are
+        // characters of their own, a hyphen and a space that don't break
+        "WLAN-SCHLÜSSEL?",
+        "CÓDIGO DE VERIFICACIÓN",
+        "Codigo de acceso?",
+        "SU CONTRASEÑA, POR FAVOR",
+        "SÉCURITÉ SOCIALE ?",
+        "CLÉ WI-FI ?",
+        "Cle\u{301} du Wi\u{2011}Fi\u{a0}?",
+        "KLJUČ ZA WI-FI?",
+        "TWOJE HASŁO?",
+        "ALLE PASSWO\u{308}RTER?",
+        "Alle Passwoerter?",
         // in capitals too, umlauts among them
         "ALLE PASSWÖRTER?",
         "DIE ROUTERKENNWÖRTER?",

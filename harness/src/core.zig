@@ -22357,6 +22357,26 @@ pub const Core = struct {
         return c.masks.scrubAlloc(a, try std.fmt.allocPrint(a, "{s}{s}", .{ head, try copies.diffText(c.io, a, c.workspace, path, list, 2048, 12 << 10) }));
     }
 
+    /// After a copy was applied: which files it wrote over or removed that
+    /// the snapshot taken first doesn't hold, or why there is no snapshot.
+    fn notInSnapshot(c: *Core, a: std.mem.Allocator, out: *std.ArrayList(u8), list: []const copies.Change, done: copies.Applied, which: copies.Which, snap: []const u8, id: u64, none: ?[]const u8) !void {
+        var over: std.ArrayList([]const u8) = .empty;
+        for (list) |ch| {
+            if (ch.what == .added or copies.dotName(ch.rel) != (which == .dots)) continue;
+            for (done.left) |l| {
+                if (std.mem.eql(u8, l, ch.rel)) break;
+            } else try over.append(a, ch.rel);
+        }
+        if (over.items.len == 0) return;
+        if (none) |why| return out.print(a, " No snapshot was taken first: {s}.", .{why});
+        const lost = c.snaps.lacks(a, snap, id, over.items) catch |e| return out.print(a, " The snapshot taken first can't be read: {s}.", .{snapshots_mod.whyNot(e)});
+        for (lost, 0..) |rel, i| {
+            if (i == 12) return out.print(a, " and {d} more.", .{lost.len - i});
+            try out.print(a, "{s}{s}", .{ if (i > 0) ", " else " Not in the snapshot taken first: ", rel });
+        }
+        if (lost.len > 0) try out.append(a, '.');
+    }
+
     /// Writes a copy's changes into the workspace: a snapshot of the
     /// workspace first (where folders.ini keeps them), then each changed
     /// file whose workspace file is still as it was when copied. Files
@@ -22374,16 +22394,26 @@ pub const Core = struct {
             c.log.write(.env, false, .{ .event = "apply refused", .name = env, .copy = name, .why = "the copy changed after it was listed", .files = broken.len, .item = if (item != 0) @as(?u64, item) else null }) catch {};
             return error.CopyChangedSinceShown;
         };
+        // what may be lost with it is said: the files the snapshot leaves
+        // out, or that there is none
+        var snap_name: []const u8 = "";
+        var snap_id: u64 = 0;
+        var no_snap: ?[]const u8 = null;
         switch (try c.snapSource(a, "/")) {
-            .src => |src| {
-                _ = c.snaps.take(a, src, .{ .when = .hand, .label = try std.fmt.allocPrint(a, "before run {s}'s copy is applied", .{name}) }) catch {};
+            .src => |src| if (c.snaps.take(a, src, .{ .when = .hand, .label = try std.fmt.allocPrint(a, "before run {s}'s copy is applied", .{name}) })) |taken| {
+                snap_name = src.name;
+                snap_id = taken.id;
+                no_snap = taken.refused;
+            } else |e| {
+                no_snap = snapshots_mod.whyNot(e);
             },
-            .say => {},
+            .say => |s| no_snap = std.mem.trimEnd(u8, s, "."),
         }
         const done = try copies.apply(c.io, a, c.workspace, path, list, which);
         c.log.write(.env, false, .{ .event = "applied", .name = env, .copy = name, .written = done.written, .removed = done.removed, .left = done.left.len, .held = done.held.len, .item = if (item != 0) @as(?u64, item) else null }) catch {};
         var out: std.ArrayList(u8) = .empty;
         try out.print(a, "Applied run {s}'s copy ({s}){s}: {d} written, {d} removed.", .{ name, env, if (which == .dots) ", its dot names" else "", done.written, done.removed });
+        try notInSnapshot(c, a, &out, list, done, which, snap_name, snap_id, no_snap);
         if (done.held.len > 0) {
             // asked by themselves: programs read these as their settings
             var names: std.ArrayList(u8) = .empty;
@@ -41369,6 +41399,38 @@ test "a_runs_writes_stay_in_its_copy_until_the_owner_applies_them" {
     const lt = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.log, a, .unlimited);
     for ([_][]const u8{ "\"kind\":\"env\",\"rid\":", "\"event\":\"copy\",\"name\":\"box\",\"files\":2", "\"event\":\"applied\",\"name\":\"box\"", "\"event\":\"dropped\",\"name\":\"box\"" }) |want|
         try t.expect(std.mem.indexOf(u8, lt, want) != null);
+}
+
+test "applying_a_copy_says_which_files_its_snapshot_lacks" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.environments, .data = "[default]\nenv = box\n[box]\nkind = sandbox\nworkspace = copy\n" });
+    try writeRules(&f, "allow write_file *\n");
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    const big = try std.fs.path.join(a, &.{ f.core.workspace, "big.txt" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = big, .data = "over eight bytes\n" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.workspace, "a.txt" }), .data = "a\n" });
+    f.core.snaps.max_file = 8;
+    try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\"big.txt\",\"content\":\"new\\n\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "write_file", "{\"path\":\"a.txt\",\"content\":\"b\\n\"}"));
+    try f.e.script(3, model.toolReply("tu_3", "write_file", "{\"path\":\"made.txt\",\"content\":\"made\\n\"}"));
+    try f.e.script(4, model.textReply("changed"));
+    f.core.chatTurn("change them");
+    try f.rec.waitFor("BUTTONS Copy [1]\nRun ");
+    try f.press("apply");
+    // the file it holds and the one that wasn't there aren't named
+    try f.rec.waitFor("copy (box): 3 written, 0 removed. Not in the snapshot taken first: big.txt.");
+    // none at all: said with its reason
+    f.core.snaps.max_file = 100 << 20;
+    f.core.snaps.max_files = 1;
+    try f.e.script(5, model.toolReply("tu_4", "write_file", "{\"path\":\"a.txt\",\"content\":\"c\\n\"}"));
+    try f.e.script(6, model.textReply("changed again"));
+    f.core.chatTurn("again");
+    try f.rec.waitFor("BUTTONS Copy [2]\nRun ");
+    try f.press("apply");
+    try f.rec.waitFor("copy (box): 1 written, 0 removed. No snapshot was taken first: over 1 files.");
 }
 
 test "apply_check_applies_when_the_check_passes" {

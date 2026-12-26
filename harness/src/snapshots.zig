@@ -489,6 +489,19 @@ pub const Store = struct {
         return changesBetween(arena, from, old.files, now.files);
     }
 
+    /// Those of `rels` (paths inside `name`'s folder) its snapshot `id`
+    /// doesn't hold: left out by skip, in a `.git`, too big, not readable.
+    pub fn lacks(s: *Store, arena: std.mem.Allocator, name: []const u8, id: u64, rels: []const []const u8) ![]const []const u8 {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const snap = try s.load(arena, try s.folderDir(arena, name), id);
+        var held: std.StringHashMapUnmanaged(void) = .empty;
+        for (snap.files) |sf| try held.put(arena, sf.path, {});
+        var out: std.ArrayList([]const u8) = .empty;
+        for (rels) |rel| if (!held.contains(try relOf(arena, rel))) try out.append(arena, rel);
+        return out.items;
+    }
+
     /// Takes back run `rid`'s changes file by file, from its "before" and
     /// "after" snapshot of each folder (a helper's "before" names the run
     /// as its `parent`). A file now as the run left it gets its old
