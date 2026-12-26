@@ -337,20 +337,26 @@ pub const with_files: Question = .{
 };
 pub const WithFiles = enum { rename, write, read };
 
-/// One file is named, it is there, and a file is to be written: whether
-/// its new text is made from the text it has now (a change inside it:
-/// "Delete the last line of plan.md"), or is other text that is to go
-/// into it ("Save that to recipe.md", "Write a note to list.md"). Only
-/// the first is read before it is written.
-pub const is_change: Question = .{
+/// What a message that names one file, which is there, wants done with
+/// it. Asked before `with_files`, which has no answer for a change inside
+/// the file: it took "Delete the last line of plan.md" for a file to
+/// write, and the text was then made up from the message. Only a change
+/// is read before it is written; other text that is to go into the file
+/// ("Save that to recipe.md", "Add to list.md: eggs") is filled in as
+/// picked. Where no answer is sure, `with_files` is asked as before.
+pub const with_file: Question = .{
     .system = "You sort what a person asks their assistant to do with a file. You answer with one letter.",
-    .ask = "Where does the new text come from?",
-    .answers = &.{ "from the text the file has now: something in it is deleted, sorted, corrected, shortened, replaced or translated", "from somewhere else: the message itself, or what was said before, is saved into the file" },
+    .ask = "Which is it?",
+    .answers = &.{ "rename or move the file", "change the text the file has now: delete, sort, correct, shorten, rewrite or replace something in it", "write, save or add other text into the file", "read, check or translate the file and only answer; no file is written or changed" },
 };
+pub const WithFile = enum { rename, change, write, read };
 
-/// Whether `is_change`'s shares say that the file's own text is changed.
-pub fn changes(shares: []const f64) bool {
-    return shares[0] >= sure;
+/// What the shares of `with_file`'s answers say, when one of them is sure.
+pub fn fileAsk(shares: []const f64) ?WithFile {
+    for (shares, std.enums.values(WithFile)) |share, is| {
+        if (share >= sure) return is;
+    }
+    return null;
 }
 
 /// What the shares of `with_files`'s answers say, when one of them is
@@ -610,6 +616,33 @@ fn plainPath(x: []const u8) []const u8 {
     var y = x;
     while (std.mem.startsWith(u8, y, "./") or std.mem.startsWith(u8, y, ".\\")) y = y[2..];
     return y;
+}
+
+/// The input of the call that writes after a change inside the file
+/// `name` was asked, as it is made: under that file's name, and never
+/// added to its end. A small model gave the call a name of its own
+/// ("cleaned_old.md", or the request's first word and the name as one
+/// name), so the new text stood where nobody had asked for it, and a
+/// file that came back as it was counted as a copy. Under the file's own
+/// name harness puts it beside the file, by the rule for every picked
+/// write. Added to the end, the new text would stand in the old file
+/// after the old one.
+pub fn changeOf(a: Allocator, input_json: []const u8, name: []const u8) ![]const u8 {
+    var v = jv.parse(a, input_json) orelse return input_json;
+    if (v != .object) return input_json;
+    const same = sameName(jv.str(jv.get(v, "path")) orelse "", name);
+    if (same and jv.get(v, "append") == null) return input_json;
+    if (!same) try v.object.put(a, "path", .{ .string = name });
+    _ = v.object.orderedRemove("append");
+    return std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})});
+}
+
+/// What is told of a change that went into the new file `new` beside
+/// `name`: the answer is written from it. From "saved in a new file" a
+/// small model made "The last line has been saved in a new file" of
+/// "Delete the last line of plan.md".
+pub fn changeTold(a: Allocator, new: []const u8, name: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "the change was made in a copy of {s}, saved as {s}. {s} itself was left as it is", .{ name, new, name });
 }
 
 /// What a copy's call gave, `outcome`, with what the new file is: the
@@ -2646,11 +2679,25 @@ test "the_file_itself_written_with_the_text_it_had_is_no_change" {
     const again = "{\"path\":\"plan.md\",\"content\":\"# Trip\\n\\nTrain at 9  \\nHotel\"}";
     try t.expectEqualStrings(again, (try writtenFrom(a, again, &two)).call.input_json);
     try t.expectEqualStrings("plan.md is as it was.", try notChanged(a, "plan.md"));
-    // a change inside it only where the model is sure of that
-    try t.expect(changes(&.{ 0.6, 0.4 }));
-    try t.expect(!changes(&.{ 0.5, 0.5 }));
-    try t.expect(!changes(&.{ 0.1, 0.9 }));
-    try t.expectEqualStrings("The person says: \"Sort plan.md\"\n\nWhere does the new text come from?\nA. from the text the file has now: something in it is deleted, sorted, corrected, shortened, replaced or translated\nB. from somewhere else: the message itself, or what was said before, is saved into the file", try is_change.message(a, "Sort plan.md", false));
+    // a change inside plan.md goes under its name, whatever name the model
+    // gave the call, and is never added to the file's end
+    try t.expectEqualStrings("{\"path\":\"plan.md\",\"content\":\"x\"}", try changeOf(a, "{\"path\":\"cleaned_plan.md\",\"content\":\"x\"}", "plan.md"));
+    try t.expectEqualStrings("{\"path\":\"plan.md\",\"content\":\"x\"}", try changeOf(a, "{\"path\":\"Shorten plan.md\",\"content\":\"x\",\"append\":true}", "plan.md"));
+    try t.expectEqualStrings("{\"path\":\"./Plan.md\",\"content\":\"x\"}", try changeOf(a, "{\"path\":\"./Plan.md\",\"content\":\"x\",\"append\":true}", "plan.md"));
+    const as_made = "{\"path\":\"./plan.md\",\"content\":\"x\"}";
+    try t.expectEqualStrings(as_made, try changeOf(a, as_made, "plan.md"));
+    try t.expectEqualStrings("not json", try changeOf(a, "not json", "plan.md"));
+    try t.expectEqualStrings("the change was made in a copy of plan.md, saved as plan-2.md. plan.md itself was left as it is", try changeTold(a, "plan-2.md", "plan.md"));
+    // what is to be done with the one file: each of the four only where
+    // the model is sure of it
+    try t.expectEqual(with_file.answers.len, std.enums.values(WithFile).len);
+    try t.expectEqual(WithFile.rename, fileAsk(&.{ 0.56, 0.44, 0, 0 }).?);
+    try t.expectEqual(WithFile.change, fileAsk(&.{ 0, 0.6, 0.4, 0 }).?);
+    try t.expectEqual(WithFile.write, fileAsk(&.{ 0, 0.2, 0.7, 0.1 }).?);
+    try t.expectEqual(WithFile.read, fileAsk(&.{ 0.1, 0.3, 0, 0.6 }).?);
+    try t.expectEqual(null, fileAsk(&.{ 0.02, 0.5, 0.48, 0 }));
+    try t.expectEqual(null, fileAsk(&.{ 0.25, 0.25, 0.25, 0.25 }));
+    try t.expectEqualStrings("The person says: \"Sort plan.md\"\n\nWhich is it?\nA. rename or move the file\nB. change the text the file has now: delete, sort, correct, shorten, rewrite or replace something in it\nC. write, save or add other text into the file\nD. read, check or translate the file and only answer; no file is written or changed", try with_file.message(a, "Sort plan.md", false));
 }
 
 test "a_look_isnt_the_action_that_was_picked" {

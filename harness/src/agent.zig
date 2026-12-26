@@ -4586,6 +4586,8 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         var beside: std.ArrayList(NewFile) = .empty;
         // the file this step's call is a copy of
         var copy_of: ?[]const u8 = null;
+        // the file whose own text this step's call writes anew, changed
+        var change_of: ?[]const u8 = null;
         // after files were read the request had only their text and the
         // owner's words: what was said before is nothing to check the call by
         // (a long answer before it had the right call thrown away)
@@ -4594,6 +4596,12 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             .call => |c| {
                 reply.blocks = c.blocks;
                 written = c.written;
+                // a change inside one file: the new text is that file's,
+                // whatever name the model gave the call
+                if (small.call.from.len > 0) if (wanted) |w| if (w.itself) {
+                    reply.blocks[0].tool_use.input_json = try pick.changeOf(a, reply.blocks[0].tool_use.input_json, w.name);
+                    change_of = w.name;
+                };
                 if (small.call.from.len > 0) switch (try pick.writtenFrom(a, reply.blocks[0].tool_use.input_json, small.call.from)) {
                     .call => |x| {
                         reply.blocks[0].tool_use.input_json = x.input_json;
@@ -4751,6 +4759,8 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             var out = try callTool(r, a, u.name, u.input_json);
             if (!out.is_error) for (beside.items) |x| if (std.mem.eql(u8, x.id, u.id)) {
                 out.text = x.told;
+                // the file's own text, changed: said so, with both names
+                if (change_of) |name| out.text = try pick.changeTold(a, x.path, name);
             };
             // the file's own text stands in it for the lines the model
             // wrote, which would be the file without its empty lines too:
@@ -5335,8 +5345,8 @@ fn withFiles(s: *Short, said: []const u8) !?pick.WithFiles {
     return pick.filesAsk((try answerTo(s, pick.with_files, said, "says what is to be done with the files")) orelse return null);
 }
 
-fn changesIt(s: *Short, said: []const u8) !bool {
-    return pick.changes((try answerTo(s, pick.is_change, said, "says whether the file's own text is to be changed")) orelse return false);
+fn withFile(s: *Short, said: []const u8) !?pick.WithFile {
+    return pick.fileAsk((try answerTo(s, pick.with_file, said, "says what is to be done with the file")) orelse return null);
 }
 
 fn greets(s: *Short, said: []const u8) !bool {
@@ -5392,7 +5402,23 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
         // name alone is not: every plain note to a new file would cost
         // two requests more
         const about_files = to_write or to_read or of_two or got == .other or got == .say;
-        if (about_files and (f.there.len > 0 or (to_write and f.all.len >= 2)) and (!to_read or f.all.len >= 2 or f.twice)) if (try withFiles(s, text)) |asked| switch (asked) {
+        const ask_files = about_files and (f.there.len > 0 or (to_write and f.all.len >= 2)) and (!to_read or f.all.len >= 2 or f.twice);
+        // one name, and its file is there: asked about that file alone
+        // first, with a change inside it among the answers. The question
+        // about files has none for that, and took "Delete the last line
+        // of plan.md" for a file to write. Where no answer is sure, the
+        // question about files is asked as for any other message
+        const about_one: ?pick.WithFile = if (ask_files and f.all.len == 1 and f.there.len == 1 and !f.twice) try withFile(s, text) else null;
+        // only to be read, though the model itself picked a write: the two
+        // don't agree, and the question about files settles it as it did
+        // before ("Zachowaj to w pomysly.md: ..." was read and said back,
+        // and nothing was saved)
+        const asked: ?pick.WithFiles = if (!ask_files) null else if (about_one) |one| switch (one) {
+            .rename => .rename,
+            .change, .write => .write,
+            .read => if (to_write) try withFiles(s, text) else .read,
+        } else try withFiles(s, text);
+        if (asked) |is| switch (is) {
             .rename => {
                 // a tool of the owner's own or of an MCP server may be
                 // one that renames: then it is the model's to call. What
@@ -5432,15 +5458,15 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
                 // the file's text would be made up from the message
                 try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "a file is named twice and one is to be written: the owner is asked" });
                 return .{ .tell = .{ .text = try pick.askFor(a, text, pick.named_twice, try languageOf(s, text)) } };
-            } else if (hasTool(defs, "write_file") and f.all.len == 1 and f.there.len == 1 and try changesIt(s, text)) {
-                // one name, its file is there, and the model says its own
-                // text is to be changed ("Delete the last line of
-                // plan.md"). Filled in as picked, the file's text would be
-                // made up from the message; so it is read first, and the
-                // call that writes is asked with its text. What it writes
-                // goes beside the old file, by the rule for every picked
-                // write. Text from elsewhere that is to go into the file
-                // ("Save that to recipe.md") is filled in as picked
+            } else if (hasTool(defs, "write_file") and about_one == .change) {
+                // the model says the file's own text is to be changed
+                // ("Delete the last line of plan.md"). Filled in as
+                // picked, the file's text would be made up from the
+                // message; so it is read first, and the call that writes
+                // is asked with its text. What it writes goes beside the
+                // old file, by the rule for every picked write. Text from
+                // elsewhere that is to go into the file ("Save that to
+                // recipe.md") is filled in as picked
                 const x = f.all[0];
                 try r.logRun(.model, false, .{ .provider = r.client.provider, .model = r.client.model, .event = "a change inside a file: it is read first, and the new text goes beside it" });
                 return .{ .call = .{ .row = pick.rowOf("read_file"), .named = try f.opened(s, .{ .name = x.name, .ways = x.ways, .there = true, .was = stampOf(r, a, x.name), .itself = true }, false) } };
@@ -14063,17 +14089,15 @@ test "a_small_model_never_saves_the_beginning_of_an_answer_or_writes_over_a_file
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/list.md", .data = "mine\n" });
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/list-2.md", .data = "mine too\n" });
     try picks(&f, 10, "write_file");
-    try answers(&f, 12, 3, 1);
-    // text of the message's own, not a change to what the file has
-    try answers(&f, 14, 2, 1);
-    try f.e.script(16, try model.oaToolReply(a, "c2", "write_file", "{\"path\":\"list.md\",\"content\":\"x\"}"));
-    try f.e.script(17, model.oaTextReply("English"));
-    try f.e.script(18, model.oaTextReply("Saved as list-3.md."));
+    try answers(&f, 12, 4, 2);
+    try f.e.script(14, try model.oaToolReply(a, "c2", "write_file", "{\"path\":\"list.md\",\"content\":\"x\"}"));
+    try f.e.script(15, model.oaTextReply("English"));
+    try f.e.script(16, model.oaTextReply("Saved as list-3.md."));
     freeResult(&f.run, try f.say("Write a note to list.md"));
     try t.expectEqualStrings("mine\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/list.md", a, .limited(100)));
     try t.expectEqualStrings("mine too\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/list-2.md", a, .limited(100)));
     try t.expectEqualStrings("x", try f.e.tmp.dir.readFileAlloc(t.io, "ws/list-3.md", a, .limited(100)));
-    try t.expect(std.mem.indexOf(u8, try f.e.request(18), "saved in a new file, list-3.md. The old list.md was left as it is") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(16), "saved in a new file, list-3.md. The old list.md was left as it is") != null);
 }
 
 test "a_picked_file_that_is_written_with_every_tool_goes_beside_the_old_one_too" {
@@ -14091,42 +14115,92 @@ test "a_picked_file_that_is_written_with_every_tool_goes_beside_the_old_one_too"
     // a file that is there is named: the model is asked what is to be
     // done with it, and says a file is to be written
     try picks(&f, 5, "write_file");
-    try answers(&f, 7, 3, 1);
-    // and that its text is what was said before, no change to the file's
-    try answers(&f, 9, 2, 1);
-    try f.e.script(11, try model.oaToolReply(a, "c1", "write_file", "{\"path\":\"recipe.md\",\"content\":\"Soup of beans\"}"));
-    try f.e.script(12, try model.oaToolReply(a, "c2", "write_file", "{\"path\":\"recipe.md\",\"content\":\"Soup of beans, hot\"}"));
-    try f.e.script(13, model.oaTextReply("English"));
-    try f.e.script(14, model.oaTextReply("Saved as recipe-2.md."));
+    try answers(&f, 7, 4, 2);
+    try f.e.script(9, try model.oaToolReply(a, "c1", "write_file", "{\"path\":\"recipe.md\",\"content\":\"Soup of beans\"}"));
+    try f.e.script(10, try model.oaToolReply(a, "c2", "write_file", "{\"path\":\"recipe.md\",\"content\":\"Soup of beans, hot\"}"));
+    try f.e.script(11, model.oaTextReply("English"));
+    try f.e.script(12, model.oaTextReply("Saved as recipe-2.md."));
     const r = try f.say("Save that to recipe.md");
     defer freeResult(&f.run, r);
     try t.expectEqualStrings("Saved as recipe-2.md.", r.text);
-    try t.expect(try toolsIn(&f, 12) > 1);
-    try t.expectEqual(@as(usize, 0), try toolsIn(&f, 14));
-    try t.expect(std.mem.indexOf(u8, try f.e.request(14), "saved in a new file, recipe-2.md. The old recipe.md was left as it is") != null);
+    try t.expect(try toolsIn(&f, 10) > 1);
+    try t.expectEqual(@as(usize, 0), try toolsIn(&f, 12));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(12), "saved in a new file, recipe-2.md. The old recipe.md was left as it is") != null);
     try t.expectEqualStrings("mine\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/recipe.md", a, .limited(100)));
     try t.expectEqualStrings("Soup of beans, hot", try f.e.tmp.dir.readFileAlloc(t.io, "ws/recipe-2.md", a, .limited(100)));
     // more at its end, or a file it has read first: the file itself
-    try picks(&f, 15, "write_file");
-    try answers(&f, 17, 3, 1);
-    try answers(&f, 19, 2, 1);
-    try f.e.script(21, model.oaTextReply("Hm."));
-    try f.e.script(22, try model.oaToolReply(a, "c3", "write_file", "{\"path\":\"recipe.md\",\"content\":\"more\\n\",\"append\":true}"));
-    try f.e.script(23, model.oaTextReply("English"));
-    try f.e.script(24, model.oaTextReply("Added."));
+    try picks(&f, 13, "write_file");
+    try answers(&f, 15, 4, 2);
+    try f.e.script(17, model.oaTextReply("Hm."));
+    try f.e.script(18, try model.oaToolReply(a, "c3", "write_file", "{\"path\":\"recipe.md\",\"content\":\"more\\n\",\"append\":true}"));
+    try f.e.script(19, model.oaTextReply("English"));
+    try f.e.script(20, model.oaTextReply("Added."));
     freeResult(&f.run, try f.say("Write more under recipe.md"));
     try t.expectEqualStrings("mine\nmore\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/recipe.md", a, .limited(100)));
-    // neither answer is sure: the turn goes on as picked
-    try picks(&f, 25, "write_file");
-    try f.e.script(27, try oneLetter(a, 'B', 0.9));
-    try f.e.script(28, try oneLetter(a, 'A', 0.9));
-    try f.e.script(29, model.oaTextReply("Hm."));
-    try f.e.script(30, try model.oaToolReply(a, "c4", "read_file", "{\"path\":\"recipe.md\"}"));
-    try f.e.script(31, try model.oaToolReply(a, "c5", "write_file", "{\"path\":\"recipe.md\",\"content\":\"less\"}"));
-    try f.e.script(32, model.oaTextReply("English"));
-    try f.e.script(33, model.oaTextReply("Shorter now."));
+    // no answer is sure, about the one file or about files: the turn goes
+    // on as picked
+    try picks(&f, 21, "write_file");
+    try f.e.script(23, try oneLetter(a, 'B', 0.9));
+    try f.e.script(24, try oneLetter(a, 'A', 0.9));
+    try f.e.script(25, try oneLetter(a, 'B', 0.9));
+    try f.e.script(26, try oneLetter(a, 'A', 0.9));
+    try f.e.script(27, model.oaTextReply("Hm."));
+    try f.e.script(28, try model.oaToolReply(a, "c4", "read_file", "{\"path\":\"recipe.md\"}"));
+    try f.e.script(29, try model.oaToolReply(a, "c5", "write_file", "{\"path\":\"recipe.md\",\"content\":\"less\"}"));
+    try f.e.script(30, model.oaTextReply("English"));
+    try f.e.script(31, model.oaTextReply("Shorter now."));
     freeResult(&f.run, try f.say("Make recipe.md shorter"));
     try t.expectEqualStrings("less", try f.e.tmp.dir.readFileAlloc(t.io, "ws/recipe.md", a, .limited(100)));
+}
+
+test "a_file_is_asked_about_as_before_where_a_write_was_picked_and_the_answer_is_only_read" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withSmallModel(&f);
+    const a = f.e.arena.allocator();
+    const ideas = "A walk in the hills.\n";
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/ideas.md", .data = ideas });
+    // the model picks a write, and then says of the file that it is only
+    // to be read. The two don't agree, so the question about files is
+    // asked as well, and what it says counts: a file to write, filled in
+    // as picked, beside the file that is there
+    try picks(&f, 1, "write_file");
+    try answers(&f, 3, 4, 3);
+    try answers(&f, 5, 3, 1);
+    try f.e.script(7, try model.oaToolReply(a, "c1", "write_file", "{\"path\":\"ideas.md\",\"content\":\"x\"}"));
+    try f.e.script(8, model.oaTextReply("English"));
+    try f.e.script(9, model.oaTextReply("Kept in ideas-2.md."));
+    const r1 = try f.say("Write a note to ideas.md");
+    defer freeResult(&f.run, r1);
+    try t.expectEqualStrings("Kept in ideas-2.md.", r1.text);
+    try t.expectEqualStrings("x", try f.e.tmp.dir.readFileAlloc(t.io, "ws/ideas-2.md", a, .limited(100)));
+    try t.expectEqualStrings(ideas, try f.e.tmp.dir.readFileAlloc(t.io, "ws/ideas.md", a, .limited(100)));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(3), "Which is it?\\nA. rename or move the file\\nB. change the text the file has now") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(5), "Which is it?\\nA. rename or move a file\\nB. write, save or copy text into a file") != null);
+
+    // both say that it is only to be read: read and answered from
+    try picks(&f, 10, "write_file");
+    try answers(&f, 12, 4, 3);
+    try answers(&f, 14, 3, 2);
+    try f.e.script(16, model.oaTextReply("English"));
+    try f.e.script(17, model.oaTextReply("It has one line."));
+    const r2 = try f.say("How many lines does ideas.md have?");
+    defer freeResult(&f.run, r2);
+    try t.expectEqualStrings("It has one line.", r2.text);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/ideas-3.md", .{}));
+
+    // no write was picked: what the model says of the one file counts,
+    // and the question about files is not asked
+    try picks(&f, 18, "other");
+    try answers(&f, 20, 4, 3);
+    try f.e.script(22, model.oaTextReply("English"));
+    try f.e.script(23, model.oaTextReply("A walk in the hills."));
+    const r3 = try f.say("What does ideas.md say?");
+    defer freeResult(&f.run, r3);
+    try t.expectEqualStrings("A walk in the hills.", r3.text);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(20), "rename or move the file") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(22), "rename or move a file") == null);
 }
 
 test "a_done_action_is_told_when_its_answer_is_none" {
@@ -14325,12 +14399,13 @@ test "a_file_stays_when_another_tool_worked_before_it_is_written" {
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/recipe.md", .data = "mine\n" });
     try picks(&f, 1, "write_file");
     try f.e.script(3, model.oaTextReply("Hm."));
-    try f.e.script(4, try model.oaToolReply(a, "c1", "remember", "{\"text\":\"The owner likes soup\"}"));
+    try f.e.script(4, model.oaTextReply("Hm."));
+    try f.e.script(5, try model.oaToolReply(a, "c1", "remember", "{\"text\":\"The owner likes soup\"}"));
     // two for one name in one answer: a file each
     const one = "{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"recipe.md\\\",\\\"content\\\":\\\"one\\\"}\"}}";
     const two = "{\"id\":\"c3\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"recipe.md\\\",\\\"content\\\":\\\"two\\\"}\"}}";
-    try f.e.script(5, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[" ++ one ++ "," ++ two ++ "]},\"finish_reason\":\"tool_calls\"}]}");
-    try f.e.script(6, model.oaTextReply("Saved in two files."));
+    try f.e.script(6, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[" ++ one ++ "," ++ two ++ "]},\"finish_reason\":\"tool_calls\"}]}");
+    try f.e.script(7, model.oaTextReply("Saved in two files."));
     const r = try f.say("Save that to recipe.md");
     defer freeResult(&f.run, r);
     try t.expectEqualStrings("Saved in two files.", r.text);
@@ -14552,7 +14627,7 @@ test "the_files_a_message_names_are_opened_for_a_small_model_and_the_answer_is_f
     // one file that is there is enough where the pick is a plain answer,
     // and there too the model is asked what is to be done with it
     try picks(&f, 39, "chat");
-    try answers(&f, 41, 3, 2);
+    try answers(&f, 41, 4, 3);
     try f.e.script(43, model.oaTextReply("English"));
     try f.e.script(44, model.oaTextReply("Pociąg w piątek o 9. Hotel na dwie noce."));
     const r8 = try f.say("Translate plan.md into Polish");
@@ -14563,32 +14638,34 @@ test "the_files_a_message_names_are_opened_for_a_small_model_and_the_answer_is_f
     // begins by saying that nothing was written or changed, so that a
     // change that was asked for is never told as done
     try picks(&f, 45, "chat");
-    try f.e.script(47, try oneLetter(a, 'C', 0.9));
-    try f.e.script(48, try oneLetter(a, 'C', 0.9));
-    try f.e.script(49, model.oaTextReply("English"));
-    try f.e.script(50, model.oaTextReply("The file was only read, nothing was changed."));
+    try f.e.script(47, try oneLetter(a, 'B', 0.9));
+    try f.e.script(48, try oneLetter(a, 'B', 0.9));
+    try f.e.script(49, try oneLetter(a, 'C', 0.9));
+    try f.e.script(50, try oneLetter(a, 'C', 0.9));
+    try f.e.script(51, model.oaTextReply("English"));
+    try f.e.script(52, model.oaTextReply("The file was only read, nothing was changed."));
     const r10 = try f.say("Sort the lines of plan.md");
     defer freeResult(&f.run, r10);
     try t.expectEqualStrings("The file was only read, nothing was changed.", r10.text);
-    try t.expect(std.mem.indexOf(u8, try f.e.request(50), "Outcome: the file was only read, nothing was written or changed.\\nplan.md:\\n> Train on Friday at 9\\n> Hotel for two nights\\nOwner: Sort the lines of plan.md\\nWrite in English.") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(52), "Outcome: the file was only read, nothing was written or changed.\\nplan.md:\\n> Train on Friday at 9\\n> Hotel for two nights\\nOwner: Sort the lines of plan.md\\nWrite in English.") != null);
     // and with none that is there, the plain answer is as it was
-    try picks(&f, 51, "chat");
-    try f.e.script(53, model.oaTextReply("English"));
-    try f.e.script(54, model.oaTextReply("You're welcome."));
+    try picks(&f, 53, "chat");
+    try f.e.script(55, model.oaTextReply("English"));
+    try f.e.script(56, model.oaTextReply("You're welcome."));
     const r9 = try f.say("Thanks for gone.md");
     defer freeResult(&f.run, r9);
     try t.expectEqualStrings("You're welcome.", r9.text);
-    try t.expect(std.mem.indexOf(u8, try f.e.request(54), "[note] Answer from what you know.") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(56), "[note] Answer from what you know.") != null);
     // the picked read of one file is the model's own call, with no
     // question before it
-    try picks(&f, 55, "read_file");
-    try f.e.script(57, try model.oaToolReply(a, "c7", "read_file", "{\"path\":\"plan.md\"}"));
-    try f.e.script(58, model.oaTextReply("English"));
-    try f.e.script(59, model.oaTextReply("A train and a hotel."));
+    try picks(&f, 57, "read_file");
+    try f.e.script(59, try model.oaToolReply(a, "c7", "read_file", "{\"path\":\"plan.md\"}"));
+    try f.e.script(60, model.oaTextReply("English"));
+    try f.e.script(61, model.oaTextReply("A train and a hotel."));
     const r11 = try f.say("What is in plan.md?");
     defer freeResult(&f.run, r11);
     try t.expectEqualStrings("A train and a hotel.", r11.text);
-    try t.expectEqual(@as(usize, 1), try toolsIn(&f, 57));
+    try t.expectEqual(@as(usize, 1), try toolsIn(&f, 59));
 }
 
 test "a_file_is_written_from_the_files_a_small_model_was_given_first_and_one_that_wasnt_is_said" {
@@ -14636,7 +14713,7 @@ test "a_file_is_written_from_the_files_a_small_model_was_given_first_and_one_tha
     const r2 = try f.say("Take the hotel from plan.md and save it to hotel.md");
     defer freeResult(&f.run, r2);
     try t.expectEqualStrings("What should be in hotel.md?\nhotel.md was not written.", r2.text);
-    f.e.tmp.dir.access(t.io, "ws/hotel.md", .{}) catch |e| try t.expectEqual(error.FileNotFound, e);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/hotel.md", .{}));
 
     // only to be read, as the model says: nothing is written. The file
     // that is there is opened without a request, and the owner reads
@@ -14661,7 +14738,7 @@ test "a_file_is_written_from_the_files_a_small_model_was_given_first_and_one_tha
     const r5 = try f.say("What would go from plan.md into list.md?");
     defer freeResult(&f.run, r5);
     try t.expectEqualStrings("A train and a hotel.", r5.text);
-    f.e.tmp.dir.access(t.io, "ws/list.md", .{}) catch |e| try t.expectEqual(error.FileNotFound, e);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/list.md", .{}));
 
     // not clear whether to read or to write, which the owner was asked:
     // with a file that is there and one to write, the model is asked
@@ -14694,70 +14771,71 @@ test "a_file_is_changed_by_reading_it_first_and_the_new_text_goes_beside_it" {
     const a = f.e.arena.allocator();
     const plan = "Train on Friday at 9\nHotel for two nights\n";
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/plan.md", .data = plan });
-    // one file, and it is there: the model says a file is to be written,
-    // and that its new text is made from the text it has. No file is
-    // asked about, for there is one name; it is read with no request, and
-    // the call that writes is asked with its text
+    // one file, and it is there: asked what is to be done with it, the
+    // model says that the text it has is to be changed. It is read with no
+    // request, and the call that writes is asked with its text
     try picks(&f, 1, "write_file");
-    try answers(&f, 3, 3, 1);
-    try answers(&f, 5, 2, 0);
-    try f.e.script(7, try model.oaToolReply(a, "c1", "write_file", "{\"path\":\"plan.md\",\"content\":\"> Train on Friday at 9\"}"));
-    try f.e.script(8, model.oaTextReply("English"));
-    try f.e.script(9, model.oaTextReply("The plan without its last line is in plan-2.md; plan.md is as it was."));
+    try answers(&f, 3, 4, 1);
+    // the model gives the call a name of its own, and would add the text
+    // to the file's end: the new text is plan.md's, and goes beside it
+    try f.e.script(5, try model.oaToolReply(a, "c1", "write_file", "{\"path\":\"cleaned_plan.md\",\"content\":\"> Train on Friday at 9\",\"append\":true}"));
+    try f.e.script(6, model.oaTextReply("English"));
+    try f.e.script(7, model.oaTextReply("The plan without its last line is in plan-2.md; plan.md is as it was."));
     const r1 = try f.say("Delete the last line of plan.md");
     defer freeResult(&f.run, r1);
     try t.expectEqualStrings("The plan without its last line is in plan-2.md; plan.md is as it was.", r1.text);
     try t.expectEqualStrings("Train on Friday at 9", try f.e.tmp.dir.readFileAlloc(t.io, "ws/plan-2.md", a, .limited(100)));
     try t.expectEqualStrings(plan, try f.e.tmp.dir.readFileAlloc(t.io, "ws/plan.md", a, .limited(100)));
-    try t.expect(std.mem.indexOf(u8, try f.e.request(5), "The person says: \\\"Delete the last line of plan.md\\\"\\n\\nWhere does the new text come from?\\nA. from the text the file has now") != null);
-    const call = try f.e.request(7);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/cleaned_plan.md", .{}));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(3), "The person says: \\\"Delete the last line of plan.md\\\"\\n\\nWhich is it?\\nA. rename or move the file\\nB. change the text the file has now") != null);
+    const call = try f.e.request(5);
     try t.expect(std.mem.indexOf(u8, call, "The assistant has read for it:\\nplan.md:\\n> Train on Friday at 9\\n> Hotel for two nights\\n\\nNow the owner says: Delete the last line of plan.md") != null);
-    try t.expectEqual(@as(usize, 1), try toolsIn(&f, 7));
-    // the answer is asked from what became of it: the new file's name,
-    // and that the old one was left
-    try t.expect(std.mem.indexOf(u8, try f.e.request(9), "saved in a new file, plan-2.md. The old plan.md was left as it is") != null);
+    try t.expectEqual(@as(usize, 1), try toolsIn(&f, 5));
+    // the answer is asked from what became of it: that the change was
+    // made in a copy, the new file's name, and that the old one was left
+    try t.expect(std.mem.indexOf(u8, try f.e.request(7), "Owner: Delete the last line of plan.md\\nOutcome: the change was made in a copy of plan.md, saved as plan-2.md. plan.md itself was left as it is\\nWrite in English.") != null);
     const msgs = f.conv.turns.items[f.conv.turns.items.len - 1].messages.items;
     try t.expectEqualStrings("read_file", msgs[1].blocks[0].tool_use.name);
     try t.expectEqualStrings("write_file", msgs[3].blocks[0].tool_use.name);
 
-    // the file comes back as it was shown: no change was made, so nothing
-    // is written beside it, and the owner reads so whatever the answer says
-    try picks(&f, 10, "write_file");
-    try answers(&f, 12, 3, 1);
-    try answers(&f, 14, 2, 0);
-    try f.e.script(16, try model.oaToolReply(a, "c2", "write_file", "{\"path\":\"plan.md\",\"content\":\"> Train on Friday at 9\\n> Hotel for two nights\"}"));
-    try f.e.script(17, model.oaTextReply("English"));
-    try f.e.script(18, model.oaTextReply("I have sorted the lines of plan.md."));
+    // the file comes back as it was shown, under whatever name: no change
+    // was made, so nothing is written beside it or as a copy, and the
+    // owner reads so whatever the answer says
+    try picks(&f, 8, "write_file");
+    try answers(&f, 10, 4, 1);
+    try f.e.script(12, try model.oaToolReply(a, "c2", "write_file", "{\"path\":\"sorted.md\",\"content\":\"> Train on Friday at 9\\n> Hotel for two nights\"}"));
+    try f.e.script(13, model.oaTextReply("English"));
+    try f.e.script(14, model.oaTextReply("I have sorted the lines of plan.md."));
     const r2 = try f.say("Sort the lines of plan.md");
     defer freeResult(&f.run, r2);
     try t.expectEqualStrings("I have sorted the lines of plan.md.\nplan.md is as it was.", r2.text);
-    try t.expect(std.mem.indexOf(u8, try f.e.request(18), "Outcome: nothing was done, the change to plan.md did not work, so no file was written. Say so, and that plan.md is as it was.\\nWrite in English.") != null);
-    f.e.tmp.dir.access(t.io, "ws/plan-3.md", .{}) catch |e| try t.expectEqual(error.FileNotFound, e);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(14), "Outcome: nothing was done, the change to plan.md did not work, so no file was written. Say so, and that plan.md is as it was.\\nWrite in English.") != null);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/plan-3.md", .{}));
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/sorted.md", .{}));
     try t.expectEqualStrings(plan, try f.e.tmp.dir.readFileAlloc(t.io, "ws/plan.md", a, .limited(100)));
 
     // no call comes, and with every tool none either: the owner reads
     // that the file is as it was
-    try picks(&f, 19, "write_file");
-    try answers(&f, 21, 3, 1);
-    try answers(&f, 23, 2, 0);
-    try f.e.script(25, model.oaTextReply("Done."));
-    try f.e.script(26, model.oaTextReply("I have deleted the first line."));
-    try f.e.script(27, model.oaTextReply("English"));
-    try f.e.script(28, model.oaTextReply("Which line should go?"));
+    try picks(&f, 15, "write_file");
+    try answers(&f, 17, 4, 1);
+    try f.e.script(19, model.oaTextReply("Done."));
+    try f.e.script(20, model.oaTextReply("I have deleted the first line."));
+    try f.e.script(21, model.oaTextReply("English"));
+    try f.e.script(22, model.oaTextReply("Which line should go?"));
     const r3 = try f.say("Take the first line out of plan.md");
     defer freeResult(&f.run, r3);
     try t.expectEqualStrings("Which line should go?\nplan.md is as it was.", r3.text);
 
     // only to be read, as the model says: the file is read and answered
-    // from, nothing is asked about a change, and nothing is written
-    try picks(&f, 29, "write_file");
-    try answers(&f, 31, 3, 2);
-    try f.e.script(33, model.oaTextReply("English"));
-    try f.e.script(34, model.oaTextReply("It has two lines."));
+    // from, and nothing is written
+    try picks(&f, 23, "other");
+    try answers(&f, 25, 4, 3);
+    try f.e.script(27, model.oaTextReply("English"));
+    try f.e.script(28, model.oaTextReply("It has two lines."));
     const r4 = try f.say("How many lines does plan.md have?");
     defer freeResult(&f.run, r4);
     try t.expectEqualStrings("It has two lines.", r4.text);
-    f.e.tmp.dir.access(t.io, "ws/plan-3.md", .{}) catch |e| try t.expectEqual(error.FileNotFound, e);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/plan-3.md", .{}));
 
     // a file longer than a request has room for: written anew from its
     // beginning it would lack the rest, so no call that writes is asked
@@ -14765,29 +14843,27 @@ test "a_file_is_changed_by_reading_it_first_and_the_new_text_goes_beside_it" {
     var n: usize = 0;
     while (big.items.len < pick.max_outcome + 2000) : (n += 1) try big.print(a, "Line {d} of the long list, with a few words more.\n", .{n});
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/big.md", .data = big.items });
-    try picks(&f, 35, "write_file");
-    try answers(&f, 37, 3, 1);
-    try answers(&f, 39, 2, 0);
-    try f.e.script(41, model.oaTextReply("English"));
-    try f.e.script(42, model.oaTextReply("big.md is too long for me to change."));
+    try picks(&f, 29, "write_file");
+    try answers(&f, 31, 4, 1);
+    try f.e.script(33, model.oaTextReply("English"));
+    try f.e.script(34, model.oaTextReply("big.md is too long for me to change."));
     const r5 = try f.say("Delete the last line of big.md");
     defer freeResult(&f.run, r5);
     try t.expectEqualStrings("big.md is too long for me to change.\nbig.md is as it was.", r5.text);
-    try t.expect(std.mem.indexOf(u8, try f.e.request(42), "Outcome: nothing was done, big.md is too long to be changed whole, so no file was written. Say so.\\nWrite in English.") != null);
-    f.e.tmp.dir.access(t.io, "ws/big-2.md", .{}) catch |e| try t.expectEqual(error.FileNotFound, e);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(34), "Outcome: nothing was done, big.md is too long to be changed whole, so no file was written. Say so.\\nWrite in English.") != null);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/big-2.md", .{}));
     try t.expectEqualStrings(big.items, try f.e.tmp.dir.readFileAlloc(t.io, "ws/big.md", a, .limited(20000)));
     // the same where the tool gives the file in parts
     f.run.env.tool_output_bytes = 200;
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/mid.md", .data = big.items[0..600] });
-    try picks(&f, 43, "write_file");
-    try answers(&f, 45, 3, 1);
-    try answers(&f, 47, 2, 0);
-    try f.e.script(49, model.oaTextReply("English"));
-    try f.e.script(50, model.oaTextReply("mid.md is too long for me to change."));
+    try picks(&f, 35, "write_file");
+    try answers(&f, 37, 4, 1);
+    try f.e.script(39, model.oaTextReply("English"));
+    try f.e.script(40, model.oaTextReply("mid.md is too long for me to change."));
     const r6 = try f.say("Delete the last line of mid.md");
     defer freeResult(&f.run, r6);
     try t.expectEqualStrings("mid.md is too long for me to change.\nmid.md is as it was.", r6.text);
-    f.e.tmp.dir.access(t.io, "ws/mid-2.md", .{}) catch |e| try t.expectEqual(error.FileNotFound, e);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/mid-2.md", .{}));
 }
 
 test "a_file_written_under_another_name_than_the_one_asked_for_is_said" {
@@ -14884,7 +14960,7 @@ test "a_copy_has_the_files_own_text_and_of_a_longer_file_the_owner_reads_what_wa
     try t.expectEqualStrings("A long list of lines.", try f.e.tmp.dir.readFileAlloc(t.io, "ws/big-short.md", a, .limited(1000)));
     // the same after an answer from it
     try picks(&f, 37, "chat");
-    try answers(&f, 39, 3, 2);
+    try answers(&f, 39, 4, 3);
     try f.e.script(41, model.oaTextReply("English"));
     try f.e.script(42, model.oaTextReply("It is a long list."));
     const r5 = try f.say("What is big.md about?");
@@ -14906,7 +14982,7 @@ test "a_copy_has_the_files_own_text_and_of_a_longer_file_the_owner_reads_what_wa
     try t.expectEqualStrings("big.md is too long for me to copy.\nbig-2.md was not written.", r6.text);
     try t.expect(std.mem.indexOf(u8, try f.e.request(49), "continue with offset") == null);
     try t.expect(std.mem.indexOf(u8, try f.e.request(51), "Outcome: nothing was done, big.md is too long to be copied whole, so no file was written. Say so.\\nWrite in English.") != null);
-    f.e.tmp.dir.access(t.io, "ws/big-2.md", .{}) catch |e| try t.expectEqual(error.FileNotFound, e);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/big-2.md", .{}));
 }
 
 test "a_name_there_is_no_file_of_is_the_new_file_only_where_the_model_does_not_say_otherwise" {
@@ -14931,7 +15007,7 @@ test "a_name_there_is_no_file_of_is_the_new_file_only_where_the_model_does_not_s
     try t.expect(std.mem.indexOf(u8, try f.e.request(5), "Which file gets the new text?\\nA. gone.md\\nB. plan.md\"") != null);
     try t.expect(std.mem.indexOf(u8, try f.e.request(8), "Outcome: nothing was done, a file it was to be made from isn't there or wasn't opened, so no file was written. Say so.\\nWrite in English.") != null);
     try t.expectEqual(@as(usize, 0), try toolsIn(&f, 8));
-    for ([_][]const u8{ "ws/gone.md", "ws/plan-2.md" }) |x| f.e.tmp.dir.access(t.io, x, .{}) catch |e| try t.expectEqual(error.FileNotFound, e);
+    for ([_][]const u8{ "ws/gone.md", "ws/plan-2.md" }) |x| try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, x, .{}));
     try t.expectEqualStrings(plan, try f.e.tmp.dir.readFileAlloc(t.io, "ws/plan.md", a, .limited(1000)));
     // the model leans to the file that is there, and is not very sure: the
     // name there is no file of is the new file, as it almost always is
@@ -14956,7 +15032,7 @@ test "a_name_there_is_no_file_of_is_the_new_file_only_where_the_model_does_not_s
     const r3 = try f.say("Put plan.md and gone.md together into both.md");
     defer freeResult(&f.run, r3);
     try t.expectEqualStrings("One of them is missing.\nThere is no gone.md.", r3.text);
-    f.e.tmp.dir.access(t.io, "ws/both.md", .{}) catch |e| try t.expectEqual(error.FileNotFound, e);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/both.md", .{}));
     // every named file is there: the one to write is read as little as
     // made up. The other is read, and the new text goes beside the old file
     try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/short.md", .data = "Old.\n" });
@@ -14996,7 +15072,7 @@ test "a_name_there_is_no_file_of_is_the_new_file_only_where_the_model_does_not_s
     defer freeResult(&f.run, r6);
     try t.expectEqualStrings("Both were read, nothing was written.", r6.text);
     try t.expect(std.mem.indexOf(u8, try f.e.request(48), "Outcome: the files were only read, nothing was written or changed.\\nplan.md:") != null);
-    f.e.tmp.dir.access(t.io, "ws/plan-2.md", .{}) catch |e| try t.expectEqual(error.FileNotFound, e);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/plan-2.md", .{}));
     // the file to write is there, and no call comes: that it is there
     // doesn't make it written
     try picks(&f, 49, "write_file");
@@ -15181,7 +15257,7 @@ test "a_renaming_between_two_names_that_have_no_file_is_not_filled_in_either" {
     const r2 = try f.say("Rename gone.md to trip.md");
     defer freeResult(&f.run, r2);
     try t.expectEqualStrings("I could not.\nThere is no gone.md.", r2.text);
-    f.e.tmp.dir.access(t.io, "ws/trip.md", .{}) catch |e| try t.expectEqual(error.FileNotFound, e);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/trip.md", .{}));
 }
 
 test "short_words_after_a_question_of_the_assistants_are_not_asked_about_as_a_greeting" {
@@ -15350,7 +15426,7 @@ test "a_renaming_is_never_filled_in_as_a_file_to_write" {
     try t.expectEqualStrings("I can't rename files. plan.md is as it was.", r1.text);
     try t.expect(std.mem.indexOf(u8, try f.e.request(6), "Outcome: nothing was done, I can't give a file another name or move it. Say so, and that the file is as it was.\\nWrite in English.") != null);
     try t.expectEqual(@as(usize, 0), try toolsIn(&f, 6));
-    f.e.tmp.dir.access(t.io, "ws/trip.md", .{}) catch |e| try t.expectEqual(error.FileNotFound, e);
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "ws/trip.md", .{}));
     // two at once, picked as nothing in the list: the same, and the files
     // aren't opened for it
     try picks(&f, 7, "other");
@@ -15363,7 +15439,7 @@ test "a_renaming_is_never_filled_in_as_a_file_to_write" {
     // to a name that has no ending, with one file named: asked as well
     // when the pick is a write, and no answer gets harness's own sentence
     try picks(&f, 13, "write_file");
-    try answers(&f, 15, 3, 0);
+    try answers(&f, 15, 4, 0);
     try f.e.script(17, model.oaTextReply("English"));
     try f.e.script(18, model.oaTextReply(""));
     const r3 = try f.say("Rename plan.md to trip");
@@ -15378,15 +15454,17 @@ test "a_renaming_is_never_filled_in_as_a_file_to_write" {
     defer freeResult(&f.run, r4);
     try t.expectEqualStrings("Rain falls.", try f.e.tmp.dir.readFileAlloc(t.io, "ws/rain.md", a, .limited(100)));
     // a question about a file, picked as a write: the model says it is
-    // only to be read, so the file is opened and nothing is written
+    // only to be read, of the one file and of files, so the file is
+    // opened and nothing is written
     try picks(&f, 24, "write_file");
-    try answers(&f, 26, 3, 2);
-    try f.e.script(28, model.oaTextReply("English"));
-    try f.e.script(29, model.oaTextReply("A train on Friday."));
+    try answers(&f, 26, 4, 3);
+    try answers(&f, 28, 3, 2);
+    try f.e.script(30, model.oaTextReply("English"));
+    try f.e.script(31, model.oaTextReply("A train on Friday."));
     const r5 = try f.say("What does plan.md say about Friday?");
     defer freeResult(&f.run, r5);
     try t.expectEqualStrings("A train on Friday.", r5.text);
-    try t.expect(std.mem.indexOf(u8, try f.e.request(29), "plan.md:\\n> Train on Friday at 9") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(31), "plan.md:\\n> Train on Friday at 9") != null);
 }
 
 test "a_greeting_is_answered_by_a_short_request_of_its_own" {
@@ -15517,32 +15595,34 @@ test "what_is_said_of_a_file_nobody_opened_is_not_passed_on" {
     try picks(&f, 6, "other");
     try f.e.script(8, try oneLetter(a, 'B', 0.9));
     try f.e.script(9, try oneLetter(a, 'A', 0.9));
-    try f.e.script(10, try model.oaToolReply(a, "c1", "read_file", "{\"path\":\"plan.md\"}"));
-    try f.e.script(11, model.oaTextReply("The train goes at 9."));
+    try f.e.script(10, try oneLetter(a, 'B', 0.9));
+    try f.e.script(11, try oneLetter(a, 'A', 0.9));
+    try f.e.script(12, try model.oaToolReply(a, "c1", "read_file", "{\"path\":\"plan.md\"}"));
+    try f.e.script(13, model.oaTextReply("The train goes at 9."));
     const r2 = try f.say("Go through plan.md for me");
     defer freeResult(&f.run, r2);
     try t.expectEqualStrings("The train goes at 9.", r2.text);
-    try t.expect(try toolsIn(&f, 10) > 1);
+    try t.expect(try toolsIn(&f, 12) > 1);
     // sure that it is only to be read: harness opens it, and no request
     // has a tool
-    try picks(&f, 12, "other");
-    try answers(&f, 14, 3, 2);
-    try f.e.script(16, model.oaTextReply("English"));
-    try f.e.script(17, model.oaTextReply("At 9."));
+    try picks(&f, 14, "other");
+    try answers(&f, 16, 4, 3);
+    try f.e.script(18, model.oaTextReply("English"));
+    try f.e.script(19, model.oaTextReply("At 9."));
     const r5 = try f.say("When does the train in plan.md go?");
     defer freeResult(&f.run, r5);
     try t.expectEqualStrings("At 9.", r5.text);
-    try t.expectEqual(@as(usize, 0), try toolsIn(&f, 17));
-    try t.expect(std.mem.indexOf(u8, try f.e.request(17), "Outcome: \\nplan.md:\\n> Train at 9\\nOwner: When does the train in plan.md go?") != null);
+    try t.expectEqual(@as(usize, 0), try toolsIn(&f, 19));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(19), "Outcome: \\nplan.md:\\n> Train at 9\\nOwner: When does the train in plan.md go?") != null);
     // no file is named: a plan needs no tool
-    try picks(&f, 18, "other");
-    try f.e.script(20, model.oaTextReply("Monday soup, Tuesday fish."));
+    try picks(&f, 20, "other");
+    try f.e.script(22, model.oaTextReply("Monday soup, Tuesday fish."));
     const r3 = try f.say("Plan the meals");
     defer freeResult(&f.run, r3);
     try t.expectEqualStrings("Monday soup, Tuesday fish.", r3.text);
     // nor is it asked of a model that isn't small
     f.client.small = false;
-    try f.e.script(21, model.oaTextReply("They agree."));
+    try f.e.script(23, model.oaTextReply("They agree."));
     const r4 = try f.say("Compare plan.md with budget.md");
     defer freeResult(&f.run, r4);
     try t.expectEqualStrings("They agree.", r4.text);

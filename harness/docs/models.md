@@ -176,6 +176,55 @@ more. Then:
   otherwise the turn goes on as picked. A message picked as a file to
   write that names two files of which neither is there ("Rename gone.md
   to trip.md") is asked about too.
+- **One file that is there:** a message that names one file, and that
+  file is there, is asked about that file alone first. The question has
+  four answers: a renaming, a change of the text the file has now, other
+  text to write into it, or only reading? The question about files has no
+  answer for a change. Of 50 requests like "Delete the last line of
+  plan.md" it took 35 for a file to write, which was then filled in with
+  words of the model's own, and none could go the way below. Where no
+  answer about the one file is sure, the question about files is asked as
+  for any other message, at the price of two more requests. It is asked
+  too where the model picked a file to write and then says that the file
+  is only to be read: the two don't agree. "Zachowaj to w pomysly.md:
+  przyjęcie w ogrodzie" was read and said back that way, and nothing was
+  saved.
+- **A change inside a file** ("Delete the last line of plan.md", "In
+  plan.md, change Friday to Saturday"): harness reads the file and asks
+  for the one call that writes, with the file's text in front of your
+  words. What the model writes is that file's new text, whatever name it
+  gave the call (it wrote "cleaned_old.md", and once a file named after
+  the whole request), and it is never added to the file's end. It goes
+  beside the old file by the rule for every picked write (plan-2.md), and
+  the answer is asked from an outcome that says "the change was made in a
+  copy of plan.md, saved as plan-2.md. plan.md itself was left as it
+  is". Asked from "saved in a new file", a small model answered that the
+  last line had been saved. When the text comes back as it was, or no
+  call comes, nothing is written, and you read "plan.md is as it was."
+  after the answer, whatever the answer says. A file the request has no
+  room for whole (6000 bytes), or that the reader gives in parts, is not
+  written anew: it would lack its end. Nothing is written, the answer
+  says that the file is too long to change, and "big.md is as it was."
+  follows.
+  Measured with Gemma 4 E2B on 93 sentences in English and Polish that
+  were written after the wording was chosen and used once (changes,
+  saves, questions, renamings): the two questions sorted 85 right and 7
+  wrong and left 1 as picked. The question about files alone had 56
+  right, and of the 34 changes none. In the program itself, over 25
+  requests in each language, 19 of 22 changes were written beside the
+  file as asked (one lost its empty lines as well), in 9 to 45 seconds.
+  Not caught: where the pick is the plain read of the one file, nothing
+  is asked. "Change the title of plan.md to Trip in June" is taken for a
+  renaming and gets that answer. "Add a full stop at the end of every
+  line in notes.md" is taken for other text to add and filled in as
+  picked. "Policz słowa w pomysly.md" was once taken for a change, and a
+  file with the number in it was written beside. A translation ("Put
+  plan.md into German") stays between a change and reading and goes on
+  as it did before. Where neither question is sure the turn goes on as
+  picked, and with every tool the model can change the file itself with
+  an edit; it did so once, for "Przenieś ostatnią linię plan.md na
+  początek". And "plan.md is as it was." is English after an answer in
+  another language, like the other sentences harness adds to an answer.
 - **A file to write from others** ("Read plan.md, then write a short
   version to short.md"): first the model is asked which of the named
   files gets the new text, with the names as the answers. A name that has
