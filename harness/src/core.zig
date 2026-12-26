@@ -7940,16 +7940,19 @@ pub const Core = struct {
 
     /// `/answer`'s words `rest`, sent in `conv`, as the log and the desk's
     /// echo in Telegram show them: without the answer where that
-    /// conversation is private, or the item, or the item asks for a secret.
+    /// conversation is private, or the item, or the item asks for a secret;
+    /// so too where no item has the number, or no number comes first (a
+    /// slip of it, whatever it was meant for).
     fn answerShown(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) []const u8 {
         const w = util.splitWord(rest);
+        if (w.word.len == 0) return rest;
+        const id = std.fmt.parseInt(u64, w.word, 10) catch return "(withheld)";
         if (w.rest.len == 0) return rest;
-        const id = std.fmt.parseInt(u64, w.word, 10) catch 0;
         const private = c.convPrivate(conv);
         const keep = private or keep: {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
-            const it = c.inbox.find(id) orelse break :keep false;
+            const it = c.inbox.find(id) orelse break :keep true;
             break :keep it.private or it.asksSecret();
         };
         if (!keep) return rest;
@@ -56969,12 +56972,27 @@ test "words_answered_by_command_to_a_private_question_or_one_for_a_secret_are_in
     try deskSends(&f, "diary", "/Answer 4 wordsD");
     try f.rec.waitFor("You, on the desk: /answer 4 (withheld)");
     try deskSends(&f, "main", "/answer 77");
+    // a slip of the number, or none at all
+    try t.expectEqual(5, try openQuestion(&f, "main", "What is the password of the router?"));
+    try deskSends(&f, "main", "/answer 55 wordsE");
+    try f.rec.waitFor("You, on the desk: /answer 55 (withheld)");
+    try deskSends(&f, "main", "/answer wordsF of mine");
+    try f.rec.waitFor("You, on the desk: /answer (withheld)");
+    try deskSends(&f, "main", "/answer wordsG");
+    for (0..100) |_| {
+        if (f.rec.count("You, on the desk: /answer (withheld)") == 2) break;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+    try t.expectEqual(2, f.rec.count("You, on the desk: /answer (withheld)"));
+    _ = try f.core.command(a, "/answer wordsG");
     const lt = try logText(&f);
     try expectHas(lt, "\"command\":\"/answer\",\"args\":\"1 (withheld)\"");
     try expectHas(lt, "\"command\":\"/answer\",\"args\":\"2 (withheld)\"");
     try expectHas(lt, "\"command\":\"/answer\",\"args\":\"3 green\"");
     try expectHas(lt, "\"command\":\"/answer\",\"args\":\"77\"");
-    for ([_][]const u8{ "wordsA", "wordsB", "wordsC", "wordsD" }) |x| {
+    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"55 (withheld)\"");
+    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"(withheld)\"");
+    for ([_][]const u8{ "wordsA", "wordsB", "wordsC", "wordsD", "wordsE", "wordsF", "wordsG" }) |x| {
         try expectNot(lt, x);
         try t.expectEqual(0, f.rec.count(x));
     }

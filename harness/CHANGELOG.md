@@ -291,7 +291,8 @@ under `harness-vVERSION`.
   on the next line, wasn't a command, and its line in the log had the name.
 - An answer sent with `/answer N` stays out of the log, and out of the
   desk's "You, on the desk: …" in Telegram, where the conversation or the
-  item is private or the item asks for a password or a code.
+  item is private or the item asks for a password or a code, and where the
+  number is missing or no item has it.
 - A password or a code an agent asks you for goes to that agent alone: the
   log and the Inbox say "(withheld)" for it, and `state/inbox` keeps only its
   size. All had the words, and the Inbox app wrote "Answered: text" before
