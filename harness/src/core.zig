@@ -1775,10 +1775,10 @@ pub const Core = struct {
         // the paths live as long as the core, so in their own arena slot
         const home_owned = try gpa.dupe(u8, home);
         errdefer gpa.free(home_owned);
-        var paths_arena: std.heap.ArenaAllocator = .init(gpa);
-        errdefer paths_arena.deinit();
-        c.paths = try Paths.init(paths_arena.allocator(), home_owned);
-        c.paths_arena = paths_arena;
+        // freed where it lives: a copy wouldn't know the blocks added later
+        c.paths_arena = .init(gpa);
+        errdefer c.paths_arena.deinit();
+        c.paths = try Paths.init(c.paths_arena.allocator(), home_owned);
         c.home_owned = home_owned;
         c.folder_lock = try takeLock(io, c.paths);
         errdefer c.releaseFolder();
@@ -1934,6 +1934,7 @@ pub const Core = struct {
         c.mask_pause = null;
         c.masks.on_change = .{ .ctx = c, .changed = masksChanged };
         c.seen = .init(gpa);
+        errdefer c.seen.deinit();
         c.seen.load(io, c.paths.seen) catch {};
         c.written = .init(gpa, io, c.paths.written);
         errdefer c.written.deinit();
@@ -32368,6 +32369,32 @@ test "the_notice_of_missing_log_lines_waits_for_a_chat_and_each_loss_is_told_onc
 }
 
 // (each of them finds the same loss: the status still names the old end)
+test "a_start_that_fails_frees_what_it_held" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const p = try Paths.init(a, f.home);
+    f.core.close();
+    // enough secrets that the paths' memory needs a second block, and a
+    // list of what the news showed before
+    var named: [600]Secrets.Named = undefined;
+    for (&named, 0..) |*n, i| n.* = .{
+        .name = try std.fmt.allocPrint(a, "one-{d}", .{i}),
+        .value = try std.fmt.allocPrint(a, "value-of-{d}-for-tests", .{i}),
+    };
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.seen, .data = "00112233445566778899aabbccddeeff\t1790000000\n" });
+    Io.Dir.cwd().deleteFile(t.io, p.conversations) catch {};
+    try Io.Dir.cwd().createDirPath(t.io, p.conversations);
+    // the test's allocator names what stays behind
+    if (Core.open(t.allocator, t.io, f.home, .{ .named = &named })) |c| {
+        f.core = c;
+        return error.Started;
+    } else |_| {}
+    try Io.Dir.cwd().deleteDir(t.io, p.conversations);
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+}
+
 test "starts_that_fail_after_the_check_of_the_log_leave_one_notice_of_its_loss" {
     const says = "Lines of the log are missing before line ";
     var f: Fix = undefined;
