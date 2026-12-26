@@ -120,10 +120,11 @@ const secret_words_abroad =
     "hasło,hasła,kod,kodu,klucz wi-fi,klucz do wi-fi,uwierzytelniająca,pesel";
 
 /// German puts words together: these count inside a longer one too
-/// ("Routerpasswort", "Bankzugangsdaten").
+/// ("Routerpasswort", "Bankzugangsdaten"); with an umlaut, in capitals of
+/// their own (only ASCII's are compared as small ones).
 const secret_parts =
-    "passwort,passwörter,kennwort,kennwörter,einmalcode,aktivierungscode,bestätigungscode," ++
-    "sicherheitscode,zugangscode,zugangsdaten,geheimzahl";
+    "passwort,passwörter,passwÖrter,kennwort,kennwörter,kennwÖrter,einmalcode,aktivierungscode," ++
+    "freischaltcode,bestätigungscode,bestÄtigungscode,sicherheitscode,zugangscode,zugangsdaten,geheimzahl";
 
 /// Whether `text` asks for a secret, going by its words.
 fn saysSecret(text: []const u8) bool {
@@ -1294,6 +1295,12 @@ test "a_question_that_asks_for_a_secret_says_so_to_a_page_while_it_is_open" {
         "Das Routerkennwort?",
         "Die Bankzugangsdaten?",
         "Die Kartengeheimzahl?",
+        "Der Freischaltcode?",
+        "Wie lautet der Simfreischaltcode?",
+        // in capitals too, umlauts among them
+        "ALLE PASSWÖRTER?",
+        "DIE ROUTERKENNWÖRTER?",
+        "IHR BESTÄTIGUNGSCODE?",
     }) |x| {
         t.expect((try q.of(&b, x, x)).asksSecret()) catch |e| {
             std.debug.print("no secret: {s}\n", .{x});
