@@ -27,6 +27,9 @@ A message that answered a question has no turn of its own: it is a line
 finds it with that run. In a private conversation the gate's line says that
 the owner denied the call, without their words, and `answered in words` has
 their size and hash, also when the question was asked before `/private on`.
+Words that harness took for neither, as several questions waited, are a line
+of kind `chat`, `words not taken` (`conversation`, `text`, `via`, and `said`,
+what harness said to them; in a private conversation sizes and hashes).
 A turn's last line has its `answer`, `steps` and, where the model did not
 end it itself, `ended_by` (`limit_s`: the time limit it reached, in
 seconds). A turn that ends in an error has a last line `failed` (`why`) in

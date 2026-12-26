@@ -99,6 +99,9 @@ under `harness-vVERSION`.
   in the log, in the line of the denied call; they are not any more. Nor are
   they in `state/inbox`, whose file had them until the run read them, and
   words sent after `/private on` are private whatever question they answer.
+- Words you sent while several questions waited stay in the desk's chat after
+  a restart, with harness's "Several questions wait here (1, 2): ...". They
+  were gone.
 - A message you forwarded is never shown on the desk as yours. One from
   WhatsApp was, and any after a restart. One that harness never answered has
   the line "A forwarded message was not answered: harness stopped." there.

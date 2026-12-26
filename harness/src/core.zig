@@ -5583,7 +5583,7 @@ pub const Core = struct {
         }
         if (n == 0) return false;
         if (n > 1) {
-            c.sayIn(conv, std.fmt.allocPrint(a, "Several questions wait here ({s}): reply to the one your words are for, or send /answer ID and your words.", .{ids.items}) catch "Several questions wait here: reply to the one your words are for.");
+            c.notTaken(conv, text, std.fmt.allocPrint(a, "Several questions wait here ({s}): reply to the one your words are for, or send /answer ID and your words.", .{ids.items}) catch "Several questions wait here: reply to the one your words are for.");
             return true;
         }
         const took = c.answerItem(id, "", text, via);
@@ -5594,9 +5594,21 @@ pub const Core = struct {
                 _ = c.msg_turns.add(.{ .chat = chat, .message = msg, .state = .answered, .item = id });
             },
             .closed, .unknown => return false,
-            else => c.sayIn(conv, c.tookText(a, id, took)),
+            else => c.notTaken(conv, text, c.tookText(a, id, took)),
         }
         return true;
+    }
+
+    /// The owner's message `words` in `conv` became neither a turn nor an
+    /// answer: harness says `why`. The log has both in one line, so the
+    /// desk's chat has them after a restart (deskFill).
+    fn notTaken(c: *Core, conv: []const u8, words: []const u8, why: []const u8) void {
+        const via = takeWordsVia();
+        if (via.len > 0) {
+            const from = logVia(via);
+            c.log.write(.chat, c.convPrivate(conv), .{ .event = "words not taken", .conversation = conv, .text = words, .via = if (from.len > 0) @as(?[]const u8, from) else null, .said = why }) catch {};
+        }
+        c.sayIn(conv, why);
     }
 
     /// An edit of the owner's message `m.message_id` in their own chat. Its
@@ -23375,11 +23387,13 @@ pub const Core = struct {
                 continue;
             }
             const when = util.parseIso(jv.str(jv.get(v, "time")) orelse "") orelse continue;
-            if (std.mem.eql(u8, ev, "answered in words")) {
+            const not_taken_line = std.mem.eql(u8, ev, "words not taken");
+            if (not_taken_line or std.mem.eql(u8, ev, "answered in words")) {
                 const conv = jv.str(jv.get(v, "conversation")) orelse continue;
                 const words = jv.str(jv.get(v, "text")) orelse continue;
                 if (c.convPrivate(conv) or !c.deskShows(conv)) continue;
                 _ = c.desk_history.add(conv, .{ .from = .you, .text = words, .at = when, .via = jv.str(jv.get(v, "via")) orelse "" }) catch {};
+                if (not_taken_line) if (jv.str(jv.get(v, "said"))) |said| going.say(conv, said, when);
                 continue;
             }
             if (kind == .chat) {
@@ -58024,6 +58038,31 @@ fn openItemId(f: *Fix, title: []const u8) ?u64 {
     defer f.core.inbox.mutex.unlock(t.io);
     for (f.core.inbox.items.items) |it| if (it.status == .open and std.mem.eql(u8, it.title, title)) return it.id;
     return null;
+}
+
+test "words_no_question_took_stay_in_the_desk_s_chat_after_a_restart" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const choices = [_]inbox_mod.Choice{ .{ .key = "once", .label = "Allow once" }, .{ .key = "deny", .label = "Deny" } };
+    for (0..2) |_| _ = try f.core.addItem(.{ .kind = "approval", .by = "owner", .conversation = "main", .waiter = "run", .title = "Run a command (shell): make", .body = "Run a command (shell): make", .choices = &choices, .text = .reason });
+    try f.core.handleText("not that one");
+    const words = "\"from\":\"you\",\"text\":\"not that one\"";
+    const asks = "\"from\":\"harness\",\"text\":\"Several questions wait here (1, 2): reply to the one your words are for, or send /answer ID and your words.\"";
+    try expectOrder(try deskHistory(&f, "main"), &.{ words, asks });
+    // in private, only their size and hash
+    try f.core.handleText("/private on");
+    try f.core.handleText("the one with my umbrella");
+    try f.rec.waitFor("Several questions wait here (1, 2)");
+    try t.expectEqual(2, f.core.itemsWaiting());
+    try inNoFile(&f, &.{"umbrella"});
+    try f.core.handleText("/private off");
+    try restart(&f);
+    const h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ words, asks });
+    try expectHas(h, "\"via\":\"telegram\"");
+    try t.expectEqual(1, std.mem.count(u8, h, asks));
+    try expectLacks(h, "umbrella");
 }
 
 test "desk_alone_words_that_answer_a_question_after_private_on_are_private" {
