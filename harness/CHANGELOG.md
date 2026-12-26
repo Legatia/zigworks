@@ -563,6 +563,8 @@ under `harness-vVERSION`.
   and where you were. Before, it said "Signed out" until it was loaded again.
 - A reload of the page (Cmd+R) keeps the open run or file, the Log's filter
   and the place. It led back to the list.
+- "Not opened: harness isn't answering." in the Log stands above the page's own
+  line at the foot of a narrow window. That line covered it.
 - Files reads the open folder or file again when you come back to it, and
   every 20 seconds while you see it. What you read stays in its place, and a
   screen reader is told only of what you opened yourself.

@@ -74,7 +74,9 @@ a row, and what was read stays. A restart ends every session and every
 link: an app opened on the desk then says "Signed out. Open the desk from
 the Gweyn Harness app.", as the desk does, and a page opened by its link
 says that the link is from an earlier start. What Log and Files say of a press
-then agrees with it ("Not opened: signed out."), and nothing is asked on. Once
+then agrees with it ("Not opened: signed out."), and nothing is asked on. In a
+narrow window the header's line stands at the foot of the page, and what Log
+and Inbox say at their foot stands above it. Once
 you are signed in again, in another tab or from the Gweyn Harness app, the
 page takes its new link by itself, and Inbox, Log and Files go on where they
 stand, with what is typed in them. An app of your own isn't loaded without
@@ -84,10 +86,11 @@ you: "This app is from an earlier start of harness." has "Reload" beside it.
 change made elsewhere reaches the open page with the answer its header
 reads anyway; it then tells the app: `postMessage({ theme: "dark" })`
 (`system`, `bright` or `dark`). The built-in apps listen; an app of your
-own can, and should take it from `window.parent` alone. Two more such words go
+own can, and should take it from `window.parent` alone. Three more such words go
 between the page and the built-in apps alone: where the app stands (its
-address and what it keeps with it), and that no answer can come any more, or
-from which address after a new start.
+address and what it keeps with it), that no answer can come any more, or
+from which address after a new start, and how much of the frame's foot the
+page's own line covers.
 
 **The order of the apps.** On the page of apps and under the desk's Apps the
 built-in ones come first, then the others by title, in the way Files orders

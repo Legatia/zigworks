@@ -1835,6 +1835,7 @@
     if (line) line.classList.toggle("in", wide);
     if (wide && line.offsetHeight > 44) line.classList.remove("in");
     bar.classList.toggle("off", !!strip());
+    lies();
     if (!newer) return;
     var room = "";
     if (away()) {
@@ -1909,6 +1910,9 @@
   var spoke = false;
   var tried = 0;
   var unheard = 0;
+  // how much of its foot the line above lies over (fitLost): what the app
+  // says there stands clear of it
+  var covered = 0;
   var src = "";
   function ours() {
     return !!frame && !frame.getAttribute("data-app");
@@ -1930,12 +1934,23 @@
   function absent() {
     return shut ? shut.charAt(0).toUpperCase() + shut.slice(1) : AWAY;
   }
+  function lies() {
+    var now = strip() === lost && lost && ours() ? Math.max(0, Math.ceil(frame.getBoundingClientRect().bottom - lost.getBoundingClientRect().top)) : 0;
+    if (now === covered) return;
+    covered = now;
+    tellApp({ under: covered });
+  }
+  function stoodAt() {
+    var word = { ended: shut, place: appAt };
+    if (covered) word.under = covered;
+    tellApp(word);
+  }
   function hear(e) {
     if (!ours() || e.source !== frame.contentWindow || !e.data || !("place" in Object(e.data))) return;
     var p = e.data.place;
     spoke = true;
     tried = 0;
-    if (p === null) return tellApp({ ended: shut, place: appAt });
+    if (p === null) return stoodAt();
     if (typeof p !== "object" || !/^(#[^\s<>"]*)?$/.test(p.at) || typeof p.state !== "object") return;
     var now = { at: p.at, state: p.state };
     var said = JSON.stringify(now);
@@ -1955,7 +1970,7 @@
   }
   function loaded() {
     spoke = false;
-    tellApp({ ended: shut, place: appAt });
+    stoodAt();
     clearTimeout(unheard);
     if (appAt)
       unheard = setTimeout(function () {

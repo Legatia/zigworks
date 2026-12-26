@@ -26,7 +26,7 @@ function node(doc, tag) {
   const e = {
     tagName: String(tag || 'div').toUpperCase(), className: '', children: [], parentNode: null, attrs: {}, listeners: {},
     hidden: false, disabled: false, value: '', open: false, text: '',
-    style: {}, scrollTop: 0, offsetHeight: 0, getBoundingClientRect() { return doc.placeOf ? doc.placeOf(this) : doc.place; },
+    style: { setProperty(k, v) { this[k] = v; } }, scrollTop: 0, offsetHeight: 0, getBoundingClientRect() { return doc.placeOf ? doc.placeOf(this) : doc.place; },
     get textContent() { return this.text + this.children.map((c) => c.textContent).join(''); },
     set textContent(v) { for (const c of this.children) c.parentNode = null; this.children = []; this.text = String(v); },
     classList: {
@@ -1466,6 +1466,7 @@ function frameOf(attrs = {}) {
     addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); },
     load() { (this.listeners.load || []).forEach((fn) => fn({})); },
     focus() {},
+    getBoundingClientRect() { return { top: 0, bottom: 0 }; },
   };
   f.contentWindow = { postMessage: (m) => { if (!('theme' in m)) f.told.push(JSON.stringify(m)); }, location: { replace: (to) => f.sent.push(to) } };
   return f;
@@ -1592,6 +1593,30 @@ await check("shell.js: a frame that Back led to an address of an earlier start g
   f.load();
   await p.elapse();
   eq(f.sent.length, 2, 'twice, not for ever:');
+});
+
+await check('shell.js: its line over the app\'s foot is told to the app by its height, and that it went', async () => {
+  const f = frameOf(), p = await appPage(f, null, { innerWidth: 390 }), read = p.answer;
+  f.getBoundingClientRect = () => ({ top: 45, bottom: 800 });
+  p.document.placeOf = (e) => (e.className === 'lost' ? { top: 768, bottom: 800, height: 32, left: 0, right: 390 } : p.document.place);
+  f.told.length = 0;
+  p.answer = () => { throw new Error('gone'); };
+  await p.poll();
+  eq(f.told.join(), '', 'one miss:');
+  await p.poll();
+  eq(p.lost() + ' ' + f.told.join(), "harness isn't answering. Trying again… {\"under\":32}", 'at the foot:');
+  f.told.length = 0;
+  f.load();
+  eq(f.told.join(), '{"ended":"","place":null,"under":32}', 'an app that is loaded meanwhile:');
+  f.told.length = 0;
+  p.win.innerWidth = 1280;
+  p.win.fire('resize');
+  eq(f.told.join(), '{"under":0}', 'in the header, where it has the room:');
+  p.win.innerWidth = 390;
+  p.win.fire('resize');
+  p.answer = read;
+  await p.poll();
+  eq(p.lost() + f.told.join(), '{"under":0},{"under":32},{"under":0}', 'gone again:');
 });
 
 await check('inbox/app.js: while an urgent alert is open "No open items." is not all it says; the desk, the bar and the Inbox have the same words', async () => {
@@ -3699,6 +3724,21 @@ await check('inbox/app.js: signed out it asks no more, and goes on from where ha
   page.say({ ended: '', from: '/a/two/' });
   await p.settle();
   eq(p.fetched.slice(n).join(), '/a/two/api/inbox?state=all', 'at once from there:');
+});
+
+await check("log/app.js, inbox/app.js: what they say at the foot stands above harness's page's line", async () => {
+  const css = readFileSync(here('../src/apps/common/style.css'), 'utf8');
+  eq(/\np\.lost \{ position: fixed; left: 0; right: 0; bottom: var\(--under, 0px\);/.test(css) && css.includes('\nbody.lost { padding-bottom: calc(84px + var(--under, 0px)); }'), true, 'the sheet:');
+  for (const app of ['log', 'inbox']) {
+    const win = framed(), page = inPage(win), p = app === 'log' ? await log({}, '', win) : await inbox([item(10, 'open')], {}, '', { window: win, location: win.location });
+    const under = () => p.document.documentElement.style['--under'];
+    page.say({ under: 32 });
+    eq(under(), '32px', app + ':');
+    for (const no of ['9px', -4, 1e9, NaN, null]) page.say({ under: no });
+    eq(under(), '32px', app + ', what is no height:');
+    page.say({ ended: '', place: null, under: 0 });
+    eq(under(), '0px', app + ', gone:');
+  }
 });
 
 await check("log/app.js: a load of harness's page brings the open run back, with the filter and the place", async () => {

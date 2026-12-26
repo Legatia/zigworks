@@ -653,6 +653,8 @@
     win.addEventListener("message", function (e) {
       var said = (e.source === win.parent && e.data) || {};
       if (/^(system|bright|dark)$/.test(said.theme)) document.documentElement.setAttribute("data-theme", said.theme);
+      // (its line lies over this page's foot, so high: `p.lost` in style.css)
+      if (typeof said.under === "number" && said.under >= 0 && said.under < 1000) document.documentElement.style.setProperty("--under", said.under + "px");
       if (typeof said.ended === "string" && said.ended !== shut) {
         if (/^\/a\/[\w-]+\/$/.test(said.from)) base = said.from;
         shut = said.ended;
