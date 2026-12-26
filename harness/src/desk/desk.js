@@ -3770,7 +3770,10 @@ $("msg").addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.shiftKey || composing(e)) return;
   e.preventDefault();
   // (a key still held down from a button that has just gone, its focus now here, sends nothing)
-  if (!e.repeat) sendMessage();
+  if (e.repeat) return;
+  // (this key is the press, not the last click: that one may have been long before)
+  presses = [];
+  sendMessage();
 });
 addEventListener("resize", fieldHeight);
 

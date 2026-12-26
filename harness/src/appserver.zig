@@ -4842,7 +4842,7 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     try expectHas(js, "return showLost(conv, text);");
     try expectHas(html, "<div class=\"stray\" id=\"stray\" role=\"group\" aria-label=\"Not sent\"");
     // a key held down from a button that has just gone sends nothing
-    try expectHas(js, "if (!e.repeat) sendMessage();");
+    try expectHas(js, "  if (e.repeat) return;\n  // (this key is the press, not the last click: that one may have been long before)\n  presses = [];\n  sendMessage();");
     // five whole lines, in the script as in the stylesheet
     try expectHas(js, "const FIELD_MAX = 130;");
     try expectHas(deskFile("desk.css").?, "height: 44px; max-height: 130px;");
