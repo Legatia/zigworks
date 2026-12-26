@@ -22678,6 +22678,7 @@ pub const Core = struct {
         /// A waiting message's line, or that the owner stopped it or its
         /// turn could not begin: it stays in the chat where it was sent.
         fn chat(u: *Unanswered, v: std.json.Value, ev: []const u8, when: i64) void {
+            if (std.mem.eql(u8, ev, "queued")) return u.waits(v, when);
             const was = u.begun(v);
             // its answer is a post it made before
             if (std.mem.eql(u8, ev, "reply already sent")) {
@@ -22690,15 +22691,26 @@ pub const Core = struct {
             if (std.mem.eql(u8, ev, "dropped") or std.mem.eql(u8, ev, "turn failed")) if (was) |w| {
                 _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at }) catch {};
             };
-            if (!std.mem.eql(u8, ev, "queued")) return;
+        }
+
+        /// A message waits in line; one that was changed keeps its place
+        /// and its time.
+        fn waits(u: *Unanswered, v: std.json.Value, when: i64) void {
+            const old = num(v, "queued");
+            const at = for (u.waiting.items, 0..) |w, i| {
+                if (w.seq == old) break i;
+            } else u.waiting.items.len;
             const conv = jv.str(jv.get(v, "conversation")) orelse return;
             const words = jv.str(jv.get(v, "text")) orelse return;
             if (u.c.convPrivate(conv) or !u.c.deskShows(conv)) return;
-            u.waiting.append(u.a, .{ .seq = num(v, "seq"), .conv = conv, .text = words, .at = if (was) |w| w.at else when }) catch {};
+            if (at < u.waiting.items.len) {
+                u.waiting.items[at].seq = num(v, "seq");
+                u.waiting.items[at].text = words;
+            } else u.waiting.append(u.a, .{ .seq = num(v, "seq"), .conv = conv, .text = words, .at = when }) catch {};
         }
 
         /// The waiting message line `v` names (its turn began, or it was
-        /// changed or dropped): it waits no more.
+        /// dropped): it waits no more.
         fn begun(u: *Unanswered, v: std.json.Value) ?Waiting {
             const seq = num(v, "queued");
             for (u.waiting.items, 0..) |w, i| if (w.seq == seq) return u.waiting.orderedRemove(i);
@@ -55266,8 +55278,8 @@ test "a_waiting_message_changed_or_said_in_private_is_kept_as_its_turn_would_be"
     defer f.deinit();
     try addTopic(&f, "diary", 5013);
     const now = f.core.now();
-    // (no worker: the first is next, the second waits)
-    for ([_]struct { i64, []const u8 }{ .{ 1, "M1" }, .{ 2, "find flats" } }) |m|
+    // (no worker: the first is next, the others wait)
+    for ([_]struct { i64, []const u8 }{ .{ 1, "M1" }, .{ 2, "find flats" }, .{ 3, "M3" } }) |m|
         try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = m[1], .message_id = m[0], .date = now });
     try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "find houses", .message_id = 2, .edited = true, .date = now });
     try f.core.handleTextIn("diary", "/private on");
@@ -55276,7 +55288,8 @@ test "a_waiting_message_changed_or_said_in_private_is_kept_as_its_turn_would_be"
     try t.expect(std.mem.indexOf(u8, try logText(&f), "nobody") == null);
     try reopenAlone(&f, null);
     const h = try deskHistory(&f, "main");
-    try expectOrder(h, &.{ "\"text\":\"find houses\"", "\"text\":\"Not answered: harness stopped.\"" });
+    // and it keeps its place before the next
+    try expectOrder(h, &.{ "\"text\":\"find houses\"", "\"text\":\"Not answered: harness stopped.\"", "\"text\":\"M3\"", "\"text\":\"Not answered: harness stopped.\"" });
     try t.expect(std.mem.indexOf(u8, h, "find flats") == null);
 }
 

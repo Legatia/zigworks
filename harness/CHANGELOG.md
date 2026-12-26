@@ -80,6 +80,8 @@ under `harness-vVERSION`.
   whose answer did not get through says "The answer was not delivered."
 - A message you edited while it was answered is still in the desk's chat when
   harness stops before it answers it again. It was gone.
+- A waiting message you changed keeps its place in the desk's chat after a
+  restart. It stood behind those sent after it.
 - The report of a job for later is no longer shown as your message in the
   desk's chat after a restart.
 - A helper's task no longer stands in the desk's chat as your message after a
