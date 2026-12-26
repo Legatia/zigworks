@@ -150,6 +150,28 @@ pub const UndoFolder = struct {
     refused: ?[]const u8 = null,
 };
 
+/// A folder with a run's "before" snapshot and no "after".
+pub const Cut = struct {
+    name: []const u8,
+    /// The "before": restoring it puts the whole folder back.
+    before: u64 = 0,
+    why: Why = .unknown,
+
+    /// Why there is no "after"; the log knows it, not the store: harness
+    /// stopped before, or it was refused or failed (and why).
+    pub const Why = union(enum) { unknown, stopped, refused: []const u8 };
+};
+
+/// A folder a run may have changed files in (`Store.mayHaveChanged`).
+pub const Maybe = struct {
+    name: []const u8,
+    /// The run's "before" there.
+    before: u64,
+    /// Restoring that takes back no later snapshot's work: it is the
+    /// folder's last, and the folder could be compared with it.
+    way: bool,
+};
+
 /// What `Store.undo` did.
 pub const Undone = struct {
     /// Some snapshot of the run is kept.
@@ -158,9 +180,9 @@ pub const Undone = struct {
     folders: []const UndoFolder = &.{},
     /// The folders whose "before" is gone: too old to undo.
     pruned: []const []const u8 = &.{},
-    /// Those that have a "before" and no "after": harness stopped before it
-    /// kept what the run changed.
-    cut: []const []const u8 = &.{},
+    /// Those that have a "before" and no "after": what the run changed
+    /// isn't known.
+    cut: []Cut = &.{},
     /// The files (a database with its side files as one) already as
     /// before the run.
     already: usize = 0,
@@ -269,7 +291,7 @@ pub const Store = struct {
         if (found.missing and opts.must_exist) return error.NoSuchFolder;
         if (found.refused) |why| {
             try s.setRefused(src.name, why);
-            s.logLine(.{ .event = "snapshot skipped", .folder = src.name, .why = why });
+            s.logLine(.{ .event = "snapshot skipped", .folder = src.name, .why = why, .when = opts.when, .rid = opts.by.rid });
             return .{ .refused = why };
         }
         var before: std.StringHashMapUnmanaged(File) = .empty;
@@ -430,7 +452,7 @@ pub const Store = struct {
         var out: Undone = .{ .found = pairs.len > 0 };
         var done: std.ArrayList(UndoFolder) = .empty;
         var pruned: std.ArrayList([]const u8) = .empty;
-        var cut: std.ArrayList([]const u8) = .empty;
+        var cut: std.ArrayList(Cut) = .empty;
         var seen: std.ArrayList([]const u8) = .empty;
         var undone: usize = 0;
         var left: usize = 0;
@@ -439,12 +461,7 @@ pub const Store = struct {
             const b: ?Snap = if (p.before) |id| s.load(arena, fdir, id) catch null else null;
             const af: ?Snap = if (p.after) |id| s.load(arena, fdir, id) catch null else null;
             if (b == null or af == null) {
-                if (b != null and p.after == null) {
-                    // none was taken after the run, for a reason known here
-                    if (s.refused.get(p.name)) |why| {
-                        try done.append(arena, .{ .name = p.name, .refused = try std.fmt.allocPrint(arena, "it is {s}", .{why}) });
-                    } else try cut.append(arena, p.name);
-                } else try pruned.append(arena, p.name);
+                if (b != null and p.after == null) try cut.append(arena, .{ .name = p.name, .before = p.before.? }) else try pruned.append(arena, p.name);
                 try seen.append(arena, p.name);
                 continue;
             }
@@ -585,6 +602,64 @@ pub const Store = struct {
             return ch.added.len + ch.changed.len + ch.removed.len;
         }
         return null;
+    }
+
+    /// The folders where run `rid` may have changed files, which nothing
+    /// says: it has a "before" there and no "after", as harness stopped
+    /// while it was at work (`since`: when harness was there again, in
+    /// seconds). One that is as the "before" has it is left out. Nothing is
+    /// written or copied.
+    pub fn mayHaveChanged(s: *Store, arena: std.mem.Allocator, rid: u64, since: i64, workspace: []const u8, f: ?*const folders.Folders) ![]const Maybe {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const table = try s.headsLocked(arena);
+        var out: std.ArrayList(Maybe) = .empty;
+        for (try pairsIn(arena, table, rid)) |p| {
+            const id = p.before orelse continue;
+            if (p.after != null) continue;
+            const next = nextAfter(table, p.name, id);
+            // the first one taken since harness was there again shows the
+            // folder as the run left it, or as it was changed after that
+            const same: ?bool = s.sameAsBefore(arena, p.name, id, if (next) |n| if (n.h.time >= since) n.id else null else null, workspace, f) catch |e| if (e == error.OutOfMemory) return e else null;
+            if (same orelse false) continue;
+            try out.append(arena, .{ .name = p.name, .before = id, .way = same != null and next == null });
+        }
+        return out.items;
+    }
+
+    /// Whether the folder `name` is as snapshot `id` has it, or (`then`)
+    /// was so at that later one. A file with the size and time it had is
+    /// not read (see `takeLocked`).
+    fn sameAsBefore(s: *Store, arena: std.mem.Allocator, name: []const u8, id: u64, then: ?u64, workspace: []const u8, f: ?*const folders.Folders) !bool {
+        const fdir = try s.folderDir(arena, name);
+        const b = try s.load(arena, fdir, id);
+        if (then) |n| {
+            const ch = try changesBetween(arena, null, b.files, (try s.load(arena, fdir, n)).files);
+            return ch.added.len + ch.changed.len + ch.removed.len == 0;
+        }
+        const base = if (std.mem.eql(u8, name, "/")) "" else name;
+        const root = if (base.len == 0) workspace else try std.fs.path.join(arena, &.{ workspace, try native(arena, base) });
+        if (isLink(s.io, root)) return error.LinkOnTheWay;
+        const found = try s.walk(arena, .{ .name = name, .path = root, .base = base, .skip = if (f) |fs| try skipsFor(fs.*, arena, base) else &.{} });
+        if (found.refused != null) return error.TooBig;
+        const window: i128 = @as(i128, b.header.time - 2) * std.time.ns_per_s;
+        var was: std.StringArrayHashMapUnmanaged(File) = .empty;
+        for (b.files) |x| try was.put(arena, x.path, x);
+        var skipped: std.StringHashMapUnmanaged(void) = .empty;
+        for (b.skipped) |x| try skipped.put(arena, x.path, {});
+        for (found.files.items) |ff| {
+            const old = (was.fetchSwapRemove(ff.path) orelse {
+                if (skipped.contains(ff.path)) continue;
+                return false;
+            }).value;
+            if (old.size != ff.size or old.exec != ff.exec) return false;
+            if (old.mtime == ff.mtime and ff.mtime < window) continue;
+            const h = try hashFile(s.io, try std.fs.path.join(arena, &.{ root, try native(arena, ff.path) }));
+            if (!std.mem.eql(u8, &h.sha, &old.sha)) return false;
+        }
+        // those the walk leaves out now (their pattern came since) or gone
+        for (was.values()) |x| if (!sameAs(s.nowOf(arena, root, x.path), x)) return false;
+        return true;
     }
 
     /// Those of `rids` that can still be undone: a folder they changed
@@ -1152,6 +1227,16 @@ fn sorted(arena: std.mem.Allocator, names: []const []const u8) ![]const []const 
         }
     }.lt);
     return out;
+}
+
+/// The first snapshot of folder `name` after `id` (null: `id` is its last).
+fn nextAfter(table: []const Store.Heads, name: []const u8, id: u64) ?Store.Head {
+    for (table) |fo| if (std.mem.eql(u8, fo.heads[0].h.folder, name)) {
+        return for (fo.heads) |hd| {
+            if (hd.id > id) break hd;
+        } else null;
+    };
+    return null;
 }
 
 /// Run `rid`'s pair in each folder of `table` (see `Store.pairsLocked`),
@@ -1927,9 +2012,82 @@ test "a_run_whose_after_was_refused_says_why_it_can_t_be_undone" {
     _ = try runSnap(&f, .before, 61, 0);
     try f.put("b.md", "two");
     _ = try runSnap(&f, .after, 61, 0);
+    // the store names its "before", and the log says why
     const res = try f.store.undo(a, 61, f.root, null);
-    try t.expectEqual(0, res.cut.len + res.pruned.len);
-    try t.expectEqualStrings("it is over 1 files", res.folders[0].refused.?);
+    try t.expectEqual(0, res.folders.len + res.pruned.len);
+    try t.expectEqual(1, res.cut.len);
+    try t.expectEqualStrings("src", res.cut[0].name);
+    try t.expectEqual(1, res.cut[0].before);
+    try expectHas(try f.logText(), "\"event\":\"snapshot skipped\",\"folder\":\"src\",\"why\":\"over 1 files\",\"when\":\"after\",\"rid\":61");
+}
+
+test "a_run_cut_off_may_have_changed_a_folder_that_isn_t_as_before" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "one");
+    try f.put("sub/b.md", "two");
+    const say = struct {
+        fn of(fx: *Fx, rid: u64, since: i64) ![]const u8 {
+            const x = fx.arena.allocator();
+            var out: std.ArrayList(u8) = .empty;
+            for (try fx.store.mayHaveChanged(x, rid, since, fx.root, null)) |m| try out.print(x, "{s} {d}{s};", .{ m.name, m.before, if (m.way) " way" else "" });
+            return out.items;
+        }
+    }.of;
+    _ = try runSnap(&f, .before, 41, 0);
+    const files = try f.logText();
+    try t.expectEqualStrings("", try say(&f, 41, 0));
+    // written again as it was, with another time
+    try f.put("a.md", "one");
+    try setModified(f.tmp.dir, "src/a.md", .{ .nanoseconds = 5 * std.time.ns_per_s });
+    try t.expectEqualStrings("", try say(&f, 41, 0));
+    // changed, made, removed
+    try f.put("a.md", "two");
+    try t.expectEqualStrings("src 1 way;", try say(&f, 41, 0));
+    try f.put("a.md", "one");
+    try f.put("c.md", "new");
+    try t.expectEqualStrings("src 1 way;", try say(&f, 41, 0));
+    try f.tmp.dir.deleteFile(t.io, "src/c.md");
+    try f.tmp.dir.deleteTree(t.io, "src/sub");
+    try t.expectEqualStrings("src 1 way;", try say(&f, 41, 0));
+    // too big to compare now: it may have, and no way is named
+    f.store.max_files = 0;
+    try t.expectEqualStrings("src 1;", try say(&f, 41, 0));
+    f.store.max_files = 20_000;
+    try t.expectEqualStrings(files, try f.logText());
+    // a later snapshot says how it was then; restoring the "before" would
+    // take back what came after it
+    _ = try f.store.take(a, f.source(), .{ .when = .hand });
+    try f.put("sub/b.md", "two");
+    try t.expectEqualStrings("src 1;", try say(&f, 41, 0));
+    // the whole folder gone
+    _ = try runSnap(&f, .before, 43, 0);
+    try f.tmp.dir.deleteTree(t.io, "src");
+    try t.expectEqualStrings("src 3 way;", try say(&f, 43, 0));
+    // one that has its "after", and one never snapshotted
+    _ = try runSnap(&f, .before, 45, 0);
+    _ = try runSnap(&f, .after, 45, 0);
+    try t.expectEqualStrings("", try say(&f, 45, 0));
+    try t.expectEqualStrings("", try say(&f, 77, 0));
+}
+
+test "a_run_cut_off_that_changed_nothing_is_not_blamed_for_later_changes" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "one");
+    _ = try runSnap(&f, .before, 41, 0);
+    _ = try runSnap(&f, .before, 47, 0);
+    try f.put("a.md", "two");
+    // taken since harness was there again: nothing had changed by then
+    try t.expectEqual(0, (try f.store.mayHaveChanged(a, 41, 0, f.root, null)).len);
+    // taken while the run was still at work: it may have changed it later
+    const res = try f.store.mayHaveChanged(a, 41, util.nowSeconds(t.io) + 60, f.root, null);
+    try t.expectEqual(1, res.len);
+    try t.expect(!res[0].way);
 }
 
 test "the_newest_run_with_changes_of_a_conversation" {

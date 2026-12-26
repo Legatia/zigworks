@@ -80,7 +80,8 @@ conversation, keep sizes and keyed hashes of what was said, while their
 labels (`run`, `conversation`, `by`, `agent`, `to`, `event`, `tool`,
 `decision`, `why`, `instance`, `step`) stay readable. Snapshots are `files` lines: `snapshot` (folder, id, why
 it was taken, label, files, changed, bytes stored, and the run's rid,
-definition and who started it), `snapshot skipped` (folder, why),
+definition and who started it), `snapshot skipped` (folder, why, when
+and the run's rid),
 `restore` (folder, id, the id that undoes it, files written and
 deleted), `undo` (run, folders, files put back, files left) and `prune`
 (snapshots and objects deleted). Each line carries the

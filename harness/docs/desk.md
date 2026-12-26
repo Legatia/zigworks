@@ -212,7 +212,11 @@ what you stopped yourself it says "Stopped." What harness answered itself (an
 error, a limit, an empty answer) stands there again. Behind each of these
 lines stands what the run changed. A task's or trigger's run that harness's
 stop ended has such a line when it changed files: "[check] Not finished:
-harness stopped.". A message's Undo button is gone after a restart; while the run can
+harness stopped.". When harness was killed, what the run changed isn't known;
+where its folder isn't as it was before the run, the line says "It may have
+changed files in notes/." and names the `/restore` that puts the whole folder
+back, unless the folder has a later snapshot (that would take back later work
+too). A message's Undo button is gone after a restart; while the run can
 still be undone, `/undo RUN` stands behind it ("Changed 1 file in notes/.
 /undo 4186"). Send it to undo the run. An open
 page keeps up to 200 while you read further up; where older ones are left
