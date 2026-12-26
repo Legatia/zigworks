@@ -27,7 +27,8 @@ them, up to `[limits] concurrent_runs` turns at once.
   is an edit of an earlier one, but only within 10 minutes of when you
   sent the message; an edit after that is not run, and harness says so
   (send it as a new message). An edited message runs private when the
-  message it changes did, or the conversation is private now. An edited
+  message it changes did, or the conversation is private now (also when
+  `/private off` comes before its turn). An edited
   command is not run, an edited caption is not taken, and an edit of
   words that answered an item changes nothing; a reply to a reminder that
   did not say it was done was a message, and its edit changes that

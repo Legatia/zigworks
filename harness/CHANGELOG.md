@@ -156,6 +156,8 @@ under `harness-vVERSION`.
   "Run 16 can't be undone: harness stopped before it kept what the run
   changed.", with its `/restore`, and "/undo 14 takes back the run before
   it." It took back that earlier run without a word of the newer one.
+- A waiting message you edit after `/private on` stays private when `/private
+  off` comes before its turn. Its new words were in the log.
 - A conversation that begins in Telegram or another channel is listed on an
   open desk at once, with its dot. It came with the next reload.
 - "Waiting on you in House: ..." in Main says how it was answered on the

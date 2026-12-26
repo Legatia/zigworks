@@ -5717,6 +5717,11 @@ pub const Core = struct {
                         const new = try c.gpa.dupe(u8, text);
                         c.gpa.free(q.text);
                         q.text = new;
+                        // changed after `/private on`: its words are private
+                        if (private) {
+                            q.private = true;
+                            e.private = true;
+                        }
                         if (q.traced != 0 and !private) c.traceQueued(q);
                         how = .changed;
                         break;
@@ -57927,6 +57932,31 @@ test "a_waiting_message_changed_or_said_in_private_is_kept_as_its_turn_would_be"
     // and it keeps its place before the next
     try expectOrder(h, &.{ "\"text\":\"find houses\"", "\"text\":\"Not answered: harness stopped.\"", "\"text\":\"M3\"", "\"text\":\"Not answered: harness stopped.\"" });
     try t.expect(std.mem.indexOf(u8, h, "find flats") == null);
+}
+
+test "a_waiting_message_changed_in_private_stays_private_after_private_off" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try addTopic(&f, "diary", 5013);
+    const now = f.core.now();
+    // (no worker: it waits)
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .thread = 5013, .text = "find flats", .message_id = 2, .date = now });
+    try f.core.handleTextIn("diary", "/private on");
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .thread = 5013, .text = "find my umbrella", .message_id = 2, .edited = true, .date = now });
+    try f.core.handleTextIn("diary", "/private off");
+    try f.e.script(1, model.textReply("Found it."));
+    try f.core.startWorker();
+    try f.rec.waitIn("diary", "Found it.");
+    turnsDone(&f);
+    try expectHas(try f.e.request(1), "find my umbrella");
+    try expectLacks(try logText(&f), "umbrella");
+    // an edit after its turn is of private words too
+    try f.e.script(2, model.textReply("Found both."));
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .thread = 5013, .text = "find my umbrellas", .message_id = 2, .edited = true, .date = now });
+    try f.rec.waitIn("diary", "Found both.");
+    turnsDone(&f);
+    try expectLacks(try logText(&f), "umbrella");
 }
 
 /// What the chat of `conv` shows: a line "FROM: TEXT" for each message,
