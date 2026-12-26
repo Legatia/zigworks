@@ -44,6 +44,14 @@ pub const Zone = struct {
         return at_s + @as(i64, z.offsetAt(at_s)) * 60;
     }
 
+    /// "2026-12-22 14:03": `at_s` on the owner's clock, as harness writes a
+    /// moment to them.
+    pub fn stamp(z: Zone, buf: *[20]u8, at_s: i64) []const u8 {
+        _ = util.isoTime(buf, z.local(at_s));
+        buf[10] = ' ';
+        return buf[0..16];
+    }
+
     /// The owner's day `at_s` falls on (days since 1970).
     pub fn day(z: Zone, at_s: i64) i64 {
         return @divFloor(z.local(at_s), 86400);

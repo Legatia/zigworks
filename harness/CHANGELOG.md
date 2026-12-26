@@ -178,6 +178,9 @@ under `harness-vVERSION`.
   marks, and no other title.
 - A case calls the agent by the name you gave it: "Next: Bertie's: no step
   left". It said Alfie whatever the name was. `who agent` gives it a step.
+- `/conversations`, `/memory`, `/session`, `/snapshots FOLDER`, `harness log
+  runs` and `harness log session` give times by your clock, "2026-12-26
+  09:47", as the other answers do. They gave UTC.
 - `/bedtime`, `/evening` and the answers to `/setup` are answered at once
   while a run goes on, in one sentence: "Bedtime 23:30 is written; it applies
   after /reload, when nothing is running." The answer took 20 seconds, and

@@ -2651,7 +2651,7 @@ fn proposeItem(r: *Run, a: std.mem.Allocator, rev: *memreview.List, text_in: []c
     if (text.len > 2000 or (lesson and text.len > memory.max_lesson)) return refuse(r, "not proposed: an item is at most 2000 bytes, a lesson 400", text);
     if (rests <= 0) return refuse(r, "not proposed: give run, the number of the run in the log this rests on (history shows it). A review proposes nothing it can't point to.", text);
     const src = r.history orelse return refuse(r, "not proposed: this run can't read the log, so what it rests on can't be checked", text);
-    const seen = try history_mod.runView(a, r.io, src.log_path, src.scopeOf(r.who.by, r.conversation), @intCast(rests), 512);
+    const seen = try history_mod.runView(a, r.io, src.log_path, src.scopeOf(r.who.by, r.conversation), @intCast(rests), 512, r.zone);
     if (std.mem.startsWith(u8, seen, "No run ")) return refuse(r, try std.fmt.allocPrint(a, "not proposed: there is no run {d} in the log. Give the run history showed.", .{rests}), text);
     if (std.mem.indexOf(u8, seen, " is private: ") != null) return refuse(r, try std.fmt.allocPrint(a, "not proposed: run {d} was private, and nothing rests on a private run", .{rests}), text);
     const from = try memorySource(r, a, false);

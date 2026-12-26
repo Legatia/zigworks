@@ -3393,7 +3393,7 @@ fn logCmd(app: *App, args: []const []const u8) !Exit {
             complain("can't read {s}: {s}", .{ p.log, @errorName(e) });
             return .failed;
         };
-        try outAll(app.io, try session.runsText(app.arena, text, n));
+        try outAll(app.io, try session.runsText(app.arena, text, n, ownerZone(app, p)));
         return .ok;
     }
     if (args.len >= 2 and eql(args[0], "session")) {
@@ -3414,7 +3414,7 @@ fn logCmd(app: *App, args: []const []const u8) !Exit {
             try outAll(app.io, lines);
             return .ok;
         }
-        const shown = (try session.render(app.arena, text, rid, 0)) orelse {
+        const shown = (try session.render(app.arena, text, rid, 0, ownerZone(app, p))) orelse {
             complain("no run {d} in {s}", .{ rid, p.log });
             return .failed;
         };
@@ -5064,7 +5064,7 @@ test "log_runs_and_log_session_read_runs_back" {
     l.close();
     const text = try Io.Dir.cwd().readFileAlloc(t.io, path, a, .unlimited);
     // harness log runs: a line per run
-    const runs = try session.runsText(a, text, 20);
+    const runs = try session.runsText(a, text, 20, .{});
     for ([_][]const u8{
         try std.fmt.allocPrint(a, "{d}  ", .{rid}),
         "  “find flats”  by owner  in house-search  2 steps  answered\n",
@@ -5074,9 +5074,9 @@ test "log_runs_and_log_session_read_runs_back" {
         if (std.mem.indexOf(u8, runs, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, runs });
         try t.expect(std.mem.indexOf(u8, runs, want) != null);
     }
-    try t.expectEqual(1, std.mem.count(u8, try session.runsText(a, text, 1), "\n"));
+    try t.expectEqual(1, std.mem.count(u8, try session.runsText(a, text, 1, .{}), "\n"));
     // harness log session RID: the run and its helpers, readable
-    const shown = (try session.render(a, text, rid, 0)).?;
+    const shown = (try session.render(a, text, rid, 0, .{})).?;
     for ([_][]const u8{
         "Owner: find flats\n",
         "Model: 1520 in, 85 out\n",
@@ -5092,14 +5092,14 @@ test "log_runs_and_log_session_read_runs_back" {
     }
     try t.expect(std.mem.indexOf(u8, shown, "Check the price") == null);
     // cut to a size: whole lines, then where the rest is
-    const short = (try session.render(a, text, rid, 120)).?;
+    const short = (try session.render(a, text, rid, 120, .{})).?;
     try t.expect(short.len <= 120);
     try t.expect(std.mem.endsWith(u8, short, try std.fmt.allocPrint(a, "harness log session {d} shows all", .{rid})));
     // --json: the lines as they are, the helper's too
     const raw = try session.raw(a, text, rid);
     try t.expectEqual(11, std.mem.count(u8, raw, "\n"));
     try t.expect(std.mem.indexOf(u8, raw, "not a run's") == null);
-    try t.expectEqual(null, try session.render(a, text, 9999, 0));
+    try t.expectEqual(null, try session.render(a, text, 9999, 0, .{}));
     // the session view's choice of run
     try t.expectEqual(rid, (try session.lastRunIn(a, text, "house-search", 1)).?);
     try t.expectEqual(task, (try session.lastRunIn(a, text, "main", 1)).?);

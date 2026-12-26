@@ -19969,9 +19969,9 @@ pub const Core = struct {
                 if (none) return std.fmt.allocPrint(a, "{s} is kept with no matter now: it counts whatever is talked about.", .{it.id});
                 return std.fmt.allocPrint(a, "{s} is kept with the matter \"{s}\" now.{s}", .{ it.id, it.matter, if (c.cfg.memory.by_matter == .off) " Items do not follow matters yet: harness config set memory.by_matter prefer." else "" });
             }
-            if (rest.len > 0) return (try c.mem.show(a, rest)) orelse "Use /memory: it lists what is remembered. /memory ID shows one item whole and where it came from. /memory ID matter TITLE files it with a matter.";
+            if (rest.len > 0) return (try c.mem.show(a, rest, c.zone())) orelse "Use /memory: it lists what is remembered. /memory ID shows one item whole and where it came from. /memory ID matter TITLE files it with a matter.";
             // and what the last prompt had, and why
-            return recall_mod.render(a, &c.mem, c.cfg.memory.max_bytes);
+            return recall_mod.render(a, &c.mem, c.cfg.memory.max_bytes, c.zone());
         }
         if (eql(u8, cmd, "/private")) {
             const v = config.parseBool(rest) orelse return "Use /private on or /private off.";
@@ -20173,7 +20173,7 @@ pub const Core = struct {
         if (back == 0 or back > 20) return "Use /session N with N from 1 to 20.";
         const text = session.tail(c.io, a, c.paths.log, 4 << 20) catch |e| return std.fmt.allocPrint(a, "The log can't be read: {s}", .{@errorName(e)});
         const rid = (try session.lastRunIn(a, text, conv, back)) orelse return "No run here in the log's last 4 MB.";
-        return (try session.render(a, text, rid, 3500)) orelse "No run here in the log's last 4 MB.";
+        return (try session.render(a, text, rid, 3500, c.zone())) orelse "No run here in the log's last 4 MB.";
     }
 
     /// `/receipt [N]`: the signed record of a tool call (receipt.zig), as
@@ -20227,7 +20227,7 @@ pub const Core = struct {
             try out.print(a, "{s}: {s}, private {s}, ", .{ e.name, e.where(), onOff(e.isPrivate()) });
             if (e.used_s == 0) try out.appendSlice(a, "not used since harness started\n") else {
                 var tb: [20]u8 = undefined;
-                try out.print(a, "last used {s}\n", .{util.isoTime(&tb, e.used_s)});
+                try out.print(a, "last used {s}\n", .{localStamp(&tb, e.used_s, c.zone())});
             }
         }
         return out.items;
@@ -20793,7 +20793,7 @@ pub const Core = struct {
         try out.print(a, "Snapshots of {s}:\n", .{src.name});
         for (infos) |i| {
             var tb: [20]u8 = undefined;
-            try out.print(a, "{d}  {s}  {s}", .{ i.id, util.isoTime(&tb, i.time), @tagName(i.when) });
+            try out.print(a, "{d}  {s}  {s}", .{ i.id, localStamp(&tb, i.time, c.zone()), @tagName(i.when) });
             if (i.run.len > 0) try out.print(a, "  {s} ({s}, {s})", .{ i.run, i.agent, i.by });
             try out.print(a, "  {d} file{s}, {d} changed", .{ i.files, if (i.files == 1) "" else "s", i.changed });
             if (i.label.len > 0) try out.print(a, "  \"{s}\"", .{i.label});
@@ -56341,6 +56341,40 @@ test "a_case_calls_the_agent_by_its_own_name" {
         const said = try f.core.command(a, cmd);
         try expectNot(said, "Alfie");
         try expectNot(said, "alfie");
+    }
+}
+
+test "commands_say_times_in_the_owners_form" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +02:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    _ = try f.core.command(a, "/remember Prefers tea to coffee");
+    try f.core.startWorker();
+    try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\"notes/a.md\",\"content\":\"a\"}"));
+    try f.e.script(2, model.textReply("Wrote a."));
+    try f.core.handleText("write a");
+    try f.rec.waitFor("Wrote a.");
+    waitIdle(f.core);
+    // two hours east of UTC, to the hour, which may turn meanwhile
+    var tb: [20]u8 = undefined;
+    const now_s = util.nowSeconds(t.io);
+    const hour = try a.dupe(u8, localStamp(&tb, now_s, .{ .fixed = 120 })[0..13]);
+    const before = try a.dupe(u8, localStamp(&tb, now_s - 300, .{ .fixed = 120 })[0..13]);
+    for ([_][2][]const u8{
+        .{ "/conversations", ", last used " },
+        .{ "/memory", "The last prompt (" },
+        .{ "/session", ", in main, " },
+        .{ "/snapshots notes", "1  " },
+    }) |x| {
+        const said = try f.core.command(a, x[0]);
+        if (std.mem.indexOf(u8, said, try std.fmt.allocPrint(a, "{s}{s}:", .{ x[1], before })) == null) try expectHas(said, try std.fmt.allocPrint(a, "{s}{s}:", .{ x[1], hour }));
+        try expectNot(said, "UTC");
+        for (said, 0..) |ch, i| if (ch == 'T' and i > 0 and i + 1 < said.len and std.ascii.isDigit(said[i - 1]) and std.ascii.isDigit(said[i + 1])) {
+            std.debug.print("{s}: {s}\n", .{ x[0], said });
+            return error.TestUnexpectedResult;
+        };
     }
 }
 

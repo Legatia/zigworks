@@ -9,6 +9,7 @@ const util = @import("util.zig");
 const outside_mod = @import("outside.zig");
 const masks_mod = @import("masks.zig");
 const askshow = @import("askshow.zig");
+const zones = @import("zones.zig");
 const Io = std.Io;
 
 /// One run, from its lines in the log.
@@ -371,16 +372,24 @@ pub fn lastRunIn(a: std.mem.Allocator, text: []const u8, conversation: []const u
     return null;
 }
 
+/// A line's time on the owner's clock ("2026-12-22 14:03"); as it stands
+/// when it can't be read.
+fn onClock(a: std.mem.Allocator, iso: []const u8, zone: zones.Zone) ![]const u8 {
+    const at = util.parseIso(iso) orelse return iso;
+    var buf: [20]u8 = undefined;
+    return a.dupe(u8, zone.stamp(&buf, at));
+}
+
 /// A line per run, the last `n`: id, time, title (a message's words in
 /// quotation marks), who started it, its conversation, its steps, how it
 /// ended (`harness log runs`).
-pub fn runsText(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
+pub fn runsText(a: std.mem.Allocator, text: []const u8, n: usize, zone: zones.Zone) ![]const u8 {
     const all = try runs(a, text);
     var out: std.ArrayList(u8) = .empty;
     for (all[all.len -| n ..]) |r| {
         const title = try r.start.title(a, null);
         const said = try r.start.says(a);
-        try out.print(a, "{d}  {s}  {s}{s}{s}  by {s}  in {s}", .{ r.rid, r.time, if (said) "“" else "", title, if (said) "”" else "", if (r.by.len > 0) r.by else "?", if (r.conversation.len > 0) r.conversation else "-" });
+        try out.print(a, "{d}  {s}  {s}{s}{s}  by {s}  in {s}", .{ r.rid, try onClock(a, r.time, zone), if (said) "“" else "", title, if (said) "”" else "", if (r.by.len > 0) r.by else "?", if (r.conversation.len > 0) r.conversation else "-" });
         if (r.steps) |s| try out.print(a, "  {d} step{s}", .{ s, if (s == 1) "" else "s" });
         if (r.end.len > 0) try out.print(a, "  {s}", .{r.end});
         try out.append(a, '\n');
@@ -466,7 +475,7 @@ const HelperSum = struct { label: []const u8 = "", task: []const u8 = "", models
 /// gate's decision and why, ok or error, output size), each helper in a
 /// line, its posts, how it ended. At most `max` bytes (0: all), then
 /// "harness log session RID shows all". Null: no such run in `text`.
-pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize) !?[]const u8 {
+pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize, zone: zones.Zone) !?[]const u8 {
     const lines = try parse(a, text);
     const mine = try members(a, lines, rid);
     var helpers: std.AutoArrayHashMapUnmanaged(u64, HelperSum) = .empty;
@@ -501,7 +510,7 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize) !?[]
         if (r == l.seq) {
             found = true;
             const by = field(a, v, "by");
-            try out.print(a, "Run {d}: {s}, by {s}, in {s}, {s}\n", .{ rid, try (Start{ .label = field(a, v, "run"), .by = by }).title(a, null), starter(a, v), field(a, v, "conversation"), field(a, v, "time") });
+            try out.print(a, "Run {d}: {s}, by {s}, in {s}, {s}\n", .{ rid, try (Start{ .label = field(a, v, "run"), .by = by }).title(a, null), starter(a, v), field(a, v, "conversation"), try onClock(a, field(a, v, "time"), zone) });
             if (std.mem.eql(u8, l.kind, "turn")) {
                 // someone else's words it started with are never the owner's
                 try out.print(a, "{s}: {s}\n", .{ outside_mod.startLabel(std.mem.eql(u8, by, "owner"), try outside_mod.ofLine(a, v)), util.cut(field(a, v, "text"), 200) });
@@ -682,8 +691,8 @@ test "a_conversations_run_is_titled_by_the_first_words_of_its_message" {
         \\{"seq":3,"time":"2026-12-20T10:00:02Z","kind":"turn","rid":3,"conversation":"main","run":"chat","by":"owner","agent":"main","text":{"bytes":12}}
         \\{"seq":4,"time":"2026-12-20T10:00:03Z","kind":"turn","rid":3,"conversation":"main","run":"chat","answer":{"bytes":3},"steps":1,"ended_by":null}
     ;
-    const list = try runsText(a, text, 9);
-    try expectHas(list, "  “Find \"flats\"”  by owner  in main\n");
+    const list = try runsText(a, text, 9, .{ .fixed = 120 });
+    try expectHas(list, "1  2026-12-20 12:00  “Find \"flats\"”  by owner  in main\n");
     try expectHas(list, "  Helper 1: Look at site a  by owner  in main\n");
     try expectHas(list, "  Private message  by owner  in main  1 step  answered\n");
     var lines: std.ArrayList([]const u8) = .empty;
@@ -710,7 +719,7 @@ test "a_model_line_of_another_provider_names_it" {
         \\{"seq":4,"kind":"model","rid":1,"run":"chat","result":"BudgetSpent","provider":"local","detail":"no credits"}
         \\{"seq":5,"kind":"model","rid":1,"run":"chat","result":"ok","input_tokens":7,"output_tokens":3}
     ;
-    const shown = (try render(arena.allocator(), text, 1, 0)).?;
+    const shown = (try render(arena.allocator(), text, 1, 0, .{})).?;
     for ([_][]const u8{ "Model (local): 5 in, 2 out\n", "Model: 6 in, 1 out\n", "Model (local): BudgetSpent no credits\n", "Model: 7 in, 3 out\n" }) |want| {
         if (std.mem.indexOf(u8, shown, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, shown });
         try t.expect(std.mem.indexOf(u8, shown, want) != null);
