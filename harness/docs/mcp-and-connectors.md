@@ -14,7 +14,8 @@ amount = place_order:notional_usd, cancel_order:none   ; or one field for all: a
 
 Servers start together with `harness run`, `chat` and `task run` and on
 `/reload`, each within its own `start_seconds` (default 60, up to 600;
-the time to start and list its tools), each program in a folder of its own
+the time to start and list its tools; it begins once their secrets are
+read, however long macOS asks for one), each program in a folder of its own
 (`state/mcp/NAME`, never the workspace), with only PATH, HOME, LANG, TERM
 and its named secrets (`harness secret add github`; `/reload` picks up
 one added or changed meanwhile). Their tools appear as `github__list_issues` and ask

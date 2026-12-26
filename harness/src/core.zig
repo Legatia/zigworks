@@ -1500,6 +1500,9 @@ pub const Core = struct {
     /// The most any MCP server has to start (tests); 0: each its own
     /// `start_seconds`.
     mcp_start_ms: u32 = 0,
+    /// The servers start with harness: the secrets read a moment ago
+    /// (`secrets`) are used, so a system that asks the owner doesn't twice.
+    secrets_fresh: bool = false,
     path_var: []const u8 = "/usr/local/bin:/usr/bin:/bin",
     home_var: []const u8 = "",
     /// On Windows, the system's own variables, for commands and MCP servers.
@@ -1995,6 +1998,7 @@ pub const Core = struct {
         c.progress_on = !builtin.is_test;
         c.progress_timing = .{};
         c.mcp_start_ms = 0;
+        c.secrets_fresh = false;
         c.path_var = "/usr/local/bin:/usr/bin:/bin";
         c.home_var = "";
         c.system_vars = &.{};
@@ -8754,7 +8758,9 @@ pub const Core = struct {
         c.findBrowser();
         c.findOcr();
         c.stopMcp();
+        c.secrets_fresh = true;
         c.startMcp(null);
+        c.secrets_fresh = false;
         // Home Assistant's conversation agent: with `harness run` only
         if (std.mem.eql(u8, c.role, "run")) c.startVoiceAgent();
         if (std.mem.eql(u8, c.role, "run")) c.startPhone();
@@ -8999,10 +9005,9 @@ pub const Core = struct {
         defer c.unregister(&flag);
         const starts = a.alloc(McpStart, cfgs.len) catch return;
         const threads = a.alloc(?std.Thread, cfgs.len) catch return;
-        const began = Io.Clock.awake.now(c.io).nanoseconds;
+        // every secret first: a store may ask the owner, and the time that
+        // question stands is no server's
         for (cfgs, starts, threads) |sc, *st, *th| {
-            const limit_ms: u32 = if (c.mcp_start_ms > 0) @min(c.mcp_start_ms, sc.start_seconds * 1000) else sc.start_seconds * 1000;
-            const deadline = began + @as(i96, limit_ms) * std.time.ns_per_ms;
             st.* = .{ .core = c, .cfg = sc, .stop = &flag };
             th.* = null;
             const values = a.alloc([]const u8, sc.secrets.len) catch {
@@ -9027,7 +9032,9 @@ pub const Core = struct {
                 } } },
                 .signin => {
                     var nb: [40]u8 = undefined;
-                    const signed = if (c.store) |store| (store.get(c.io, a, mcp.signinSecret(&nb, sc.name)) catch null) != null else false;
+                    const held = mcp.signinSecret(&nb, sc.name);
+                    const read_now = c.secrets_fresh and c.secrets.get(held) != null;
+                    const signed = if (c.store) |store| read_now or (store.get(c.io, a, held) catch null) != null else false;
                     if (!signed) {
                         st.skipped = std.fmt.allocPrint(a, "not signed in (harness mcp login {s})", .{sc.name}) catch "not signed in";
                         continue;
@@ -9037,6 +9044,12 @@ pub const Core = struct {
                 else => {},
             }
             st.values = values;
+        }
+        const began = Io.Clock.awake.now(c.io).nanoseconds;
+        for (cfgs, starts, threads) |sc, *st, *th| {
+            if (st.skipped != null) continue;
+            const limit_ms: u32 = if (c.mcp_start_ms > 0) @min(c.mcp_start_ms, sc.start_seconds * 1000) else sc.start_seconds * 1000;
+            const deadline = began + @as(i96, limit_ms) * std.time.ns_per_ms;
             st.dir = c.mcpDir(a, sc.name) catch |e| {
                 st.skipped = std.fmt.allocPrint(a, "did not start (its folder: {s})", .{@errorName(e)}) catch "did not start";
                 continue;
@@ -9815,10 +9828,11 @@ pub const Core = struct {
     /// A stored secret for an MCP server or a provider: from the store
     /// now (one added or changed since harness started, a mail sign-in's
     /// renewed token), which is then masked like the others; the one read
-    /// at start only when the store has none or can't be read. Null when
-    /// none is stored.
+    /// at start only while harness starts, and when the store has none or
+    /// can't be read. Null when none is stored.
     fn secretValue(c: *Core, a: std.mem.Allocator, name: []const u8) ?[]const u8 {
         const st = c.store orelse return c.secrets.get(name);
+        if (c.secrets_fresh) if (c.secrets.get(name)) |v| return v;
         const v = (st.get(c.io, a, name) catch null) orelse return c.secrets.get(name);
         // never handed to a server unless it is masked from now on
         c.masks.add(name, v) catch return null;
@@ -32645,9 +32659,12 @@ const ReadLook = struct {
     /// Written into config.ini at the read of `at`, as the owner might while the question stands.
     at: []const u8 = "",
     config: []const u8 = "",
+    /// How long the question about `at` stands.
+    wait_ms: u32 = 0,
 
     fn before(ctx: *anyopaque, name: []const u8) void {
         const l: *ReadLook = @ptrCast(@alignCast(ctx));
+        if (l.wait_ms > 0 and std.mem.eql(u8, name, l.at)) t.io.sleep(.fromMilliseconds(l.wait_ms), .awake) catch {};
         l.names.append(l.a, l.a.dupe(u8, name) catch "?") catch {};
         for ([_]*Io.Mutex{ &l.core.settings_mutex, &l.core.queue_mutex }) |m| {
             // (another thread has one for a moment)
@@ -32712,6 +32729,49 @@ test "a_reload_reads_no_key_while_it_holds_its_locks" {
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
     try t.expectEqual(0, look.held);
     try t.expectEqualStrings("key-added-since-five", f.core.providers.find("five").?.key);
+}
+
+test "a_start_takes_the_secrets_just_read_and_a_question_takes_none_of_the_servers_time" {
+    const oauth = @import("oauth.zig");
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    const program = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[mail]\ncommand = \"{s}\" --mcp\nsecret = FAKE_SECRET:mail-mine\n[two]\ncommand = \"{s}\" --mcp\n[late]\ncommand = \"{s}\" --mcp\nsecret = FAKE_SECRET:added-late\n[there]\nurl = http://127.0.0.1:1/mcp\nlogin = oauth\n", .{ program, program, program }) });
+    try st.put(t.io, "mail-mine", "app-password-of-the-start");
+    try st.put(t.io, "added-late", "app-password-added-late");
+    try oauth.save(t.io, t.allocator, st, "mcp-there", .{ .access_token = "token-there-1", .client_id = "x", .token_endpoint = "http://127.0.0.1:1/token", .resource = "http://127.0.0.1:1/mcp", .expires_at = util.nowSeconds(t.io) + 3600 });
+    f.core.close();
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .named = &.{
+        .{ .name = "mail-mine", .value = "app-password-of-the-start" },
+        .{ .name = "mcp-there", .value = "token-there-1" },
+    } });
+    f.core.attach(f.rec.channel());
+    f.core.store = st;
+    var look: ReadLook = .{ .core = f.core, .a = a };
+    store_mod.test_read = .{ .ctx = &look, .before = ReadLook.before };
+    defer store_mod.test_read = null;
+    f.core.startExtras();
+    try expectHas(try mailServerSecret(&f), "app-password-of-the-start");
+    try t.expectEqual(0, look.times("mail-mine"));
+    // (once, by the sign-in itself)
+    try t.expectEqual(1, look.times("mcp-there"));
+    // one harness had none of is looked for
+    try t.expectEqual(1, look.times("added-late"));
+    try expectHas(f.core.mcp_note, "late (3 tools)");
+    // a later start reads the store first; its question stands longer than
+    // a server has to start, and none of them is short of time for it
+    try st.put(t.io, "mail-mine", "app-password-of-now");
+    look.at = "mail-mine";
+    look.wait_ms = 3200;
+    f.core.mcp_start_ms = 3000;
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try t.expectEqual(1, look.times("mail-mine"));
+    try expectHas(f.core.mcp_note, "mail (3 tools)");
+    try expectHas(f.core.mcp_note, "two (3 tools)");
+    try expectHas(try mailServerSecret(&f), "app-password-of-now");
 }
 
 test "folders_ini_is_guarded_watched_and_applied_on_reload" {
