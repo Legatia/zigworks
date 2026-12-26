@@ -2524,7 +2524,7 @@ test "the_pages_place_a_moment_by_the_offset_of_that_moment" {
     try expectHas(desk_js, "const dayOf = (at) => Math.floor((at + offsetAt(at) * 60) / 86400);");
     try expectHas(desk_js, "[at, now].map((s) => new Date((s + offsetAt(s) * 60) * 1000));");
     // a message's row is drawn anew when its time reads otherwise
-    try expectHas(desk_js, "S.who.name, today, when(m.at)])");
+    try expectHas(desk_js, "S.who.name, today, when(m.at), why])");
     for ([_][]const u8{ inbox_js, log_js }) |js| {
         try expectHas(js, "return Array.isArray(c) && typeof c[0] === \"number\" && typeof c[1] === \"number\" && c[0] * 1000 <= ms ? c[1] : min;\n    }, offset == null ? -new Date(ms).getTimezoneOffset() : offset);");
         try expectHas(js, "return new Date(ms + offsetAt(ms) * 60000);");

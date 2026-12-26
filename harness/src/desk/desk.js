@@ -2982,9 +2982,13 @@ function msgEl(m) {
     // pressed already: on its way or taken; or refused while its conversation wasn't open, which is said now
     const p = pushed.get(li.of);
     if (p) say(li, p.said, p.back);
+    else if (idlePress && idlePress.id === m.id) say(li, idlePress.text, true);
     if (p && !p.back) still(li, true, row.children[p.n]);
     else offs(li);
     if (p && p.back) pushed.delete(li.of);
+  } else if (!open && idlePress && idlePress.id === m.id) {
+    li.append(saidLine());
+    say(li, idlePress.text, true);
   }
   return li;
 }
@@ -2994,6 +2998,19 @@ function msgEl(m) {
 // refused while the message wasn't there to say it.
 const pushed = new Map();
 const buttonsOf = (m) => JSON.stringify([m.id, m.at, m.text, m.buttons]);
+
+// The last press that did nothing: its message, why (as harness said it) and
+// the newest message then. It stands under that message, also when the row is
+// drawn anew or has lost its buttons, until the next press or a new message.
+let idlePress = null;
+const lastMsg = () => (S.msgs.length ? S.msgs[S.msgs.length - 1].id : 0);
+function idlePressOver() {
+  if (!idlePress) return;
+  const row = [...$("log").children].find((x) => x.of && x.dataset.key === "m" + idlePress.id);
+  idlePress = null;
+  // (a row without buttons is drawn again without it, see renderChat)
+  if (row) say(row, "");
+}
 
 /**
  * A message's own button. The pressed one stays lit and the row goes off
@@ -3005,6 +3022,12 @@ async function press(m, n, pressed) {
   const of = buttonsOf(m);
   if (link !== "ok" || pushed.has(of) || unsettled(pressed)) return;
   const sent = { n, said: "", back: false };
+  const conv = S.conv;
+  let last = lastMsg();
+  if (idlePress) {
+    idlePressOver();
+    renderChat();
+  }
   // (the message as it stands now: its conversation may be another one's turn)
   const row = () => [...$("log").children].find((x) => x.of === of);
   const tell = (text, bad) => {
@@ -3018,6 +3041,8 @@ async function press(m, n, pressed) {
   let said = "";
   try {
     said = (await post("press", { id: m.id, n })).said || "";
+    if (S.conv === conv && S.hist === "ok") last = lastMsg();
+    if (said) idlePress = { id: m.id, conv, text: said, last };
   } catch (e) {
     said = e instanceof SignedOut ? refusal(e, "Not pressed. ") : e instanceof BrokeOff ? AWAY : e instanceof NoAnswer ? UNPRESSED : "Not pressed: " + ended(e.message);
   }
@@ -3026,7 +3051,16 @@ async function press(m, n, pressed) {
   // (taken: the row stays off until harness changes the message)
   if (!said) return;
   // refused, or not got there: said in the message's line, its buttons on again
-  if (!row()) return void (sent.back = true);
+  if (!row()) {
+    sent.back = true;
+    // (its message was changed meanwhile and has no button any more: under it as it is now)
+    if (idlePress && S.conv === conv && S.msgs.some((x) => x.id === m.id && buttonsOf(x) !== of)) {
+      pushed.delete(of);
+      renderChat();
+      announce({ from: "harness", text: said });
+    }
+    return;
+  }
   pushed.delete(of);
   still(row(), false);
 }
@@ -3226,6 +3260,7 @@ function failedRow() {
  */
 function renderChat(mine) {
   const log = $("log");
+  if (idlePress && idlePress.conv === S.conv && S.hist === "ok" && idlePress.last !== lastMsg()) idlePressOver();
   const atEnd = logNear();
   // the log isn't scrolled away from an item at its end that isn't read yet
   const tail = log.lastElementChild;
@@ -3240,7 +3275,9 @@ function renderChat(mine) {
     : msgs.length + waiting.length === 0 ? one("none", () => el("li", "empty", "No messages yet."))
     : (S.earlier ? [{ key: "earlier", sig: "", make: () => el("li", "empty", "Earlier messages aren't shown.") }] : []).concat(msgs.map((m) => {
       const it = msgItem(m);
-      return { key: "m" + m.id, sig: JSON.stringify([m, it ? itemSig(it) : "", S.who.name, today, when(m.at)]), make: () => msgEl(m) };
+      // (why its button did nothing: said in the line its buttons have, drawn with the row without them)
+      const why = idlePress && idlePress.id === m.id && !(m.buttons && m.buttons.length) ? idlePress.text : "";
+      return { key: "m" + m.id, sig: JSON.stringify([m, it ? itemSig(it) : "", S.who.name, today, when(m.at), why]), make: () => msgEl(m) };
     }))).concat(waiting);
   settled(...logDrawn(() => {
     // (only a message that is here still and has its outcome now: not one that scrolled out of the last fifty, nor another conversation's)
