@@ -6552,7 +6552,8 @@ fn runElsewhere(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const enviro
 
 /// A gate line of a call, with where it starts and its environment when
 /// it has them.
-fn gateLine(r: *Run, name: []const u8, decision: []const u8, why: []const u8, arg: []const u8, dir: []const u8, env: []const u8) !void {
+fn gateLine(r: *Run, name: []const u8, decision: []const u8, why_said: []const u8, arg: []const u8, dir: []const u8, env: []const u8) !void {
+    const why = if (r.isPrivate()) askshow.withoutWords(why_said) else why_said;
     if (env.len > 0 and dir.len > 0)
         try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = decision, .why = why, .arg = arg, .dir = dir, .env = env })
     else if (env.len > 0)

@@ -2946,6 +2946,21 @@ pub const Core = struct {
     /// that the channel then did not take (`keepDelivery`); 0: none.
     threadlocal var drew: u64 = 0;
     threadlocal var not_taken: u64 = 0;
+    /// Where the owner wrote the words this thread put on the desk as
+    /// theirs and is about to act on ("telegram"); "": none. The log's line
+    /// that has them says so (`deskFill`).
+    threadlocal var words_via: []const u8 = "";
+
+    /// Takes `words_via`: for one line.
+    fn takeWordsVia() []const u8 {
+        defer words_via = "";
+        return words_via;
+    }
+
+    /// `words_via` as the log has it: only elsewhere than on the desk.
+    fn logVia(via: []const u8) []const u8 {
+        return if (std.mem.eql(u8, via, "desk")) "" else via;
+    }
 
     /// Shows a post on the desk before its channel gets it: what a channel
     /// does with it is said under it (`deskLost`). The desk's message, for
@@ -3503,6 +3518,7 @@ pub const Core = struct {
         const text = m.text;
         const is_owner = if (c.owner) |o| o == from_id else false;
         const private_chat = std.mem.eql(u8, m.chat_type, "private");
+        words_via = "";
         // an edit: only the owner's, in their own chat, changes anything
         if (m.edited) {
             if (is_owner and private_chat) return c.editedIn(m);
@@ -6361,6 +6377,7 @@ pub const Core = struct {
     fn logClosed(c: *Core, it: *const inbox_mod.Item) void {
         const ans = it.answer orelse return;
         if (it.status == .answered) {
+            if (ans.text) |x| c.logWords(it, x);
             var arena: std.heap.ArenaAllocator = .init(c.gpa);
             defer arena.deinit();
             // ("answered: Work", "answered in words": the event says "answered")
@@ -6370,6 +6387,20 @@ pub const Core = struct {
             };
             c.log.write(.inbox, it.private, .{ .event = "answered", .item = it.id, .key = ans.key, .via = @tagName(ans.via), .bytes = answerBytes(it), .title = logTitle(it), .answer = said }) catch {};
         } else c.log.write(.inbox, it.private, .{ .event = @tagName(it.status), .item = it.id, .title = logTitle(it), .why = ans.text }) catch {};
+    }
+
+    /// The owner's message `words` answered item `it`: it has no turn of its
+    /// own, so the log's line of its words is its run's (`/history` finds
+    /// them there, and the desk's chat has them after a restart). Words that
+    /// were no message (typed in the item's own field) are only its answer.
+    fn logWords(c: *Core, it: *const inbox_mod.Item, words: []const u8) void {
+        const via = takeWordsVia();
+        if (via.len == 0) return;
+        const event = "answered in words";
+        const from = logVia(via);
+        if (it.rid) |rid| {
+            _ = c.log.writeRun(.turn, it.private, .{ .rid = rid, .conversation = it.conversation, .run = it.run orelse "chat", .via = from }, .{ .event = event, .item = it.id, .text = words }) catch {};
+        } else c.log.write(.chat, it.private, .{ .event = event, .conversation = it.conversation, .item = it.id, .via = if (from.len > 0) @as(?[]const u8, from) else null, .text = words }) catch {};
     }
 
     /// The run's reply once its item closed (a private item's texts go once
@@ -22701,9 +22732,11 @@ pub const Core = struct {
     /// The owner's words in `conv` (typed on the desk, in Telegram or the
     /// terminal): into the desk's history, and its feed.
     fn deskOwner(c: *Core, conv: []const u8, text_in: []const u8, via: []const u8) void {
+        words_via = "";
         const text = std.mem.trim(u8, text_in, " \t\r\n");
         if (text.len == 0 or !c.deskShows(conv)) return;
-        _ = c.deskRecord(conv, .{ .from = .you, .text = text, .at = c.now(), .via = via }) catch {};
+        _ = c.deskRecord(conv, .{ .from = .you, .text = text, .at = c.now(), .via = via }) catch return;
+        words_via = if (text[0] == '/') "" else via;
     }
 
     fn deskRecord(c: *Core, conv: []const u8, m: deskwin.Msg) !u64 {
@@ -22938,6 +22971,13 @@ pub const Core = struct {
                 continue;
             }
             const when = util.parseIso(jv.str(jv.get(v, "time")) orelse "") orelse continue;
+            if (std.mem.eql(u8, ev, "answered in words")) {
+                const conv = jv.str(jv.get(v, "conversation")) orelse continue;
+                const words = jv.str(jv.get(v, "text")) orelse continue;
+                if (c.convPrivate(conv) or !c.deskShows(conv)) continue;
+                _ = c.desk_history.add(conv, .{ .from = .you, .text = words, .at = when, .via = jv.str(jv.get(v, "via")) orelse "" }) catch {};
+                continue;
+            }
             if (kind == .chat) {
                 going.chat(v, ev, when);
                 continue;
@@ -23389,6 +23429,7 @@ pub const Core = struct {
         // what the owner does on the desk waits for no channel
         at_desk = post;
         to_owner = post;
+        words_via = "";
         defer {
             at_desk = false;
             to_owner = false;
@@ -56405,6 +56446,14 @@ fn waitAsked(f: *Fix, n: u32) !void {
     }
 }
 
+/// The line of `text` that has `needle`, shown when there is one.
+fn expectLacks(text: []const u8, needle: []const u8) !void {
+    const i = std.mem.indexOf(u8, text, needle) orelse return;
+    const from = if (std.mem.lastIndexOfScalar(u8, text[0..i], '\n')) |x| x + 1 else 0;
+    std.debug.print("found {s} in:\n{s}\n", .{ needle, text[from .. std.mem.indexOfScalarPos(u8, text, i, '\n') orelse text.len] });
+    return error.TestUnexpectedResult;
+}
+
 /// `text` has `parts`, one after the other.
 fn expectOrder(text: []const u8, parts: []const []const u8) !void {
     var at: usize = 0;
@@ -56430,6 +56479,43 @@ test "desk_alone_an_approval_is_answered_on_the_desk" {
     _ = try waitDesk(&f, "history", "conv=main", try std.fmt.allocPrint(a, "\"item\":{d}", .{id}));
     try expectHas(deskCall(&f, .POST, "answer", "", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"once\"}}", .{id})).body, "\"took\":\"taken\"");
     _ = try waitDesk(&f, "history", "conv=main", "Said hi.");
+}
+
+test "desk_alone_words_that_answer_a_question_stay_in_the_chat" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"uname\"}"));
+    try f.e.script(2, model.textReply("Then not."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"What is this machine called?\"}");
+    _ = try waitDesk(&f, "state", "", "{\"key\":\"once\"");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"By the way, will it rain tomorrow?\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "Then not.");
+    try waitLog(&f, "\"text\":\"Then not.\"");
+    const words = "\"from\":\"you\",\"text\":\"By the way, will it rain tomorrow?\"";
+    try expectOrder(try deskHistory(&f, "main"), &.{ "What is this machine called?", words, "Then not." });
+    // its run's view, and a search, have them
+    try f.core.handleTextIn("main", "/history rain");
+    const h = try deskHistory(&f, "main");
+    try expectHas(h[std.mem.lastIndexOf(u8, h, "/history rain").?..], "Owner: By the way, will it rain tomorrow?");
+    for (0..2) |_| {
+        try reopenAlone(&f, null);
+        const again = try deskHistory(&f, "main");
+        try expectOrder(again, &.{ "What is this machine called?", words, "Then not." });
+        try t.expectEqual(1, std.mem.count(u8, again, words));
+        try t.expectEqual(0, std.mem.count(u8, again, "Not answered"));
+    }
+    // private: never in the log
+    try f.core.startWorker();
+    try f.e.script(3, model.toolReply("tu_2", "shell", "{\"command\":\"uname\"}"));
+    try f.e.script(4, model.textReply("Fine."));
+    try f.core.handleTextIn("main", "/private on");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"And now?\"}");
+    _ = try waitDesk(&f, "state", "", "{\"key\":\"once\"");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"Leave my umbrella alone\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "Fine.");
+    try expectLacks(try logText(&f), "umbrella");
 }
 
 /// The id of the desk's last message in `conv` with buttons (5 s).

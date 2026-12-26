@@ -187,7 +187,8 @@ word with "…" and the text goes on from there, so no word stands twice, here
 and in the floating window, the bar and the Inbox app. No item can be
 answered while harness isn't answering. Words typed while one approval
 waits in that conversation answer it as a message in Telegram would (it is
-denied, the agent goes on with your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
+denied, the agent goes on with your words; see Inbox), and stay in the
+chat, also after a restart. The desk keeps each conversation's last 50 messages in memory, filled
 from the log at start; a private conversation's are never on disk, so
 after a restart its history starts empty and the desk says so. A message
 that harness never answered, because it stopped or was ended, has a line

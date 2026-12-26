@@ -202,6 +202,10 @@ pub const Log = struct {
                 try value(&line, gpa, "agent", a, ctx);
             }
             if (tg.parent) |p| try line.print(gpa, ",\"parent\":{d}", .{p});
+            if (tg.via.len > 0) {
+                try line.appendSlice(gpa, ",\"via\":");
+                try value(&line, gpa, "via", tg.via, ctx);
+            }
             if (tg.queued != 0) try line.print(gpa, ",\"queued\":{d}", .{tg.queued});
         }
         inline for (info.field_names) |name| {
@@ -244,6 +248,9 @@ pub const Tag = struct {
     agent: ?[]const u8 = null,
     /// The id of the run that delegated this one (its first line).
     parent: ?u64 = null,
+    /// Where the owner wrote the words of this line, when not on the desk
+    /// ("telegram"); "": not said.
+    via: []const u8 = "",
     /// The line (kind `chat`, event `queued`) that had its message while it
     /// waited in line (its first line); 0: it did not wait.
     queued: u64 = 0,

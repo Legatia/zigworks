@@ -644,6 +644,9 @@ fn hitText(a: std.mem.Allocator, io: Io, f: Io.File, h: Hit, terms: []const Term
             try out.print(a, "Agent{s}: {s}\n", .{ where, try snippet(a, jv.str(jv.get(lv, "text")) orelse "", terms) });
         } else if (std.mem.eql(u8, kind, "turn")) {
             if (jv.str(jv.get(lv, "answer"))) |x| answer = x;
+            // the owner's message that answered its question
+            if (std.mem.eql(u8, jv.str(jv.get(lv, "event")) orelse "", "answered in words")) if (jv.str(jv.get(lv, "text"))) |x|
+                try out.print(a, "Owner: {s}\n", .{try snippet(a, x, terms)});
         } else if (std.mem.eql(u8, kind, "tool")) {
             calls += 1;
             if (calls > 3) continue;

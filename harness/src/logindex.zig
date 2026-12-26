@@ -513,13 +513,14 @@ fn searchCapped(a: std.mem.Allocator, io: Io, log_path: []const u8, scope: histo
             more = true;
             break;
         }
-        // its posts and its answer, and the tool calls with a word in them, newest first
+        // its posts and its answer, and the tool calls and the owner's
+        // answers in words with a word in them, newest first
         var shown: std.ArrayList(history.LineRef) = .empty;
         var i = r.lines.items.len;
         while (i > 0) {
             i -= 1;
             const l = r.lines.items[i];
-            if (l.kind == 's' or l.kind == 'a' or (l.kind == 'c' and l.hit)) try shown.append(a, .{ .off = l.off, .len = l.len });
+            if (l.kind == 's' or l.kind == 'a' or ((l.kind == 'c' or l.kind == 't') and l.hit)) try shown.append(a, .{ .off = l.off, .len = l.len });
         }
         try hits.append(a, .{ .rid = r.rid, .first = r.first.?, .lines = shown.items });
     }

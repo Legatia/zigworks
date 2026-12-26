@@ -18,6 +18,10 @@ A message that waits in line has a line of kind `chat` of its own,
 first line of its turn has its words again and names that line's `seq` as
 `queued`, as does the line it is changed in, and `dropped`, written when
 you stop it first, or `turn failed` (`why`), when its turn could not begin.
+A message that answered a question has no turn of its own: it is a line
+`answered in words` (`item`, `text`) of the run that asked, and `/history`
+finds it with that run. In a private conversation the gate's line says that
+the owner denied the call, without their words.
 A turn's last line has its `answer`, `steps` and, where the model did not
 end it itself, `ended_by` (`limit_s`: the time limit it reached, in
 seconds). A turn that ends in an error has a last line `failed` (`why`) in

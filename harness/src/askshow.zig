@@ -230,7 +230,15 @@ pub const as_instruction = "Take their words as the owner's instruction";
 /// "by the owner" in it marks the owner's decision (receipt.zig).
 pub fn ownerWords(a: Allocator, words: []const u8, item: u64) ![]const u8 {
     const it: []const u8 = if (item == 0) "" else try std.fmt.allocPrint(a, " (item {d})", .{item});
-    return std.fmt.allocPrint(a, "denied by the owner{s}. The owner did not allow this call and said: {s}\n" ++ as_instruction ++ ": go on with the task changed as they say, and don't make this call again unless they ask for it.", .{ it, words });
+    return std.fmt.allocPrint(a, "denied by the owner{s}" ++ and_said ++ "{s}\n" ++ as_instruction ++ ": go on with the task changed as they say, and don't make this call again unless they ask for it.", .{ it, words });
+}
+
+const and_said = ". The owner did not allow this call and said: ";
+
+/// `why` for the log's line of a private run: without the words of
+/// `ownerWords`.
+pub fn withoutWords(why: []const u8) []const u8 {
+    return why[0 .. std.mem.indexOf(u8, why, and_said) orelse why.len];
 }
 
 /// `text` with every character that can hide or reorder what is shown (a
@@ -532,6 +540,8 @@ test "owner_words_go_to_the_agent_as_its_instruction" {
     defer arena.deinit();
     const said = try ownerWords(arena.allocator(), "use staging", 41);
     try t.expect(std.mem.startsWith(u8, said, "denied by the owner (item 41). The owner did not allow this call and said: use staging\n"));
+    try t.expectEqualStrings("denied by the owner (item 41)", withoutWords(said));
+    try t.expectEqualStrings("denied by the owner", withoutWords("denied by the owner"));
 }
 
 test "writing_keeps_its_joiners_and_nothing_else_that_hides" {
