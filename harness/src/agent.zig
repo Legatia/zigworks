@@ -161,6 +161,9 @@ pub const Attachment = struct { name: []const u8, data: []const u8 };
 pub const Post = struct {
     to: []const u8,
     text: []const u8,
+    /// How much of `text` the agent wrote: behind it stands a line of
+    /// harness's own (a limit, a reply that was cut). Null: all of it.
+    own: ?usize = null,
     files: []const Attachment = &.{},
     buttons: []const []const u8 = &.{},
     /// The reply: the turn ends with it.
@@ -173,7 +176,26 @@ pub const Post = struct {
     /// Topic links harness put in `text` (a routine's `{topics}`): byte
     /// offsets; never from the model.
     links: []const topics_mod.Entity = &.{},
+
+    /// Of `posted`, this post as it goes out (without its tag), what the
+    /// agent wrote; behind it stand harness's own lines (what a schedule
+    /// skipped, what the run changed, a limit, a reply that was cut). All
+    /// of it where there are none.
+    pub fn ownPart(p: *const Post, posted: []const u8) []const u8 {
+        const own = std.mem.trimEnd(u8, p.text[0..@min(p.own orelse p.text.len, p.text.len)], " \t\r\n");
+        if (own.len == 0 or !std.mem.startsWith(u8, posted, own)) return posted;
+        const rest = posted[own.len..];
+        if (std.mem.trim(u8, rest, " \t\r\n").len == 0 or !std.ascii.isWhitespace(rest[0])) return posted;
+        return own;
+    }
 };
+
+/// Harness's own lines behind `own`, the agent's part of `posted`; null:
+/// there are none.
+pub fn linesBehind(posted: []const u8, own: []const u8) ?[]const u8 {
+    const rest = std.mem.trimStart(u8, posted[own.len..], " \t\r\n");
+    return if (rest.len > 0) rest else null;
+}
 
 /// What a run changed in the folders that keep snapshots, from its
 /// "before" and "after" ones: its message says so, with an Undo button.
@@ -3850,7 +3872,14 @@ pub const TurnResult = struct {
     /// (max_tokens): `replyText` says so after it.
     cut: bool = false,
     steps: u32 = 0,
+
+    /// Harness's line behind the reply; "" when it was not cut.
+    pub fn cutLine(res: TurnResult) []const u8 {
+        return if (res.cut) cut_line else "";
+    }
 };
+
+const cut_line = "The reply was cut at the model's output limit.";
 
 /// A turn's reply as people read it: its text, and harness's line after
 /// one cut at the model's output limit.
@@ -3860,7 +3889,7 @@ pub fn replyText(a: std.mem.Allocator, res: TurnResult) ![]const u8 {
 
 /// `text`, a reply cut at the model's output limit, with the line that says so.
 pub fn markCut(a: std.mem.Allocator, text: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(a, "{s}\n\nThe reply was cut at the model's output limit.", .{std.mem.trimEnd(u8, text, " \t\r\n")});
+    return std.fmt.allocPrint(a, "{s}\n\n" ++ cut_line, .{std.mem.trimEnd(u8, text, " \t\r\n")});
 }
 
 /// The limits a turn can end at before the model is done.
@@ -7286,7 +7315,8 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
     const files: ?[]const u8 = if (names.items.len > 0) names.items else null;
     const buttons: ?[]const u8 = if (labels.len > 0) labels else null;
     if (refused) |why| {
-        try r.logRun(.send, private, .{ .to = target.name, .event = "refused", .bytes = p.text.len, .text = p.text, .files = files, .buttons = buttons, .final = p.final, .implicit = p.implicit, .delivered = false, .why = why });
+        const own = p.ownPart(p.text);
+        try r.logRun(.send, private, .{ .to = target.name, .event = "refused", .bytes = p.text.len, .text = own, .after = linesBehind(p.text, own), .files = files, .buttons = buttons, .final = p.final, .implicit = p.implicit, .delivered = false, .why = why });
         return .{ .refused = why };
     }
     // the reply: what the run changed, from its "after" snapshots taken
@@ -7298,12 +7328,16 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
     }
     const d = ob.post(ob.ctx, a, &post);
     const words = if (d.text.len > 0) d.text else p.text;
+    // harness's own lines in a field of their own: a long text is cut in
+    // the log, and they stand at its end
+    const own = p.ownPart(words);
     try r.logRun(.send, private, .{
         .to = target.name,
         .event = @tagName(d.status),
         .bytes = words.len,
         .tag = if (d.tag.len > 0) d.tag else null,
-        .text = words,
+        .text = own,
+        .after = linesBehind(words, own),
         .files = files,
         .buttons = buttons,
         .final = p.final,
@@ -7335,9 +7369,16 @@ pub fn sentAlready(r: *const Run, text: []const u8) bool {
 /// stopped on its own, a brief's text): through the gate as a `send` to
 /// the run's conversation, logged `implicit`.
 pub fn postReply(r: *Run, a: std.mem.Allocator, text: []const u8) !Posted {
+    return postReplyWith(r, a, text, "");
+}
+
+/// `postReply` with harness's own line behind the text ("": none).
+pub fn postReplyWith(r: *Run, a: std.mem.Allocator, text: []const u8, line: []const u8) !Posted {
     const ob = r.outbox orelse return .{ .refused = "nowhere to post" };
     const target = ob.find(ob.ctx, a, r.conversation) orelse Target{ .name = r.conversation, .exists = false };
-    const post: Post = .{ .to = target.name, .text = text, .final = true, .implicit = true };
+    const own = if (line.len > 0) std.mem.trimEnd(u8, text, " \t\r\n") else text;
+    const whole = if (line.len > 0) try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ own, line }) else text;
+    const post: Post = .{ .to = target.name, .text = whole, .own = own.len, .final = true, .implicit = true };
     return postThrough(r, a, &post, target, null);
 }
 

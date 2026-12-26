@@ -3847,8 +3847,7 @@ pub const Core = struct {
         if (res.limit) |l| {
             const line = agent.limitLine(&run, a, l) catch return;
             if (res.text.len == 0 or std.mem.eql(u8, res.text, res.ended_by.?)) return c.memberSay(conv, line);
-            const both = std.fmt.allocPrint(a, "{s}\n\n{s}", .{ res.text, line }) catch return;
-            const got = agent.postReply(&run, a, both) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
+            const got = agent.postReplyWith(&run, a, res.text, line) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             if (got.refused) |why| c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{why}) catch "The answer was not posted.");
             return;
         }
@@ -3857,7 +3856,7 @@ pub const Core = struct {
             if (!ask.told) c.memberSay(conv, "Sorry, I have no answer to that.");
             return;
         }
-        const got = agent.postReply(&run, a, agent.replyText(a, res) catch res.text) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
+        const got = agent.postReplyWith(&run, a, res.text, res.cutLine()) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
         if (got.refused) |why| c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{why}) catch "The answer was not posted.");
     }
 
@@ -9796,8 +9795,7 @@ pub const Core = struct {
         // with no text of its own the turn's text is why it ended
         const own = res.text.len > 0 and !(res.ended_by != null and std.mem.eql(u8, res.text, res.ended_by.?));
         if (!own) return c.sendRunEnd(run, conv, line) catch {};
-        const text = std.fmt.allocPrint(a, "{s}\n\n{s}", .{ res.text, line }) catch return;
-        const got = agent.postReply(run, a, text) catch |e| {
+        const got = agent.postReplyWith(run, a, res.text, line) catch |e| {
             c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             return c.sendRunEnd(run, conv, line) catch {};
         };
@@ -9824,8 +9822,7 @@ pub const Core = struct {
         const mine = !run.helper and c.ownConversation(conv);
         const tidied: tidy_mod.Result = if (mine and c.cfg.chat.tidy) (tidy_mod.tidyFor(a, text, asked) catch tidy_mod.Result{ .text = text }) else .{ .text = text };
         if (tidied.changed()) run.log.write(.chat, false, .{ .event = "reply tidied", .conversation = conv, .opener = tidied.opener, .closer = tidied.closer, .headings = tidied.headings, .labels = tidied.labels, .bytes = text.len - tidied.text.len }) catch {};
-        const whole = if (res.cut) agent.markCut(a, tidied.text) catch tidied.text else tidied.text;
-        const got = agent.postReply(run, a, whole) catch |e| {
+        const got = agent.postReplyWith(run, a, tidied.text, res.cutLine()) catch |e| {
             c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             return;
         };
@@ -11782,7 +11779,7 @@ pub const Core = struct {
                 try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = false, .why = "the answer was NOTHING" });
                 return .done;
             }
-            const got = try agent.postReply(&run, a, try agent.replyText(a, res));
+            const got = try agent.postReplyWith(&run, a, res.text, res.cutLine());
             if (got.refused) |why| {
                 try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = false, .why = why });
                 c.say(try std.fmt.allocPrint(a, "The answer of {s} {s} was not posted: {s}.", .{ kind, tk.name, why }));
@@ -13367,7 +13364,7 @@ pub const Core = struct {
                 c.triggerMessage(&run, tr, try std.fmt.allocPrint(a, "[{s}] {s}{s}{s}", .{ tr.name, ended, if (note.len > 0) "\n\n" else "", note }));
                 why = ended;
             } else if (c.shapeReply(a, &out, &sched, res.text) != null) {
-                const got = try agent.postReply(&run, a, try agent.replyText(a, res));
+                const got = try agent.postReplyWith(&run, a, res.text, res.cutLine());
                 if (got.refused) |w| {
                     c.say(try std.fmt.allocPrint(a, "The answer of trigger {s} was not posted: {s}.", .{ tr.name, w }));
                     why = w;
@@ -22595,7 +22592,9 @@ pub const Core = struct {
                 const words = jv.str(jv.get(v, "text")) orelse continue;
                 if (c.convPrivate(to) or !c.deskShows(to)) continue;
                 const tag = jv.str(jv.get(v, "tag")) orelse "";
-                const said = if (tag.len > 0) std.fmt.allocPrint(a, "{s} {s}", .{ tag, words }) catch words else words;
+                // (a log of before has harness's own lines in the text)
+                const after = jv.str(jv.get(v, "after")) orelse "";
+                const said = std.fmt.allocPrint(a, "{s}{s}{s}{s}{s}", .{ tag, if (tag.len > 0) " " else "", words, if (after.len > 0) "\n\n" else "", after }) catch words;
                 _ = c.desk_history.add(to, .{ .from = .harness, .text = said, .at = when }) catch {};
             }
         }
@@ -55276,6 +55275,59 @@ test "a_waiting_message_changed_or_said_in_private_is_kept_as_its_turn_would_be"
     const h = try deskHistory(&f, "main");
     try expectOrder(h, &.{ "\"text\":\"find houses\"", "\"text\":\"Not answered: harness stopped.\"" });
     try t.expect(std.mem.indexOf(u8, h, "find flats") == null);
+}
+
+/// What the chat of `conv` shows: a line "FROM: TEXT" for each message,
+/// with | for a line break in it.
+fn deskSays(f: *Fix, conv: []const u8) ![]const u8 {
+    const a = f.e.arena.allocator();
+    const v = jv.parse(a, try deskHistory(f, conv)) orelse return error.TestUnexpectedResult;
+    var out: std.ArrayList(u8) = .empty;
+    for (jv.arr(jv.get(v, "messages")) orelse &.{}) |m|
+        try out.print(a, "{s}: {s}\n", .{ jv.str(jv.get(m, "from")).?, try std.mem.replaceOwned(u8, a, jv.str(jv.get(m, "text")).?, "\n", "|") });
+    return out.items;
+}
+
+/// A text of `n` letters, longer than what a log's field keeps.
+fn longText(a: std.mem.Allocator, n: usize) ![]const u8 {
+    const out = try a.alloc(u8, n);
+    @memset(out, 'x');
+    return out;
+}
+
+test "desk_alone_harness_s_lines_behind_a_long_answer_are_there_after_a_restart_too" {
+    var f: Fix = undefined;
+    try f.initAlone("", "[check]\nevery = 5m\ndo = Check the disk.\n");
+    defer f.deinit();
+    try f.routinesOnHost();
+    const a = f.e.arena.allocator();
+    const long = try longText(a, log_mod.max_field + 500);
+    const cut = "The reply was cut at the model's output limit.";
+    const skipped = "Skipped (needs approval): Run a command (shell): echo disk-check";
+    // a long reply the model did not finish
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":\"{s}\"}}],\"stop_reason\":\"max_tokens\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":4096}}}}", .{long}));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    _ = try waitDesk(&f, "history", "conv=main", cut);
+    // a schedule's long answer, with what it skipped
+    try f.e.script(2, model.toolReply("d1", "shell", "{\"command\":\"echo disk-check\"}"));
+    try f.e.script(3, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":\"{s}\"}}],\"stop_reason\":\"end_turn\"}}", .{long}));
+    f.core.poller_on = true;
+    f.core.tick();
+    _ = try waitDesk(&f, "history", "conv=main", skipped);
+    try waitLog(&f, "\"after\":\"" ++ skipped);
+    try expectHas(try logText(&f), "\"after\":\"" ++ cut ++ "\"");
+    try t.expect((try log_mod.check(t.io, a, f.core.paths.log, null)).ok);
+    for (0..2) |_| {
+        try reopenAlone(&f, null);
+        const h = try deskSays(&f, "main");
+        const kept = try std.fmt.allocPrint(a, "{s}…||", .{long[0..log_mod.max_field]});
+        try expectOrder(h, &.{ "you: M1\n", "harness: ", kept, cut ++ "\n", "harness: [check] ", kept, skipped });
+    }
+    // a line of before: the text was the whole post
+    const was = try std.mem.replaceOwned(u8, a, try logText(&f), "\",\"after\":\"The reply", "\\n\\nThe reply");
+    try reopenAlone(&f, .{ .log = was, .inbox = "" });
+    try expectOrder(try deskSays(&f, "main"), &.{ "you: M1\n", "…||" ++ cut ++ "\n" });
 }
 
 /// Waits for the model's `n`th request.
