@@ -4527,9 +4527,12 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     try expectHas(js, "sessionStorage.removeItem(BRINGS);");
     // another voice drops the values refused for the one before
     try expectHas(js, "for (const [id, at] of speakFields) providerTaken(id, at, to);");
-    // that no key is stored comes first, before what waits: a cut takes the wait
-    try expectHas(js, " key is stored: model calls are refused.\" + (both ? \" Saved. It applies when the work under way ends.\" : \"\") : \"\";");
+    // that no key is stored, or no address set, comes first, before what waits: a cut takes the wait
+    try expectHas(js, "now.address !== false ? (now.key ? \"\" : \"key is stored\") : now.key ? \"address is set\" : \"key is stored and no address is set\";");
+    try expectHas(js, ": model calls are refused.\" + (both ? \" Saved. It applies when the work under way ends.\" : \"\") : \"\";");
     try expectHas(html, "<div class=\"setting roomy\"><select id=\"sysProvider\"");
+    // the workspace folder, where harness tells it
+    try expectHas(html, "<dt hidden>Workspace folder</dt><dd class=\"mono\" id=\"sysWorkspace\" hidden></dd>");
     try expectHas(css, "@media (max-width: 680px) { .setting.roomy { --said: 40px; --lines: 2; } }");
     try expectHas(css, "@media (max-width: 360px) { .setting.roomy { --said: 58px; --lines: 3; } }");
 }

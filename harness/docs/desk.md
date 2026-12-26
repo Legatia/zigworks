@@ -276,8 +276,11 @@ is open again.
 - **System:** the provider and the three models (the agent's, the
   helpers', memory's), written to `[model]` in `config.ini` and in use at
   once; while something runs, harness applies them by itself when it ends.
-  Quiet hours, as `/quiet` sets them (empty is off); the version and the data folder. A provider
-  whose key isn't stored says so; keys go in with `harness secret add`.
+  Quiet hours, as `/quiet` sets them (empty is off); the version, the
+  data folder and the workspace folder. A provider
+  whose key isn't stored or whose address isn't set says so (`key` and
+  `address` of its line in `GET /desk/api/state`); keys go in with
+  `harness secret add`.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
 When the control with the keyboard's focus goes (Model and Voice, once

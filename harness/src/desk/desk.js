@@ -5697,11 +5697,14 @@ function renderSystem() {
   $("sysVersion").textContent = S.version || "";
   $("sysHome").textContent = sys.home || "";
   bidi.text($("sysHome"), "code");
+  $("sysWorkspace").textContent = sys.workspace || "";
+  bidi.text($("sysWorkspace"), "code");
+  $("sysWorkspace").hidden = $("sysWorkspace").previousElementSibling.hidden = !sys.workspace;
   const sel = $("sysProvider");
   // the list is the elements it is until the providers change; never built under the focus
   if (rebuilt(sel, sys.providers || [])) {
     for (const p of sys.providers || []) {
-      const o = el("option", null, providerName(p.name) + (p.key ? "" : " (no key)"));
+      const o = el("option", null, providerName(p.name) + (p.address !== false ? (p.key ? "" : " (no key)") : p.key ? " (no address)" : " (no key or address)"));
       o.value = p.name;
       sel.append(o);
     }
@@ -5729,13 +5732,13 @@ function renderSystem() {
   under("sysWaits", waits ? "Saved. It applies when the work under way ends." : "");
   const beside = $("sysWaits").parentElement.querySelector(".hint");
   if (waits && beside.id.endsWith("For")) under(beside.id, "");
-  // the provider harness runs with has no key: said in the room under the list (how keys are stored is behind the "i")
+  // the provider harness runs with has no key or no address: said in the room under the list (how they are set is behind the "i")
   const now = (sys.providers || []).find((p) => p.name === sys.provider);
-  const noKey = !!now && !now.key;
+  const missing = !now ? "" : now.address !== false ? (now.key ? "" : "key is stored") : now.key ? "address is set" : "key is stored and no address is set";
   // (one room for both: what is refused is said first there, and a cut takes the rest)
-  const both = noKey && waits && $("sysWaits").parentElement === sel.parentElement;
+  const both = !!missing && waits && $("sysWaits").parentElement === sel.parentElement;
   if (both) under("sysWaits", "");
-  const lacks = noKey ? "No " + providerName(now.name) + " key is stored: model calls are refused." + (both ? " Saved. It applies when the work under way ends." : "") : "";
+  const lacks = missing ? "No " + providerName(now.name) + " " + missing + ": model calls are refused." + (both ? " Saved. It applies when the work under way ends." : "") : "";
   const said = $("sysNoKey");
   if ((said.dataset.said || "") !== lacks) {
     // (read whole, it keeps its room when only "It applies ..." goes)
@@ -5746,7 +5749,7 @@ function renderSystem() {
     else {
       said.classList.remove("whole", "cut");
       said.textContent = lacks;
-      said.hidden = !noKey;
+      said.hidden = !lacks;
       cut(said);
     }
   }
