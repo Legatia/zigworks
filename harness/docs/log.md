@@ -14,12 +14,14 @@ helper `parent`, the rid of the run that delegated it; gate and tool
 lines carry `agent` too, a `shell` call that names `dir` carries it on
 both, and tool lines carry the output's whole size, `bytes`.
 A post is a line of kind `send`: `to`, `event` (`sent`, `refused`,
-`held`, `kept`, `failed`), `bytes`, `text`, `files`, `buttons`, `final`,
-`implicit`, `delivered`, the first message's id, the number of messages,
-and the item a post that did not get through is kept as. A definition
+`held`, `kept`, `failed`), `bytes`, `tag` (what stands in front of the
+text, "[check]"), `text`, `files`, `buttons`, `final`, `implicit`,
+`delivered`, the first message's id, the number of messages, and the item a post that did not get through is kept as. A definition
 saved or removed is a line of kind `agent`: `saved` (`name`, `by`,
 `agent`, `item`, `widens`, `sha256` of the new file) or `removed`
-(`name`, `by`). A `model` line has the `provider` and its `model`. Inbox
+(`name`, `by`). Lines of kind `config` with `event` `signal` (`signal`) or
+`ending` come before the runs that harness's own stop ends; `start` and
+`stop` are its first and last. A `model` line has the `provider` and its `model`. Inbox
 items are lines of kind `inbox`, each with the `item` and its `title`:
 `open` (`type`, `conversation`, `rid`), `shown`, `answered` (`key`, `via`,
 `answer` in words, as "allowed once" or "denied with your reason", and the

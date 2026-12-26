@@ -202,6 +202,8 @@ pub const Delivery = struct {
     /// The inbox item it is kept as (kept to be sent again, or failed and
     /// kept for the owner); 0: none.
     item: u64 = 0,
+    /// What harness puts in front of its text ("[check]"); "": nothing.
+    tag: []const u8 = "",
 
     pub const Status = enum {
         sent,
@@ -7281,6 +7283,7 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
         .to = target.name,
         .event = @tagName(d.status),
         .bytes = p.text.len,
+        .tag = if (d.tag.len > 0) d.tag else null,
         .text = p.text,
         .files = files,
         .buttons = buttons,

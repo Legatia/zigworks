@@ -2172,6 +2172,8 @@ pub const Core = struct {
 
     pub fn close(c: *Core) void {
         c.beginQuit();
+        // before a run going stops, as at a signal
+        if (c.busy.load(.acquire)) c.log.write(.config, false, .{ .event = "ending" }) catch {};
         c.stop.store(true, .release);
         // a sign-in waiting for the browser ends
         c.signin_stop.store(true, .release);
@@ -6286,6 +6288,9 @@ pub const Core = struct {
         c.start_edits.clearRetainingCapacity();
     }
 
+    /// Why the item of a run that a stop cut off is void.
+    const restarted_why = "harness restarted";
+
     /// At start: the items whose runs are gone (a crash left them open) are
     /// void; their messages are edited once a channel is attached.
     fn voidRunItems(c: *Core) void {
@@ -6297,7 +6302,7 @@ pub const Core = struct {
         var any = false;
         for (c.inbox.items.items) |it| {
             if (it.status != .open or !it.isRun()) continue;
-            const closed = c.closeLocked(a, it, .void, .{ .text = "harness restarted", .at = c.now(), .via = .harness });
+            const closed = c.closeLocked(a, it, .void, .{ .text = restarted_why, .at = c.now(), .via = .harness });
             c.inbox.hide(it);
             any = true;
             for (closed.edits) |e| c.keepEdit(e) catch continue;
@@ -9946,7 +9951,8 @@ pub const Core = struct {
         if (p.final) if (o.turn) |tc| if (!c.turnReplies(tc)) return .{ .status = .silent, .why = "the owner changed their message; this turn was stopped" };
         // a task's or brief's reply: what it skipped added, NOTHING silent
         const sc: ?*Sched = if (p.final) o.sched else null;
-        const d = c.postShaped(a, o, sc, p);
+        var d = c.postShaped(a, o, sc, p);
+        d.tag = std.mem.trimEnd(u8, o.tag, " ");
         if (sc) |x| {
             x.outcome = switch (d.status) {
                 .sent => .sent,
@@ -10965,10 +10971,12 @@ pub const Core = struct {
         c.quitting.store(true, .release);
         // no lock taken here (wakeWorker's): the process ends right after
         c.quit_event.set(c.io);
+        // before any run stops: those whose end comes after it were ended by
+        // harness (deskFill)
+        c.log.write(.config, false, .{ .event = "signal", .signal = what }) catch {};
         c.stop.store(true, .release);
         // a server being started again ends its start
         c.mcp_keeper_stop.store(true, .release);
-        c.log.write(.config, false, .{ .event = "signal", .signal = what }) catch {};
         _ = c.stopAll();
         // servers being started end their starts at the stop; then all go
         var waited: u32 = 0;
@@ -22496,7 +22504,8 @@ pub const Core = struct {
 
     /// At start: the history of conversations that aren't private, from
     /// the log's last 4 MB (the owner's turns, and the posts that got
-    /// through). A private conversation's words are never in the log.
+    /// through). A private conversation's words are never in the log. A
+    /// message harness never answered, since it stopped, says so.
     fn deskFill(c: *Core) void {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
@@ -22510,31 +22519,159 @@ pub const Core = struct {
         var text = buf[0..got];
         // from the first whole line
         if (len > want) text = text[(std.mem.indexOfScalar(u8, text, '\n') orelse return) + 1 ..];
+        var going: Unanswered = .{ .c = c, .a = a };
         var it = std.mem.splitScalar(u8, text, '\n');
         while (it.next()) |line| {
             if (line.len == 0) continue;
-            const is_turn = std.mem.indexOf(u8, line, "\"kind\":\"turn\"") != null;
-            const is_send = std.mem.indexOf(u8, line, "\"kind\":\"send\"") != null;
-            if (!is_turn and !is_send) continue;
+            going.lineOf(line);
+            const kind = for ([_]log_mod.Kind{ .turn, .send, .inbox, .config }) |k| {
+                var kb: [32]u8 = undefined;
+                if (std.mem.indexOf(u8, line, std.fmt.bufPrint(&kb, "\"kind\":\"{s}\"", .{@tagName(k)}) catch continue) != null) break k;
+            } else continue;
             const v = jv.parse(a, line) orelse continue;
+            const ev = jv.str(jv.get(v, "event")) orelse "";
+            if (kind == .config) {
+                going.config(ev);
+                continue;
+            }
+            if (kind == .inbox) {
+                going.inbox(v, ev);
+                continue;
+            }
             const when = util.parseIso(jv.str(jv.get(v, "time")) orelse "") orelse continue;
-            if (is_turn) {
+            if (kind == .turn) {
+                if (jv.get(v, "steps") != null) going.end(v);
                 const by = jv.str(jv.get(v, "by")) orelse continue;
-                if (!std.mem.eql(u8, by, "owner")) continue;
+                if (!std.mem.eql(u8, by, "owner")) {
+                    going.helper(v);
+                    continue;
+                }
                 const conv = jv.str(jv.get(v, "conversation")) orelse continue;
                 const words = jv.str(jv.get(v, "text")) orelse continue;
                 if (c.convPrivate(conv) or !c.deskShows(conv)) continue;
                 _ = c.desk_history.add(conv, .{ .from = .you, .text = words, .at = when }) catch {};
+                going.begin(v, conv, when);
             } else {
-                const ev = jv.str(jv.get(v, "event")) orelse continue;
                 if (!std.mem.eql(u8, ev, "sent")) continue;
                 const to = jv.str(jv.get(v, "to")) orelse continue;
                 const words = jv.str(jv.get(v, "text")) orelse continue;
+                going.sent(v);
                 if (c.convPrivate(to) or !c.deskShows(to)) continue;
-                _ = c.desk_history.add(to, .{ .from = .harness, .text = words, .at = when }) catch {};
+                const tag = jv.str(jv.get(v, "tag")) orelse "";
+                const said = if (tag.len > 0) std.fmt.allocPrint(a, "{s} {s}", .{ tag, words }) catch words else words;
+                _ = c.desk_history.add(to, .{ .from = .harness, .text = said, .at = when }) catch {};
             }
         }
+        going.stopped();
     }
+
+    /// The owner's messages the log, read from its start (deskFill), has no
+    /// answer to so far: what is left of them where harness stopped gets a
+    /// line of its own in the desk's history.
+    const Unanswered = struct {
+        c: *Core,
+        a: std.mem.Allocator,
+        list: std.ArrayList(Message) = .empty,
+        /// Harness is ending: the runs that stop now didn't end by
+        /// themselves or by the owner.
+        ending: bool = false,
+
+        const Message = struct {
+            conv: []const u8,
+            /// Its run and that run's helpers; the time of their last line.
+            rids: std.ArrayList(i64) = .empty,
+            at: i64,
+            /// The questions these runs asked.
+            items: std.ArrayList(i64) = .empty,
+            /// The stop took one of them away unanswered.
+            asked: bool = false,
+        };
+
+        fn num(v: std.json.Value, key: []const u8) i64 {
+            return jv.int(jv.get(v, key)) orelse 0;
+        }
+
+        fn of(u: *Unanswered, rid: i64) ?usize {
+            if (rid == 0) return null;
+            for (u.list.items, 0..) |m, i| if (std.mem.indexOfScalar(i64, m.rids.items, rid) != null) return i;
+            return null;
+        }
+
+        /// Any line: its run was still at work then.
+        fn lineOf(u: *Unanswered, line: []const u8) void {
+            if (u.list.items.len == 0) return;
+            const key = ",\"rid\":";
+            const at = (std.mem.indexOf(u8, line, key) orelse return) + key.len;
+            const to = std.mem.indexOfNonePos(u8, line, at, "0123456789") orelse line.len;
+            const i = u.of(std.fmt.parseInt(i64, line[at..to], 10) catch return) orelse return;
+            const time = "\"time\":\"";
+            const t0 = (std.mem.indexOf(u8, line, time) orelse return) + time.len;
+            const t1 = std.mem.indexOfScalarPos(u8, line, t0, '"') orelse return;
+            u.list.items[i].at = util.parseIso(line[t0..t1]) orelse return;
+        }
+
+        fn begin(u: *Unanswered, v: std.json.Value, conv: []const u8, when: i64) void {
+            // a conversation's messages are answered one after the other
+            for (u.list.items, 0..) |m, i| if (std.mem.eql(u8, m.conv, conv)) {
+                _ = u.list.orderedRemove(i);
+                break;
+            };
+            var m: Message = .{ .conv = conv, .at = when };
+            m.rids.append(u.a, num(v, "rid")) catch return;
+            u.list.append(u.a, m) catch {};
+        }
+
+        fn helper(u: *Unanswered, v: std.json.Value) void {
+            const i = u.of(num(v, "parent")) orelse return;
+            u.list.items[i].rids.append(u.a, num(v, "rid")) catch {};
+        }
+
+        fn inbox(u: *Unanswered, v: std.json.Value, ev: []const u8) void {
+            const eql = std.mem.eql;
+            const item = num(v, "item");
+            if (eql(u8, ev, "open")) {
+                const i = u.of(num(v, "rid")) orelse return;
+                u.list.items[i].items.append(u.a, item) catch {};
+            } else if ((u.ending and eql(u8, ev, "withdrawn")) or (eql(u8, ev, "void") and eql(u8, jv.str(jv.get(v, "why")) orelse "", restarted_why))) {
+                for (u.list.items) |*m| if (std.mem.indexOfScalar(i64, m.items.items, item) != null) {
+                    m.asked = true;
+                };
+            }
+        }
+
+        /// A post: the run's last one is its answer.
+        fn sent(u: *Unanswered, v: std.json.Value) void {
+            const last = jv.get(v, "final") orelse return;
+            if (last != .bool or !last.bool) return;
+            const i = u.of(num(v, "rid")) orelse return;
+            if (num(v, "rid") == u.list.items[i].rids.items[0]) _ = u.list.orderedRemove(i);
+        }
+
+        /// A run's last line: answered, or ended by itself or the owner.
+        fn end(u: *Unanswered, v: std.json.Value) void {
+            const i = u.of(num(v, "rid")) orelse return;
+            if (num(v, "rid") != u.list.items[i].rids.items[0]) return;
+            if (u.ending and std.mem.eql(u8, jv.str(jv.get(v, "ended_by")) orelse "", "Stopped.")) return;
+            _ = u.list.orderedRemove(i);
+        }
+
+        fn config(u: *Unanswered, ev: []const u8) void {
+            const eql = std.mem.eql;
+            if (eql(u8, ev, "signal") or eql(u8, ev, "ending")) u.ending = true;
+            if (eql(u8, ev, "start")) u.stopped();
+        }
+
+        fn stopped(u: *Unanswered) void {
+            for (u.list.items) |m| _ = u.c.desk_history.add(m.conv, .{
+                .from = .harness,
+                .text = if (m.asked) "Not answered: harness stopped before you answered." else "Not answered: harness stopped.",
+                .at = m.at,
+                .plain = true,
+            }) catch {};
+            u.list.clearRetainingCapacity();
+            u.ending = false;
+        }
+    };
 
     /// Quiet hours now, and as config.ini or /quiet set them.
     fn deskQuiet(c: *Core) struct { now: bool, hours: ?config.Quiet } {
@@ -54598,6 +54735,104 @@ test "desk_alone_a_task_result_reaches_the_desk" {
     f.core.poller_on = true;
     f.core.tick();
     _ = try waitDesk(&f, "history", "conv=main", "[check] Price is flat.");
+    // and its name stands in front after a restart too
+    try waitLog(&f, "\"text\":\"Price is flat.\"");
+    try reopenAlone(&f, null);
+    try expectHas(try deskHistory(&f, "main"), "\"text\":\"[check] Price is flat.\"");
+}
+
+/// Harness stopped and started again, the desk alone attached. With
+/// `killed` as if its process was killed when the log (`.log`) and
+/// state/inbox (`.inbox`) were as given.
+fn reopenAlone(f: *Fix, killed: ?struct { log: []const u8, inbox: []const u8 }) !void {
+    const a = f.e.arena.allocator();
+    f.core.close();
+    if (killed) |k| {
+        const p = try Paths.init(a, f.home);
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.log, .data = k.log });
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.home, "state", "inbox" }), .data = k.inbox });
+    }
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    f.core.attachAlone();
+}
+
+test "desk_alone_a_message_the_stop_left_unanswered_says_so_after_the_restart" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const ask = comptime model.toolReply("tu_1", "shell", "{\"command\":\"echo hi\"}");
+    const stopped = "\"from\":\"harness\",\"text\":\"Not answered: harness stopped.\"";
+    const asked = "\"from\":\"harness\",\"text\":\"Not answered: harness stopped before you answered.\"";
+    // answered, and stopped by the owner: neither has the line
+    try f.e.script(1, model.textReply("Here."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "\"text\":\"Here.\"");
+    try f.e.script(2, ask);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M2\"}");
+    _ = try waitDesk(&f, "state", "", "{\"key\":\"once\"");
+    _ = f.core.stopAll();
+    try waitLog(&f, "\"ended_by\":\"Stopped.\"");
+    try reopenAlone(&f, null);
+    var h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ "\"text\":\"M1\"", "\"text\":\"Here.\"", "\"text\":\"M2\"" });
+    try t.expectEqual(0, std.mem.count(u8, h, "Not answered"));
+    // the model at work when harness stops
+    try f.core.startWorker();
+    try f.e.script(3, "{\"delay_ms\":4000," ++ (comptime model.textReply("Late."))[1..]);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M3\"}");
+    try waitAsked(&f, 3);
+    try reopenAlone(&f, null);
+    h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ "\"text\":\"M1\"", "\"text\":\"Here.\"", "\"text\":\"M2\"", "\"text\":\"M3\"", stopped });
+    try t.expectEqual(1, std.mem.count(u8, h, "\"text\":\"Not answered"));
+    try expectHas(h[std.mem.indexOf(u8, h, stopped).?..], "\"plain\":true");
+    // a question open when it stops
+    try f.core.startWorker();
+    try f.e.script(4, ask);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M4\"}");
+    _ = try waitDesk(&f, "state", "", "{\"key\":\"once\"");
+    try reopenAlone(&f, null);
+    h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ stopped, "\"text\":\"M4\"", asked });
+    try t.expectEqual(2, std.mem.count(u8, h, "\"text\":\"Not answered"));
+    // killed: the log just ends, the question is open in state/inbox
+    try f.core.startWorker();
+    try f.e.script(5, ask);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M5\"}");
+    _ = try waitDesk(&f, "state", "", "{\"key\":\"once\"");
+    const open = try inboxFileWith(&f, "\"status\":\"open\"");
+    try reopenAlone(&f, .{ .log = try logText(&f), .inbox = open });
+    h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ stopped, "\"text\":\"M4\"", asked, "\"text\":\"M5\"", asked });
+    // killed while the model was at work; and the lines before stay as they are
+    try f.core.startWorker();
+    try f.e.script(6, "{\"delay_ms\":4000," ++ (comptime model.textReply("Late."))[1..]);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M6\"}");
+    try waitAsked(&f, 6);
+    try reopenAlone(&f, .{ .log = try logText(&f), .inbox = try inboxFile(&f) });
+    try reopenAlone(&f, null);
+    h = try deskHistory(&f, "main");
+    try expectOrder(h, &.{ "\"text\":\"M3\"", stopped, "\"text\":\"M4\"", asked, "\"text\":\"M5\"", asked, "\"text\":\"M6\"", stopped });
+    try t.expectEqual(4, std.mem.count(u8, h, "\"text\":\"Not answered"));
+}
+
+/// Waits for the model's `n`th request.
+fn waitAsked(f: *Fix, n: u32) !void {
+    var waited: u32 = 0;
+    while (f.e.server.modelRequests() < n) : (waited += 20) {
+        if (waited >= 5000) return error.TestTimedOut;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+}
+
+/// `text` has `parts`, one after the other.
+fn expectOrder(text: []const u8, parts: []const []const u8) !void {
+    var at: usize = 0;
+    for (parts) |x| at = (std.mem.indexOfPos(u8, text, at, x) orelse {
+        std.debug.print("no {s} after byte {d} in: {s}\n", .{ x, at, text });
+        return error.TestExpectedOrder;
+    }) + x.len;
 }
 
 test "desk_alone_an_approval_is_answered_on_the_desk" {

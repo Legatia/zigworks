@@ -72,6 +72,12 @@ under `harness-vVERSION`.
 
 ### Clearer words
 
+- A message harness never answered, because it stopped or was ended, says so
+  under it in the desk's chat after the restart: "Not answered: harness
+  stopped.", or "Not answered: harness stopped before you answered." where a
+  question was open. It stood there without a word.
+- What a schedule posted keeps its name in front ("[check] …") in the desk's
+  chat after a restart.
 - A one-time schedule is shown with its weekday: "At 13:30 on 2026-12-25
   (fri), once". A wrong day shows before you allow it.
 - The list of triggers says what a reminder will say, where it had "says a
