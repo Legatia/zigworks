@@ -2391,7 +2391,15 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(log_js, "if (document.hasFocus()) title.focus(");
     try expectHas(log_js, "if (!early(e)) openRun(r.rid, \"press\");");
     // the half second is of other rows than before; what is no row waits only where the page was moved
-    try expectHas(log_js, "if (rows !== rowsWere) drawnAt = Date.now();");
+    try expectHas(log_js, "if (rows !== rowsWere) hold(false);");
+    // it counts from the first frame that shows them (a hidden window draws none), and anew where the window was hidden
+    // before it was over
+    for ([_][]const u8{ log_js, files_js }) |js| {
+        try expectHas(js, "function hold(page) {\n    drawnAt = Infinity;\n    if (page) movedAt = Infinity;\n    whenShown();\n  }");
+        try expectHas(js, "    requestAnimationFrame(function () {\n      var now = Date.now();\n      toShow = false;\n      if (drawnAt === Infinity) drawnAt = now;\n      if (movedAt === Infinity) movedAt = now;\n    });");
+        try expectHas(js, "if (!document.hidden) return;\n    if (Date.now() - drawnAt < HOLD) hold(Date.now() - movedAt < HOLD);");
+        try t.expect(std.mem.indexOf(u8, js, "At = Date.now()") == null);
+    }
     // (a press on the filter or the page's text is never the list's)
     try expectHas(log_js, "if ((on || began) && Date.now() - drawnAt < HOLD) e.preventDefault();");
     try expectHas(files_js, "var on = entries.contains(e.target);\n    if (e.detail < 2) began = !!e.target.closest(\"button\");\n    else on = on || began;\n    if (on && Date.now() - drawnAt < HOLD) e.preventDefault();");
@@ -2403,8 +2411,7 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
         try expectHas(js, "    e.focus({ preventScroll: true });");
         try expectHas(js, "!e.matches(\":focus-visible\")) return;");
     }
-    try expectHas(log_js, "if (win.scrollY !== y) drawnAt = movedAt = Date.now();");
-    try expectHas(files_js, "if (win.scrollY !== y) hold(true);");
+    for ([_][]const u8{ log_js, files_js }) |js| try expectHas(js, "e.scrollIntoView({ block: \"nearest\" });\n    if (win.scrollY !== y) hold(true);");
     try expectHas(log_js, "    go(b || filter);");
     try expectHas(files_js, "if (!document.hasFocus()) return;");
     // what is open is read again, but not a path that is refused: each such call is a line of the log

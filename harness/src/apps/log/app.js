@@ -522,7 +522,7 @@
     if (!b.hidden) win.scrollBy(0, b.getBoundingClientRect().top - top);
     head.scrollIntoView({ block: "nearest" });
     if (!b.hidden) b.scrollIntoView({ block: "nearest" });
-    if (win.scrollY !== y) movedAt = Date.now();
+    if (win.scrollY !== y) hold(true);
   }
 
   // "Show all" under a row's long text, and "Show less" once it is whole
@@ -667,8 +667,23 @@
         });
     }
     var was = at ? at.getBoundingClientRect().top : 0;
+    var stood = places();
     change();
     if (at) win.scrollBy(0, at.getBoundingClientRect().top - was);
+    moved(stood);
+  }
+  // Where the runs and the page's buttons stand in the window, and the hold
+  // where one of them stands elsewhere by now.
+  function places() {
+    if (!win) return [];
+    return [verify, back].concat(Array.prototype.slice.call(runs.querySelectorAll("button")), Array.prototype.slice.call(lines.querySelectorAll(".more"))).map(function (b) {
+      return b.getBoundingClientRect().top;
+    });
+  }
+  function moved(stood) {
+    if (places().some(function (top, i) {
+      return Math.abs(top - stood[i]) > 1;
+    })) hold(true);
   }
 
   // a run that takes long to read is said (after the desk's 300 ms)
@@ -785,11 +800,37 @@
   function early(e) {
     return e.detail > 1 || Date.now() - drawnAt < HOLD;
   }
-  // The other buttons wait only where the page itself was moved (reveal).
+  // The other buttons wait only where the page itself was moved.
   var movedAt = -HOLD;
   function stray(e) {
     return e.detail > 1 || Date.now() - movedAt < HOLD;
   }
+  // The half second counts from the first frame that shows the rows, and has
+  // no end until then (Infinity): in a hidden window, or before a frame that
+  // comes late, it would run out with nothing of them seen. `page`: the page
+  // itself was moved, the other buttons with it.
+  var toShow = false;
+  function hold(page) {
+    drawnAt = Infinity;
+    if (page) movedAt = Infinity;
+    whenShown();
+  }
+  function whenShown() {
+    if (toShow) return;
+    toShow = true;
+    requestAnimationFrame(function () {
+      var now = Date.now();
+      toShow = false;
+      if (drawnAt === Infinity) drawnAt = now;
+      if (movedAt === Infinity) movedAt = now;
+    });
+  }
+  // (a window hidden before the half second is over: it counts anew when the
+  // window is seen again)
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) return;
+    if (Date.now() - drawnAt < HOLD) hold(Date.now() - movedAt < HOLD);
+  });
   // (nor does it take the focus from where the first one left it: a press on a
   // run, or the second one of a double click that began on one. Any other, in
   // the filter's field or on the page's text, is the reader's own.)
@@ -807,7 +848,7 @@
     if (!win || !e.matches(":focus-visible")) return;
     var y = win.scrollY;
     e.scrollIntoView({ block: "nearest" });
-    if (win.scrollY !== y) drawnAt = movedAt = Date.now();
+    if (win.scrollY !== y) hold(true);
   }
   // Enter held down is one press
   document.addEventListener("keydown", function (e) {
@@ -880,6 +921,7 @@
   function turned(now) {
     var at = win && (runs.querySelector("button:hover") || runs.querySelector("button:focus") || (title.getBoundingClientRect().top < win.innerHeight ? title : null));
     var top = at ? at.getBoundingClientRect().top : 0;
+    var stood = places();
     now.forEach(function (n) {
       var r = listed(n.rid);
       if (!r || r.end || (!n.end && !n.running === !r.running)) return;
@@ -891,6 +933,7 @@
     });
     mark();
     if (at) win.scrollBy(0, at.getBoundingClientRect().top - top);
+    moved(stood);
   }
   function endings() {
     get("api/log/runs?limit=" + RUNS, withRuns)
@@ -939,15 +982,12 @@
     var rows = some.map(function (r) {
       return r.rid;
     }).join(" ");
-    if (rows !== rowsWere) drawnAt = Date.now();
+    if (rows !== rowsWere) hold(false);
     rowsWere = rows;
     mark();
     var again = at == null ? null : button(at);
     if (again) again.focus({ preventScroll: true });
-    if (keep && win) {
-      var moved = title.getBoundingClientRect().top - under;
-      if (moved) win.scrollBy(0, moved);
-    }
+    if (keep && win) win.scrollBy(0, title.getBoundingClientRect().top - under);
   }
 
   // `wanted`: the reader pressed "N new runs"; the list's top stays where it is
@@ -1024,8 +1064,11 @@
   function putBack() {
     var y = left;
     left = null;
-    if (y !== null) win.scrollTo(0, y);
-    return y !== null;
+    if (y === null) return false;
+    var was = win.scrollY;
+    win.scrollTo(0, y);
+    if (win.scrollY !== was) hold(true);
+    return true;
   }
   if (win)
     win.addEventListener("scroll", function () {
@@ -1045,7 +1088,7 @@
     if (!win) return;
     if (title.getBoundingClientRect().top >= 0 && lines.getBoundingClientRect().top + 44 <= win.innerHeight) return;
     win.scrollBy(0, title.parentNode.getBoundingClientRect().top - 12);
-    drawnAt = movedAt = Date.now();
+    hold(true);
     if (later && document.activeElement && document.activeElement !== document.body) return;
     if (document.hasFocus()) title.focus({ preventScroll: true });
   }
@@ -1083,7 +1126,7 @@
         // (why it did not open before goes; why the lines were not read goes from the line over them to the page's foot)
         trouble.run = "";
         tell();
-        if (again) movedAt = Date.now();
+        if (again) hold(true);
         // (a run older than the list has its label from its first line)
         var first = got[0] || {};
         var of = listed(rid) || { label: first.run, by: first.by };
@@ -1212,7 +1255,10 @@
     // to the list's top, where the newest are; the focus to the list
     if (win) {
       var gap = lines.getBoundingClientRect().top - fresh.parentNode.getBoundingClientRect().bottom;
-      if (gap < 0) win.scrollBy(0, gap);
+      if (gap < 0) {
+        win.scrollBy(0, gap);
+        hold(true);
+      }
     }
     lines.focus({ preventScroll: true });
   });

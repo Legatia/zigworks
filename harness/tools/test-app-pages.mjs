@@ -83,7 +83,7 @@ function node(doc, tag) {
 // `code`, the script itself where it is no file of its own, and `ready(p)`,
 // what is on the page before the script runs.
 function page(file, hidden = false, answer = () => ({ items: [] }), search = '', { code = '', frame = null, ready = null, ...more } = {}) {
-  const p = { fetched: [], posted: [], timers: [], timeouts: [], listeners: {}, hidden, answer, held: false, waiting: [] };
+  const p = { fetched: [], posted: [], timers: [], timeouts: [], frames: [], still: false, listeners: {}, hidden, answer, held: false, waiting: [] };
   // the page's clock: the real one, put forward by later()
   p.ahead = 0;
   p.later = (ms) => { p.ahead += ms; };
@@ -160,8 +160,8 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     },
     setInterval(fn, ms) { p.timers.push({ fn, ms }); return p.timers.length; },
     clearInterval() {},
-    // (each frame is drawn at once)
-    requestAnimationFrame(fn) { fn(); return 1; },
+    // (each frame is drawn at once; none in a hidden window, nor while a check holds them back)
+    requestAnimationFrame(fn) { if (p.hidden || p.still) p.frames.push(fn); else fn(); return 1; },
     setTimeout(fn, ms) { p.timeouts.push({ fn, ms }); return p.timeouts.length; },
     clearTimeout(id) { if (id > 0 && p.timeouts[id - 1]) p.timeouts[id - 1].fn = null; },
     ...more,
@@ -176,7 +176,10 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
   p.show = (visible) => {
     p.hidden = !visible;
     (p.listeners.visibilitychange || []).forEach((fn) => fn());
+    if (visible && !p.still) p.frame();
   };
+  // the frame that was held back
+  p.frame = () => p.frames.splice(0).forEach((fn) => fn());
   // what the page's promises lead to, done
   p.settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
   // every one-off timer that is waiting now, fired; one set meanwhile waits
@@ -2441,6 +2444,82 @@ await check('log/app.js: the open run\'s row is among the first five or after th
   p.el('back').fire('click', { detail: 1 });
   await p.settle();
   eq(p.el('title').textContent, 'Lines, newest first', '"All lines" right after the rows changed:');
+});
+
+// `rows`: the list's buttons; `opened`: whether one of them was opened. Its half second counts from the frame that shows it.
+async function heldUnseen(p, again, rows, opened) {
+  const press = async () => { rows()[0].fire('click', { detail: 1 }); await p.settle(); return opened(); };
+  p.still = true;
+  await again();
+  p.later(5000);
+  eq(await press(), false, 'no frame drawn since, after 5 s:');
+  p.frame();
+  p.later(400);
+  eq(await press(), false, '400 ms after the frame:');
+  // out of sight before the half second is over
+  p.show(false);
+  p.later(5000);
+  p.show(true);
+  eq(await press(), false, 'shown again, no frame yet:');
+  p.frame();
+  p.later(400);
+  eq(await press(), false, '400 ms after that frame:');
+  p.later(200);
+  // seen for its half second: nothing starts anew
+  p.show(false);
+  p.show(true);
+  eq(await press(), true, '600 ms after it:');
+}
+
+await check('files/app.js: the half second of a list counts from the first frame that shows it, anew if the window was hidden within it', async () => {
+  const p = await files({ '': folder(['a']), a: folder(['b']), 'a/b': folder(['c']), 'a/b/c': folder() });
+  const where = () => p.trail().replace(/[^A-Za-z0-9]+/g, ' ').trim();
+  await heldUnseen(p, () => p.open('a'), p.rows, () => where() !== 'Workspace a');
+  eq(where(), 'Workspace a b', 'then it opens:');
+});
+
+await check('log/app.js: the half second of the runs counts from the first frame that shows them, anew if the window was hidden within it', async () => {
+  const p = await log();
+  p.st.runs = [{ rid: 25, time: '2026-12-20T19:35:19Z', label: 'A new one', by: 'owner', conversation: 'main', parent: null, steps: 1, end: 'answered' }].concat(p.st.runs);
+  p.st.lines.push(L(25, { kind: 'turn', rid: 25, run: 'A new one', by: 'owner', conversation: 'main', agent: 'main', text: 'one more' }));
+  await p.next();
+  const title = () => plain(p.el('title').textContent);
+  await heldUnseen(p, async () => { p.press(p.el('runsFresh')); await p.settle(); eq(p.runs().length, 3, 'the runs:'); }, p.runs, () => title() !== '');
+  eq(title(), 'Run 25: A new one', 'then it opens:');
+});
+
+await check('log/app.js: a run that ends holds the rows only where one of them moved, a page put back to its place always', async () => {
+  // the rows are 60 px high, the first one `tall` px, and what is under them follows
+  const lay = (p, win) => {
+    p.tall = 60;
+    p.document.placeOf = (e) => {
+      const all = p.runs(), i = all.indexOf(e), top = (n) => 100 + (n ? p.tall + (n - 1) * 60 : 0) - win.scrollY;
+      return i < 0 ? { top: top(all.length), bottom: top(all.length) + 20, left: 0, right: 300 } : { top: top(i), bottom: top(i + 1), left: 0, right: 300 };
+    };
+  };
+  const ends = async (tall) => {
+    const win = framed(), p = await log({}, '', win);
+    lay(p, win);
+    p.later(600);
+    p.tall = 60;
+    const facts = p.runs()[0].querySelector('.meta');
+    const swap = facts.replaceWith.bind(facts);
+    facts.replaceWith = (e) => { swap(e); p.tall = tall; };
+    p.st.lines.push(L(21, { kind: 'turn', rid: 19, run: 'Compare the quotes', answer: 'Done.', steps: 3 }));
+    await p.next();
+    eq(plain(p.runs()[0].querySelector('.meta').textContent).endsWith('Answered'), true, 'the run ended:');
+    p.runs()[1].fire('click', { detail: 1 });
+    await p.settle();
+    return plain(p.el('title').textContent).slice(0, 6);
+  };
+  eq(await ends(60), 'Run 1:', 'each row where it was, a press on one:');
+  eq(await ends(80), '', 'the first row a line higher, a press on the next:');
+  const win = framed([{ url: '', state: { y: 90 } }]), p = await log({}, '', win);
+  eq(win.scrollY, 90, 'back to its place:');
+  const says = async () => { p.el('verify').fire('click', { detail: 1 }); await p.settle(); return p.el('verified').textContent !== ''; };
+  eq(await says(), false, 'a press on what moved with it:');
+  p.later(600);
+  eq(await says(), true, 'half a second later:');
 });
 
 await check('log/app.js: with harness gone before anything was read it says so once, as Files does, and then what it reads', async () => {

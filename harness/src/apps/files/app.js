@@ -148,14 +148,35 @@
   // where the page itself was moved.
   var stood = 0;
   var movedAt = -HOLD;
-  // `page`: the page itself was moved, the trail with it
-  function hold(page) {
-    drawnAt = Date.now();
-    if (page) movedAt = drawnAt;
-  }
   function stray(e) {
     return e.detail > 1 || Date.now() - movedAt < HOLD;
   }
+  // The half second counts from the first frame that shows the rows, and has
+  // no end until then (Infinity): in a hidden window, or before a frame that
+  // comes late, it would run out with nothing of them seen. `page`: the page
+  // itself was moved, the trail with it.
+  var toShow = false;
+  function hold(page) {
+    drawnAt = Infinity;
+    if (page) movedAt = Infinity;
+    whenShown();
+  }
+  function whenShown() {
+    if (toShow) return;
+    toShow = true;
+    requestAnimationFrame(function () {
+      var now = Date.now();
+      toShow = false;
+      if (drawnAt === Infinity) drawnAt = now;
+      if (movedAt === Infinity) movedAt = now;
+    });
+  }
+  // (a window hidden before the half second is over: it counts anew when the
+  // window is seen again)
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) return;
+    if (Date.now() - drawnAt < HOLD) hold(Date.now() - movedAt < HOLD);
+  });
   // (nor does it take the focus from where the first one left it: a press on a
   // row, or the second one of a double click that began on one or in the trail.
   // Any other, on a file's text or a folder of the trail, is the reader's own.)
