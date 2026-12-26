@@ -76,9 +76,58 @@ under `harness-vVERSION`.
   under it in the desk's chat after the restart: "Not answered: harness
   stopped.", or "Not answered: harness stopped before you answered." where a
   question was open. It stood there without a word. A message that still
-  waited in line stays in the chat too, with the same line; it was gone. One
-  whose answer did not get through says "The answer is not delivered yet."
-  while harness still sends it again, else "The answer was not delivered."
+  waited in line stays in the chat too, with the same line; it was gone.
+- The desk waits for no channel. An answer stands there at once, also while
+  Telegram can't be reached, and the line under it says so: "The answer is
+  not delivered to Telegram yet." while harness still sends it again, else
+  "The answer was not delivered to Telegram." So does its card under Needs
+  you. `/inbox` typed on the desk had no answer there at all until Telegram
+  had taken it. Dropped, it says so at once; it did after a restart. A
+  channel that hangs holds up no other, no urgent alert nor who is told of it
+  next, no reminder for more than 15 seconds and no stop. "Send again" on the desk says "Sending to Telegram."; `/overview`, `/card` and
+  what `/setup` asks stand there at once too.
+- A notice of an upgrade that a change made on the desk brings up is sent
+  again when Telegram didn't take it. It was said to be sent, and lost.
+- A question Telegram didn't take is answered on the desk, where it says "Not
+  delivered to Telegram.": with a desk page open the run waits for you. It
+  went on without an answer at once, also when you had just answered it on
+  the desk.
+- `/trigger`, a change of the settings and the desk no longer wait while
+  Telegram takes its time with a notice, a promise past its time or a paused
+  goal, or with the message of an item that closes to make room for a new
+  one. Nor does a `/setup` wait while Telegram takes its time with what
+  another one says, or a change of the settings with an upgrade's notice.
+- A `/setup home` or `/setup calendar` with its program's path in
+  config.ini no longer fails when the settings are reloaded while it reads.
+- [Looks right] writes only what its own message showed. Tapped while a
+  second `/setup home` or `/setup calendar` was still being read, it wrote
+  that one's file, which you hadn't seen. Turn on of a routine whose times or
+  devices changed since it was offered writes nothing and offers it again.
+- Of two `/setup home` (or `/setup calendar`) sent one after the other, the
+  first ends with "A newer /setup home took its place." It could finish last and
+  ask about its address in place of the second's.
+- A message that answered an open question (it denies the call, the agent
+  goes on with your words) stays in the desk's chat after a restart, and
+  `/history` finds it. It was gone. In a private conversation its words were
+  in the log, in the line of the denied call; they are not any more. Nor are
+  they in `state/inbox`, whose file had them until the run read them, and
+  words sent after `/private on` are private whatever question they answer.
+  So are the words with which you answer another conversation's question from a
+  private one (`/answer 3 ...`): only the run that asked gets them. They were
+  in `state/inbox`, in the log's lines of the question, the denied call and
+  a workflow's step, and in the file of the conversation that asked
+  (`state/contexts`), which says now only that you denied the call or answered.
+- Words you sent while several questions waited stay in the desk's chat after
+  a restart, with harness's "Several questions wait here (1, 2): ...". They
+  were gone.
+- A message you forwarded is never shown on the desk as yours. One from
+  WhatsApp was, and any after a restart. One that harness never answered has
+  the line "A forwarded message was not answered: harness stopped." there.
+- The receipt of a download or fetch that was led to another host, which you
+  answered in words, has its decision again. It had none, or the other
+  host's.
+- "You in Telegram" and "You in the terminal" over a message on the desk
+  stay after a restart; they became "You".
 - An answer that got through later, sent again by harness or with "Send
   again", is still in the desk's chat after a restart. It was gone.
 - What harness answered itself is still in the desk's chat after a restart:
@@ -88,6 +137,51 @@ under `harness-vVERSION`.
   behind it, and so does a schedule's or trigger's "[check] Step limit
   reached for this turn.". In the log it is a line of kind `send` with
   `after` and no `text`; `harness log session` shows it.
+- "Stopped." stands under a message you stopped after a restart too. It had
+  nothing under it.
+- A run you stop says what it had changed, as every other end does: "Stopped."
+  with "Changed 1 file in notes/." and its Undo button. One that harness's own
+  stop ended says it in the desk's chat after the next start, behind "Not
+  answered: harness stopped."; a task's or trigger's run has the line
+  "[check] Not finished: harness stopped." there. They said nothing of it.
+- A run that was going when harness was killed or the power went says why
+  Undo can't take its changes back: "Can't be undone: harness stopped before
+  it kept what the run changed.", with the `/restore notes 12` that puts the
+  whole folder back as it was before the run, and that time. It said "Too old
+  to undo". After the next start the desk's chat says where such a run may have
+  changed files, a helper's work among it. What you change there later isn't
+  put down to it, and a folder that isn't there at that start (a volume not
+  mounted yet) is looked at again at the next.
+- `/changes`, `/restore`, `harness snapshot changes` and `harness snapshot
+  restore` take a folder with a space in its name: `/restore my notes 3`.
+  They answered with their usage.
+- `/restore` keeps the files in a folder that `skip` left out when the
+  snapshot was taken, also where `skip` doesn't name it any more, and says how
+  many: "2 files the snapshot had left out stay." It deleted them.
+- `/restore` no longer writes over a file that snapshots leave out now (a `skip`
+  line added since, a file grown over 100 MiB): "Left as it is: cache/ (left out
+  by skip now)." Its content of today was in no snapshot, so the restore
+  couldn't be undone for it. Undo leaves such a file as it is too. A database
+  goes back with its `-wal` file, or both stay.
+- An undo's line in the log says too how many files were undone already, have no
+  copy kept or could not be put back, and why a folder was not undone. A number
+  that is 0 isn't in it.
+- A run that no snapshot could be taken before says so: "Can't be undone: no
+  snapshot was taken before the run (over 20000 files)."; after a kill the
+  desk's chat says where it may have changed files. `/undo` said "too old
+  to undo, or it changed no folder that keeps snapshots", the chat nothing. A full disk is
+  called that, where the words had "NoSpaceLeft".
+- `/undo` without a number no longer passes over a run that can't be undone:
+  "Run 16 can't be undone: harness stopped before it kept what the run
+  changed.", with its `/restore`, and "/undo 14 takes back the run before
+  it." It took back that earlier run without a word of the newer one.
+- A waiting message you edit after `/private on` stays private when `/private
+  off` comes before its turn. Its new words were in the log.
+- A conversation that begins in Telegram or another channel is listed on an
+  open desk at once, with its dot. It came with the next reload.
+- "Waiting on you in House: ..." in Main says how it was answered on the
+  desk too ("Answered: Yes, 10:07"), as in Telegram. It kept its buttons
+  there.
 - A schedule's or trigger's line at a limit or an error that is sent later
   still says what the run changed.
 - A question you answer in words is a card in the desk's chat too, with a
@@ -666,6 +760,11 @@ under `harness-vVERSION`.
   harness says after the answer comes below it.
 - Lately is hidden while it is empty, and the note under "Deny" says what a
   deny does.
+- Every line of Lately has its own words. With two or more, the older ones
+  showed the beginning of another line, with broken letters behind it.
+- Lately keeps its lines over a restart, on the desk and on the topics'
+  cards in Telegram, which said "Lately: none." then. A private
+  conversation's lines are not kept.
 - In the Log every line says what it is about: an item by its number, title
   and answer, a model call by its model, a command as you typed it, a message
   with the "[check]" in front of it. Many said only their kind.

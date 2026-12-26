@@ -238,6 +238,10 @@ pub const Item = struct {
     /// messages there wait too.
     turn: bool = false,
 
+    /// Its post is on its way again, asked for on the desk: it needs nobody
+    /// meanwhile (`settling` too).
+    sending: bool = false,
+
     pub fn offers(it: *const Item, key: []const u8) bool {
         for (it.choices) |ch| if (std.mem.eql(u8, ch.key, key)) return true;
         return false;
@@ -413,14 +417,18 @@ pub const Box = struct {
 
     /// Writes every kept item to a new file that then replaces the old one,
     /// after dropping closed items past 7 days and, past 500, the oldest
-    /// closed.
+    /// closed. A closed private item's texts never reach the file, though
+    /// memory has them until its waiter read them; only a workflow's do,
+    /// which it reads there after a crash.
     pub fn save(b: *Box, now_s: i64) !void {
         b.prune(now_s);
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(b.gpa);
         try out.print(b.gpa, "{{\"next\":{d},\"reminded\":{d}}}\n", .{ b.next, b.reminded });
         for (b.items.items) |it| {
-            try render(&out, b.gpa, it, .file);
+            var kept = it.*;
+            if (!std.mem.startsWith(u8, it.waiter, "workflow ")) b.hide(&kept);
+            try render(&out, b.gpa, &kept, .file);
             try out.append(b.gpa, '\n');
         }
         // whole or not at all, even while another program holds it open
@@ -524,6 +532,7 @@ pub const Box = struct {
             .via = ans.via,
         };
         it.settling = false;
+        it.sending = false;
         it.showing = false;
         it.early = null;
         if (std.mem.eql(u8, it.waiter, "harness")) b.hide(it);
@@ -1552,6 +1561,35 @@ test "closed_items_are_kept_7_days_and_at_most_500" {
     var c = try testBox(path);
     defer c.deinit();
     try t.expectEqual(500, c.items.items.len);
+}
+
+test "a_closed_private_item_s_texts_are_never_in_the_file" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "inbox" });
+    var b = try testBox(path);
+    defer b.deinit();
+    b.key = @splat(7);
+    // the run reads its answer after it is written: memory has it till then
+    var n: New = .{ .kind = "question", .title = "diary words", .body = "diary words", .waiter = "run", .text = .answer, .private = true };
+    n.choices = &.{};
+    const it = try b.add(n, test_now, test_token);
+    b.close(it, .answered, .{ .key = "text", .text = "my secret answer", .at = test_now, .via = .bar });
+    try b.save(test_now);
+    const text = try tmp.dir.readFileAlloc(t.io, "inbox", a, .unlimited);
+    for ([_][]const u8{ "diary words", "my secret answer" }) |x| try t.expect(std.mem.indexOf(u8, text, x) == null);
+    try t.expect(std.mem.indexOf(u8, text, "\"text\":{\"bytes\":16,\"hmac\":\"") != null);
+    try t.expectEqualStrings("my secret answer", it.answer.?.text.?);
+    try t.expectEqualStrings("diary words", it.title);
+    // a workflow's stay until its instance has what came of them: it reads
+    // them there after a crash
+    n.waiter = "workflow w/s";
+    b.close(try b.add(n, test_now, test_token), .answered, .{ .key = "text", .text = "for the step", .at = test_now, .via = .bar });
+    try b.save(test_now);
+    try t.expect(std.mem.indexOf(u8, try tmp.dir.readFileAlloc(t.io, "inbox", a, .unlimited), "for the step") != null);
 }
 
 test "a_private_item_keeps_its_text_until_it_closes" {

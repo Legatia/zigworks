@@ -143,6 +143,29 @@ coming. When the chosen avatar can't be loaded or drawn, the stage says
 why.
 
 **The chat** is main or a topic, the same conversations as Telegram.
+The desk waits for no channel: an answer stands there at once, and then
+goes to the conversation's channel (Telegram, WhatsApp, iMessage). When
+that doesn't take it, the line under the answer says so: "The answer is
+not delivered to Telegram yet." while harness still sends it again, and
+"The answer was not delivered to Telegram." where it does not: dropped, run
+out, or waiting for you in the inbox. Its card under Needs you says the
+same. Once it got through, the line goes. The answer to a command is not
+sent again: neither an item it opens, nor `/overview`, nor a topic's
+`/card`. "Send again" on the card says "Sending to Telegram." and the item
+is off the list; when it doesn't get through it is there again, and a line
+in main says why. Each chat gets what the desk left for it in its order; one that
+hangs holds up no other, and an urgent trigger's alert goes ahead of what
+waits, as does each further step of it. Reminders, notices and the other
+lines harness says at their time wait 15 seconds at most, then they go
+ahead too. What a step of `/setup` says and asks goes out once the step is
+done, so no other step waits for a channel. When harness stops, only the message that is being sent is waited
+for: the rest is not sent, and each has a line `not delivered` in the log
+(`why`: "harness stopped"). A stop by a signal gives them 2 seconds.
+
+A question Telegram didn't take says "Not delivered to Telegram.". With a
+desk page open it waits for your answer there, as long as any other
+question; with none open its call is not allowed, at once. An answer given
+on the desk counts whatever Telegram does with the question.
 What you type there is your turn, as if typed in Telegram; Telegram gets a
 quiet "You, on the desk: …" first, so the phone's thread reads right
 (`[desk] echo = off` turns that off). Enter sends and Shift+Enter starts a
@@ -195,21 +218,32 @@ word with "…" and the text goes on from there, so no word stands twice, here
 and in the floating window, the bar and the Inbox app. No item can be
 answered while harness isn't answering. Words typed while one approval
 waits in that conversation answer it as a message in Telegram would (it is
-denied, the agent goes on with your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
-from the log at start; a private conversation's are never on disk, so
+denied, the agent goes on with your words; see Inbox), and stay in the
+chat, also after a restart. With several waiting harness asks which one you
+mean; that stays there too. The desk keeps each conversation's last 50
+messages in memory, filled from the log at start; a private conversation's are never on disk, so
 after a restart its history starts empty and the desk says so. A message
 that harness never answered, because it stopped or was ended, has a line
 under it after the restart: "Not answered: harness stopped.", or "Not
 answered: harness stopped before you answered." where a question was open.
 A message that still waited in line is there too, with the first line under
-it; only a voice note that waited is not, since it has no words yet. One
-whose answer did not get through has "The answer is not delivered yet."
-while harness still sends it again, and "The answer was not delivered." where
-it does not: dropped, run out, or waiting for you in the inbox. Once it got
-through, the answer stands where it came. What
-you stopped yourself has no such line. What harness answered itself (an
-error, a limit, an empty answer) stands there again, with what the run
-changed. A message's Undo button is gone after a restart; while the run can
+it; only a voice note that waited is not, since it has no words yet. A
+message you forwarded is someone else's words: the desk shows only its
+answer, or "A forwarded message was not answered: harness stopped." Under
+what you stopped yourself it says "Stopped." What harness answered itself (an
+error, a limit, an empty answer) stands there again. Behind each of these
+lines stands what the run changed. A task's or trigger's run that harness's
+stop ended has such a line when it changed files: "[check] Not finished:
+harness stopped.". When harness was killed, what the run changed isn't known;
+where its folder wasn't as it was before the run at the first start after
+that, the line says "It may have changed files in notes/." and names the
+`/restore` that puts the whole folder back, unless the folder has a later
+snapshot (that would take back later work too). A folder that isn't there then
+is looked at again at the next start: "It may have changed files in notes/,
+which isn't there now." Where no snapshot was taken
+before the run (the folder is over the limits, the disk was full), it isn't
+known whether files changed, and the line has no `/restore`. It says the same at every
+later start, whatever you change there. A message's Undo button is gone after a restart; while the run can
 still be undone, `/undo RUN` stands behind it ("Changed 1 file in notes/.
 /undo 4186"). Send it to undo the run. An open
 page keeps up to 200 while you read further up; where older ones are left
@@ -278,8 +312,10 @@ harness can't save that, it stays closed on this page and the desk says
 is open again.
 
 **Needs you** lists every open item, urgent ones first, then the oldest;
-**Conversations** has a dot for news since you last opened one on the desk
-(`state/desk-seen`); **Lately** is the topics' cards' own lines.
+**Conversations** lists a new one as soon as it begins, on whatever channel.
+It has a dot for news since you last opened one on the desk
+(`state/desk-seen`); **Lately** is the topics' cards' own lines, kept over
+a restart except those of a private conversation.
 
 **Settings** (the sliders) has six tabs:
 

@@ -5,6 +5,7 @@
 const std = @import("std");
 const util = @import("util.zig");
 const scrub = @import("scrub.zig");
+const askshow = @import("askshow.zig");
 const Io = std.Io;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
@@ -29,6 +30,9 @@ pub const Log = struct {
     /// The instance's key for the hashes of private lines (`useKey`), so
     /// a guessable text cannot be confirmed from the log alone.
     key: ?[32]u8 = null,
+    /// The items the owner answered in words in a private conversation
+    /// (`saidInPrivate`).
+    private_items: std.ArrayList(u64) = .empty,
 
     /// Opens (or creates) the log, drops a last line cut off by a crash and
     /// notes that it did.
@@ -65,6 +69,7 @@ pub const Log = struct {
 
     pub fn close(l: *Log) void {
         if (l.scrubber) |*sc| sc.deinit();
+        l.private_items.deinit(l.gpa);
         l.file.close(l.io);
     }
 
@@ -122,6 +127,22 @@ pub const Log = struct {
         l.scrubber = sc;
     }
 
+    /// The words that deny `item`'s call (`askshow.ownerWords`) were said in
+    /// a private conversation: from now on no line has them, whichever field
+    /// or tool they come back in.
+    pub fn saidInPrivate(l: *Log, item: u64) !void {
+        l.mutex.lockUncancelable(l.io);
+        defer l.mutex.unlock(l.io);
+        if (std.mem.indexOfScalar(u64, l.private_items.items, item) == null) try l.private_items.append(l.gpa, item);
+    }
+
+    /// `text` as a line would have it: up to such words.
+    pub fn withoutPrivate(l: *Log, text: []const u8) []const u8 {
+        l.mutex.lockUncancelable(l.io);
+        defer l.mutex.unlock(l.io);
+        return askshow.withoutWordsFor(text, l.private_items.items);
+    }
+
     /// Whether some line of the log hashes to `h`: the log only grew since
     /// `h` was its last line. Its end is looked at first.
     pub fn contains(l: *Log, h: *const [64]u8) !bool {
@@ -171,11 +192,13 @@ pub const Log = struct {
     }
 
     /// Appends one line. `fields` is a struct of strings, integers, bools
-    /// and optionals. When `private`, string fields other than the labels
+    /// and optionals: one that is null is written as null, or left out when
+    /// the struct has a `leave_out_null`. When `private`, string fields other than the labels
     /// (`tool`, `decision`, `why`, `run`, `conversation`, `by`, `agent`,
     /// `to`, `event`, `instance`, `step`) are stored as their size and
-    /// keyed hash only. A field named like one of the line's own does not
-    /// compile: of two with one name a reader sees only the last.
+    /// keyed hash only, and `why` has none of the owner's words
+    /// (`askshow.withoutWords`). A field named like one of the line's own
+    /// does not compile: of two with one name a reader sees only the last.
     pub fn write(l: *Log, kind: Kind, private: bool, fields: anytype) !void {
         _ = try l.writeSeq(kind, private, fields);
     }
@@ -206,7 +229,7 @@ pub const Log = struct {
         try line.print(gpa, "{{\"seq\":{d},\"time\":\"{s}\",\"kind\":\"{s}\"", .{ seq, util.isoTime(&tbuf, util.nowSeconds(l.io)), @tagName(kind) });
         const T = @TypeOf(fields);
         const info = @typeInfo(T).@"struct";
-        const ctx: Ctx = .{ .private = private, .scrubber = if (l.scrubber) |*x| x else null, .key = if (l.key) |*k| k else null };
+        const ctx: Ctx = .{ .private = private, .scrubber = if (l.scrubber) |*x| x else null, .key = if (l.key) |*k| k else null, .private_items = l.private_items.items };
         if (tag) |tg| {
             try line.print(gpa, ",\"rid\":{d}", .{if (tg.rid == 0) seq else tg.rid});
             if (tg.conversation) |cv| {
@@ -228,11 +251,19 @@ pub const Log = struct {
                 try value(&line, gpa, "agent", a, ctx);
             }
             if (tg.parent) |p| try line.print(gpa, ",\"parent\":{d}", .{p});
+            if (tg.via.len > 0) {
+                try line.appendSlice(gpa, ",\"via\":");
+                try value(&line, gpa, "via", tg.via, ctx);
+            }
             if (tg.queued != 0) try line.print(gpa, ",\"queued\":{d}", .{tg.queued});
         }
         inline for (info.field_names) |name| {
-            try line.print(gpa, ",\"{s}\":", .{name});
-            try value(&line, gpa, name, @field(fields, name), ctx);
+            const v = @field(fields, name);
+            const there = if (@hasDecl(T, "leave_out_null") and @typeInfo(@TypeOf(v)) == .optional) v != null else true;
+            if (there) {
+                try line.print(gpa, ",\"{s}\":", .{name});
+                try value(&line, gpa, name, v, ctx);
+            }
         }
         // a gate line's outside text: where it came from, never the text
         if (tag) |tg| if (tg.outside.len > 0) {
@@ -285,6 +316,9 @@ pub const Tag = struct {
     agent: ?[]const u8 = null,
     /// The id of the run that delegated this one (its first line).
     parent: ?u64 = null,
+    /// Where the owner wrote the words of this line, when not on the desk
+    /// ("telegram"); "": not said.
+    via: []const u8 = "",
     /// The line (kind `chat`, event `queued`) that had its message while it
     /// waited in line (its first line); 0: it did not wait.
     queued: u64 = 0,
@@ -297,7 +331,7 @@ pub const Tag = struct {
 };
 
 /// How a line's fields are written.
-const Ctx = struct { private: bool, scrubber: ?*scrub.Scrubber, key: ?*const [32]u8 };
+const Ctx = struct { private: bool, scrubber: ?*scrub.Scrubber, key: ?*const [32]u8, private_items: []const u64 };
 
 fn value(line: *std.ArrayList(u8), gpa: std.mem.Allocator, comptime name: []const u8, v: anytype, ctx: Ctx) !void {
     const V = @TypeOf(v);
@@ -318,7 +352,9 @@ fn value(line: *std.ArrayList(u8), gpa: std.mem.Allocator, comptime name: []cons
         }
         return line.append(gpa, ']');
     }
-    const raw: []const u8 = v;
+    // nor do words the owner said in private
+    const said = askshow.withoutWordsFor(v, ctx.private_items);
+    const raw: []const u8 = if (ctx.private and comptime std.mem.eql(u8, name, "why")) askshow.withoutWords(said) else said;
     // a value the owner typed or a tool read never reaches the file
     const masked: ?[]u8 = if (ctx.scrubber) |x| try x.scrubAlloc(gpa, raw) else null;
     defer if (masked) |m| gpa.free(m);
@@ -500,6 +536,28 @@ test "lines_chain_and_verify" {
     try t.expect(std.mem.indexOf(u8, text, "\"seq\":1,") != null);
     try t.expect(std.mem.indexOf(u8, text, "\"arg\":\"ls -l\"") != null);
     try t.expect(std.mem.indexOf(u8, text, "\"note\":null") != null);
+}
+
+test "a_line_can_leave_out_what_is_null" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const path = try tmpPath(&tmp, arena.allocator());
+    var l = try Log.open(t.allocator, t.io, path);
+    const Line = struct {
+        event: []const u8,
+        n: ?usize = null,
+        why: ?[]const u8 = null,
+
+        pub const leave_out_null = {};
+    };
+    try l.write(.files, false, Line{ .event = "a", .n = 2 });
+    try l.write(.files, false, Line{ .event = "b", .why = "because" });
+    l.close();
+    const text = try Io.Dir.cwd().readFileAlloc(t.io, path, arena.allocator(), .unlimited);
+    for ([_][]const u8{ "\"event\":\"a\",\"n\":2,\"prev\":", "\"event\":\"b\",\"why\":\"because\",\"prev\":" }) |want| try t.expect(std.mem.indexOf(u8, text, want) != null);
+    try t.expectEqual(null, (try verify(t.io, path)).broken_at);
 }
 
 test "a_runs_lines_carry_its_id_and_its_first_line_says_who_started_it" {

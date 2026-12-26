@@ -132,7 +132,8 @@ pub const Output = struct {
     /// server (it failed, timed out or was stopped): what it does may
     /// have been done.
     unanswered: bool = false,
-    /// What is kept of the call in place of `text` (`model.ToolResult.kept`).
+    /// What is kept of the call in place of `text` (`model.ToolResult.kept`),
+    /// where `text` doesn't say it itself (`Log.withoutPrivate`).
     kept: ?[]const u8 = null,
 };
 

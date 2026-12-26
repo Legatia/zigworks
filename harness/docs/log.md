@@ -18,6 +18,21 @@ A message that waits in line has a line of kind `chat` of its own,
 first line of its turn has its words again and names that line's `seq` as
 `queued`, as does the line it is changed in, and `dropped`, written when
 you stop it first, or `turn failed` (`why`), when its turn could not begin.
+A message of yours that didn't come from the desk has `via` (`telegram`,
+`whatsapp`, `imessage`, `terminal`) in the first of these lines. A
+forwarded one has `forwarded` in `queued`, and its turn's first line has
+`forwarded` in `outside`.
+A message that answered a question has no turn of its own: it is a line
+`answered in words` (`item`, `text`) of the run that asked, and `/history`
+finds it with that run. In a private conversation the gate's line says that
+the owner denied the call, without their words, and `answered in words` has
+their size and hash, also when the question was asked before `/private on`.
+Said in a private conversation about another conversation's call, those words
+are in no line either: every field that would hold them (`why`, a tool line's
+`output`) ends at "denied by the owner (item N)".
+Words that harness took for neither, as several questions waited, are a line
+of kind `chat`, `words not taken` (`conversation`, `text`, `via`, and `said`,
+what harness said to them; in a private conversation sizes and hashes).
 A turn's last line has its `answer`, `steps` and, where the model did not
 end it itself, `ended_by` (`limit_s`: the time limit it reached, in
 seconds). A turn that ends in an error has a last line `failed` (`why`) in
@@ -74,11 +89,22 @@ agent step's: its definition's). The lines of a workflow whose `to` is
 private are private too. A private run's lines, and a post into a private
 conversation, keep sizes and keyed hashes of what was said, while their
 labels (`run`, `conversation`, `by`, `agent`, `to`, `event`, `tool`,
-`decision`, `why`, `instance`, `step`) stay readable. Snapshots are `files` lines: `snapshot` (folder, id, why
+`decision`, `why`, `instance`, `step`) stay readable; `why` holds none of
+your words there. Snapshots are `files` lines: `snapshot` (folder, id, why
 it was taken, label, files, changed, bytes stored, and the run's rid,
-definition and who started it), `snapshot skipped` (folder, why),
+definition and who started it), `snapshot skipped` (folder, why, when
+and the run's rid; both have the run's `conversation`, and a helper's the
+`parent`, the run it worked for),
 `restore` (folder, id, the id that undoes it, files written and
-deleted), `undo` (run, folders, files put back, files left) and `prune`
+deleted), `undo` (the `run`, its `folders`, and how many files were put back:
+`undone`; were changed since: `left`; have content no snapshot keeps: `kept`;
+were as before the run `already`; could not be put back: `failed`; `why` names
+the folders nothing was undone in, each with the reason; what is 0 isn't
+there), `cut off` (at the
+first start after harness was killed, or the first that finds files in the
+folder: the run it cut off, the folder, the
+run's "before" there, whether the files `differ` from it, are the `same`, or
+are `unknown`, and whether its `/restore` was named) and `prune`
 (snapshots and objects deleted). Each line carries the
 SHA-256 of the line before it; `harness log verify` finds the first line
 that was changed, removed or reordered, and also lines cut from the end,

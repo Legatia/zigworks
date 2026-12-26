@@ -2206,7 +2206,8 @@ fn snapshotArgsOk(rest: []const []const u8) bool {
     const op = rest[0];
     if (eql(op, "list")) return rest.len == 2;
     if (eql(op, "take")) return rest.len >= 2;
-    if (eql(op, "changes") or eql(op, "restore")) return rest.len == 3;
+    // (a folder's name may hold spaces: the last word is the id)
+    if (eql(op, "changes") or eql(op, "restore")) return rest.len >= 3 and if (std.fmt.parseInt(u64, rest[rest.len - 1], 10)) |_| true else |_| false;
     return false;
 }
 
@@ -5166,6 +5167,7 @@ test "snapshot_arguments_are_checked" {
     for ([_][]const []const u8{
         &.{"snapshot"},                          &.{ "snapshot", "list" },              &.{ "snapshot", "take" },
         &.{ "snapshot", "changes", "n" },        &.{ "snapshot", "restore", "n", "1", "x" }, &.{ "snapshot", "drop", "n" },
+        &.{ "snapshot", "restore", "my", "notes" },
         &.{ "snapshot", "list", "n", "m" },
     }) |line| if (badArgs(line) == null) {
         printLine("accepted:", line);
@@ -5174,6 +5176,7 @@ test "snapshot_arguments_are_checked" {
     for ([_][]const []const u8{
         &.{ "snapshot", "list", "n" },       &.{ "snapshot", "take", "n" }, &.{ "snapshot", "take", "n", "a", "label" },
         &.{ "snapshot", "changes", "n", "2" }, &.{ "snapshot", "restore", "n", "1" },
+        &.{ "snapshot", "changes", "my", "notes", "2" }, &.{ "snapshot", "restore", "my notes", "1" },
     }) |line| if (badArgs(line)) |why| {
         printLine("refused:", line);
         std.debug.print("  {s}\n", .{why});

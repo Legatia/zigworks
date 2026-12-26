@@ -613,7 +613,9 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize, zone
                 try out.print(a, "Ended: {s} in {d} step{s}\n", .{ if (why.len > 0) why else "answered", steps, if (steps == 1) "" else "s" });
             } else {
                 const event = field(a, v, "event");
-                if (event.len > 0) try out.print(a, "{s}\n", .{event});
+                if (std.mem.eql(u8, event, "answered in words"))
+                    try out.print(a, "Owner: {s}\n", .{util.cut(field(a, v, "text"), 200)})
+                else if (event.len > 0) try out.print(a, "{s}\n", .{event});
             }
         }
     }

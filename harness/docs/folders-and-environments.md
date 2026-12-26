@@ -86,7 +86,10 @@ folder. A folder inside one
 that keeps snapshots can't set its own.
 
 Not kept, and named in the snapshot: `.git` folders, `skip` matches (by
-name or by path), symbolic links, files over 100 MiB. A folder over 20,000
+name or by path), symbolic links, files over 100 MiB. What a run does to
+those goes unnoticed, and so does a file it wrote with the size, time and mode
+it had: no line counts them, and a link the run made stays after `/restore`.
+A folder over 20,000
 files or 1 GiB gets none, and `/status` says why. A file is read again
 only if its size or modification time changed, or that time is within
 2 s of the last snapshot.
@@ -94,11 +97,18 @@ only if its size or modification time changed, or that time is within
 `/snapshots [FOLDER]` lists them (id, time, why, run, definition, who
 started it, files, changes, label). `/changes FOLDER ID` says which files
 were added, changed and removed since the snapshot before. `/restore
-FOLDER ID` puts the folder back: refused while a run is going, it takes a
+FOLDER ID` puts the folder back (the last word is the id, so a folder's
+name may have spaces: `/restore my notes 3`): refused while a run is going, it takes a
 snapshot first, writes back each file that differs (in place, never
-through a symbolic link), deletes files the snapshot doesn't have (files
-it skipped stay), and says what it wrote and deleted and the id that
-undoes it. Only you restore; no tool does. The CLI does the same:
+through a symbolic link), deletes files the snapshot doesn't have (those
+it had left out stay, also what lies in a folder `skip` named then and
+doesn't now: "2 files the snapshot had left out stay."), and says what it wrote and deleted and the id that
+undoes it. A file that the snapshot taken first leaves out (a `skip` line
+added since, a file grown over 100 MiB, one that can't be read) is not written
+over, since no snapshot has what it holds now: "Left as they are: big.bin
+(over 100 MiB now), cache/ (left out by skip now)." One of those that isn't
+there now is written back. A database file and its `-wal`, `-shm` and
+`-journal` files go back together or stay together. Only you restore; no tool does. The CLI does the same:
 `harness snapshot list FOLDER`, `take FOLDER [LABEL]`, `changes FOLDER
 ID`, `restore FOLDER ID`.
 
@@ -117,11 +127,21 @@ and for a file made unchangeable (`chflags uchg`), it is a copy.
 A run that changed files in folders that keep snapshots ends its message
 with a line like "Changed 3 files in notes/ and site/." and an **Undo**
 button: the chat reply, a task's or trigger's post, or harness's own line
-when the run ended on a limit or an error. In the terminal `/undo RUN` is
+when the run ended on a limit or an error, or you stopped it. In the terminal `/undo RUN` is
 printed under it instead (RUN is the run's number in the log), and so it is
 in the desk's chat after a restart, while the run can still be undone. A run that
-posts nothing (a task's NOTHING, a workflow's agent step, a stopped run)
-gets no button; `/undo RUN` still undoes it.
+posts nothing (a task's NOTHING, a workflow's agent step) gets no button;
+`/undo RUN` still undoes it. A run that harness's own stop ended says what it
+changed in the desk's chat after the next start; one that was going when
+harness was killed says there which folders it may have changed files in.
+Whether it did is seen once, at the first start after that, by comparing the
+folder with the run's "before", and kept in the log: what you change there
+later is never put down to that run. A folder that isn't there at that start (a
+volume not mounted yet), can't be read or is empty is looked at again at the
+next. By then nobody can tell whose the changes in it are: back as it was, the
+run changed nothing; else it may have, and no `/restore` is named. While it is
+empty the `/restore` is named, since nothing of yours can be lost by it.
+A background job takes no snapshots, so `/undo` has nothing for it.
 
 Undo undoes that run's changes file by file, from its "before" and
 "after" snapshots (a helper's changes are its run's): a file as the run
@@ -133,13 +153,23 @@ changed since; left as it is"). A database file goes with its `-wal`,
 any of them changed since. Before it writes, Undo takes a snapshot of each
 folder it writes in, so `/restore FOLDER ID` takes the undo back; the
 reply names it. Files snapshots don't keep (`skip` matches, `.git`,
-symbolic links, files over 100 MiB) are not undone, and nothing is
+symbolic links, files over 100 MiB) are not undone, also when that came after
+the run ("Left as it is: notes/cache/ (left out by skip now)."), and nothing is
 written through a symbolic link. Only files in the workspace are covered:
 databases reached through an MCP server or over the network keep what the
 run did to them.
 
 Undo is refused while a run is going, as `/restore` is, and once the run's
-snapshots were pruned ("Too old to undo: its snapshots were pruned.").
+snapshots were pruned ("Too old to undo: its snapshots were pruned."). A run
+without an "after" can't be undone, since what it changed isn't known: "Can't
+be undone: harness stopped before it kept what the run changed.", or "no
+snapshot was taken after the run", with the reason the log has ("over 20000
+files"). Nor can one without a "before" ("no snapshot was taken before the
+run"). Where files had changed when harness started again, the answer names
+the `/restore FOLDER ID` that puts the whole folder back as its "before" has
+it, and that one's time: everything changed there since goes back too, yours
+and later runs' as well, and files made since are deleted. Where none had, the
+run changed no files there.
 Only your press counts, in a group too. The button carries the run's
 number and an HMAC of it with the log's key (`state/log-key`), so nothing
 is kept for it; a press whose HMAC doesn't match is out of date. Pressed,
@@ -156,9 +186,14 @@ something is left (a file changed since, say) says why, and the button
 stays. Once nothing of it can be undone any more (its snapshots were
 pruned), the next press writes that into the message, and the button
 goes. `/undo` undoes the newest run with changes in the conversation you
-send it in (the run's button goes too), `/undo RUN` that run, and
-`harness undo RUN` does the same from the command line (refused while
-`harness run` holds the folder, like `harness snapshot restore`).
+send it in (the run's button goes too). When a newer run there may have
+changed files and can't be undone, nothing is taken back: "Run 16 can't be
+undone: harness stopped before it kept what the run changed.", with its
+`/restore`, and "/undo 14 takes back the run before it." That ends once its
+folder was put back to that run's "before" or an older one, or a newer run
+has changes. `/undo RUN` undoes that run, and `harness undo RUN` does the
+same from the command line (refused while `harness run` holds the folder,
+like `harness snapshot restore`).
 
 ## Environments
 

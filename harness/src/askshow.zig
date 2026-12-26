@@ -230,7 +230,39 @@ pub const as_instruction = "Take their words as the owner's instruction";
 /// "by the owner" in it marks the owner's decision (receipt.zig).
 pub fn ownerWords(a: Allocator, words: []const u8, item: u64) ![]const u8 {
     const it: []const u8 = if (item == 0) "" else try std.fmt.allocPrint(a, " (item {d})", .{item});
-    return std.fmt.allocPrint(a, "denied by the owner{s}. The owner did not allow this call and said: {s}\n" ++ as_instruction ++ ": go on with the task changed as they say, and don't make this call again unless they ask for it.", .{ it, words });
+    return std.fmt.allocPrint(a, "denied by the owner{s}" ++ and_said ++ "{s}\n" ++ as_instruction ++ ": go on with the task changed as they say, and don't make this call again unless they ask for it.", .{ it, words });
+}
+
+const and_said = ". The owner did not allow this call and said: ";
+
+/// `why` for the log's line of a private run: without the words of
+/// `ownerWords`.
+pub fn withoutWords(why: []const u8) []const u8 {
+    return why[0 .. std.mem.indexOf(u8, why, and_said) orelse why.len];
+}
+
+/// `text` up to the owner's words in it, as `ownerWords` wrote them for one
+/// of `items`. What stands after them goes too: they may have been cut
+/// short or put in one line on the way, so where they end isn't known.
+pub fn withoutWordsFor(text: []const u8, items: []const u64) []const u8 {
+    if (items.len == 0) return text;
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, text, from, and_said)) |at| : (from = at + and_said.len) {
+        const item = itemBefore(text[0..at]) orelse continue;
+        if (std.mem.indexOfScalar(u64, items, item) != null) return text[0..at];
+    }
+    return text;
+}
+
+/// The item `text` ends with, as `ownerWords` names it; 0: it names none.
+fn itemBefore(text: []const u8) ?u64 {
+    const by = "denied by the owner";
+    if (std.mem.endsWith(u8, text, by)) return 0;
+    const open = by ++ " (item ";
+    const at = std.mem.lastIndexOf(u8, text, open) orelse return null;
+    const rest = text[at + open.len ..];
+    if (!std.mem.endsWith(u8, rest, ")")) return null;
+    return std.fmt.parseInt(u64, rest[0 .. rest.len - 1], 10) catch null;
 }
 
 /// `text` with every character that can hide or reorder what is shown (a
@@ -532,6 +564,27 @@ test "owner_words_go_to_the_agent_as_its_instruction" {
     defer arena.deinit();
     const said = try ownerWords(arena.allocator(), "use staging", 41);
     try t.expect(std.mem.startsWith(u8, said, "denied by the owner (item 41). The owner did not allow this call and said: use staging\n"));
+    try t.expectEqualStrings("denied by the owner (item 41)", withoutWords(said));
+    try t.expectEqualStrings("denied by the owner", withoutWords("denied by the owner"));
+}
+
+test "words_for_an_item_are_cut_and_nobody_else_s" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const said = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{try ownerWords(a, "use staging", 41)});
+    try t.expectEqualStrings("refused by the gate: denied by the owner (item 41)", withoutWordsFor(said, &.{ 7, 41 }));
+    try t.expectEqualStrings(said, withoutWordsFor(said, &.{ 7, 4, 1, 410, 0 }));
+    try t.expectEqualStrings(said, withoutWordsFor(said, &.{}));
+    // asked where there is no inbox
+    try t.expectEqualStrings("denied by the owner", withoutWordsFor(try ownerWords(a, "use staging", 0), &.{0}));
+    // after another item's words, which stay
+    const both = try std.fmt.allocPrint(a, "{s}\n{s}", .{ try ownerWords(a, "use staging", 40), said });
+    const cut = withoutWordsFor(both, &.{41});
+    try t.expect(std.mem.endsWith(u8, cut, "denied by the owner (item 41)"));
+    try t.expect(std.mem.indexOf(u8, cut, "use staging") != null);
+    // the same words without an item before them are nobody's
+    try t.expectEqualStrings("It says" ++ and_said ++ "no", withoutWordsFor("It says" ++ and_said ++ "no", &.{ 0, 41 }));
 }
 
 test "writing_keeps_its_joiners_and_nothing_else_that_hides" {

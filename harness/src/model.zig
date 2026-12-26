@@ -44,8 +44,9 @@ pub const ToolResult = struct {
     /// the provider's own content where it takes them, else as their
     /// `fallback` text after `content`.
     media: []const Media = &.{},
-    /// What a conversation's file and a summary have in place of `content`:
-    /// a password the owner gave the agent stays in memory, for its turns.
+    /// What a conversation's file and a summary have in place of `content`,
+    /// which stays in memory, for the agent's turns: a password the owner
+    /// gave it, or words said in a private conversation. Null: `content`.
     kept: ?[]const u8 = null,
 
     /// The result as text alone: each file's fallback after the content.

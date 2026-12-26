@@ -27,7 +27,8 @@ them, up to `[limits] concurrent_runs` turns at once.
   is an edit of an earlier one, but only within 10 minutes of when you
   sent the message; an edit after that is not run, and harness says so
   (send it as a new message). An edited message runs private when the
-  message it changes did, or the conversation is private now. An edited
+  message it changes did, or the conversation is private now (also when
+  `/private off` comes before its turn). An edited
   command is not run, an edited caption is not taken, and an edit of
   words that answered an item changes nothing; a reply to a reminder that
   did not say it was done was a message, and its edit changes that
@@ -527,8 +528,9 @@ holds now. `main` answers in all of them, with all its tools.
 - **Questions** go to their topic as an inbox item, silently, and `main`
   gets one line pointing there with the same buttons ("Waiting on you in
   House: Boiler service is due today."), so it rings once; pressing either
-  answers it, and closing it edits both. (A question from your own turn in
-  a topic gets no pointer: you're there.)
+  answers it, and closing it edits both, on the desk as in Telegram
+  ("Answered: Yes, 10:07"). (A question from your own turn in a topic gets
+  no pointer: you're there.)
 - **Urgent alerts** stay in `main`, with [I'm on it] and reply to
   acknowledge; the topic gets a line for the record: "Smoke in the
   kitchen at 03:12. Alerted in main."
@@ -572,8 +574,12 @@ topic in a private chat, and whether pins there are limited. If a pin
 doesn't show, the card is still the topic's first message, edited in
 place.
 
-`state/conversations` keeps a topic's `title`, `focus`, `subject` and its
-card's message (`card`), each only where set: older lines read as before.
+`state/conversations` keeps a topic's `title`, `focus`, `subject`, its
+card's message (`card`) and the lines of `Lately:` (`lately`, each with
+its time, masked as the log is), each only where set: older lines read as
+before. So the card and the desk's Lately stand after a restart as they
+did. Lines posted while the topic was private are never written, and
+`/private on` takes the others out of the file.
 A conversation's `agent` stays as it was; nothing harness writes sets it.
 
 ## Inbox
@@ -672,13 +678,19 @@ where the owner gave it (`telegram`, `whatsapp`, `imessage`, `terminal`,
 question nobody was on, answered by harness: see Emergencies). Texts are masked as in the log (a
 stored secret shows as `[secret:NAME]`, in the message too); a private
 conversation's item keeps its texts while open, then only their sizes and
-keyed hashes (`{"bytes":N,"hmac":"…"}`). An answer in words to a question that
-asks for a password or a code is `"(withheld)"` as `text`, in the log too, and
-only its size in the file; the agent that asked gets the words. They aren't in
-its conversation's file or in a summary either: after a restart it has to ask
-again. A command it types them into is logged as it was run. `state/inbox`
-is rewritten whole before anyone acts on a change; its first line keeps the
-next number.
+keyed hashes (`{"bytes":N,"hmac":"…"}`; a workflow's step reads its answer
+there first). Words that answer an item after `/private on` make it private,
+though it was asked before. Words said in a private conversation make another
+conversation's item private too: the run or workflow that asked gets them, and
+its own conversation, which isn't private, keeps what the run made of them,
+not the words: its file in `state/contexts` says that you denied the call or
+answered. After a restart the agent goes on without them. An answer in words to
+a question that asks for a password or a code is `"(withheld)"` as `text`, in
+the log too, and only its size in the file; the agent that asked gets the
+words. They aren't in its conversation's file or in a summary either: after a
+restart it has to ask again. A command it types them into is logged as it was
+run. `state/inbox` is rewritten whole before anyone acts on a change; its first
+line keeps the next number.
 Harness 0.3's `state/approvals` gives the first number and is then
 removed.
 
