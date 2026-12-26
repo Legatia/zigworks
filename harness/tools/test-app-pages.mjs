@@ -2145,6 +2145,33 @@ await check('files/app.js: the file that is open is read again, every 20 s in si
   eq(await again(), 0, 'not asked again:');
 });
 
+await check('files/app.js: words selected in a text stay selected when it changes before and after them in one reading', async () => {
+  const text = (l) => ({ kind: 'file', size: l.length, text: l.map((x) => x + '\n').join('') });
+  // (a blank line among them, which stands more than once)
+  const body = Array.from({ length: 40 }, (_, i) => (i % 5 === 3 ? '' : 'line ' + i)), tree = { '': folder(['a.txt', 40]), 'a.txt': text(body) };
+  const win = framed([{ url: '#a.txt', state: null }]), p = await files(tree, win);
+  laid(p, win);
+  const rows = () => p.el('text').children, picked = rows().slice(21, 26);
+  win.getSelection = () => ({ rangeCount: 1, isCollapsed: false, getRangeAt: () => ({ startContainer: picked[0].children[1], endContainer: picked[4].children[1], intersectsNode: () => true }) });
+  const again = async (l) => {
+    tree['a.txt'] = text(l);
+    p.tick();
+    await p.settle();
+    eq(rows().map((r) => r.children[1].textContent).join('|'), l.join('|'), 'the text:');
+    eq(rows().map((r) => r.children[0].textContent).join(), l.map((_, i) => i + 1).join(), 'numbered:');
+    return picked.map((e) => rows().indexOf(e)).join();
+  };
+  let now = ['a date', ...body, 'one more'];
+  eq(await again(now), '22,23,24,25,26', 'the same elements:');
+  now = ['another', 'and one', ...now.slice(1, 10), ...now.slice(14, 41), 'and last'];
+  eq(await again(now), '19,20,21,22,23', 'lines gone before them:');
+  // one of them changed: those beside it stay
+  now = now.map((x, i) => (i === 0 || i === 21 || i === now.length - 1 ? x + '!' : x));
+  eq(await again(now), '19,20,-1,22,23', 'but the one that is another:');
+  // all of it other
+  eq(await again(body.map((x) => x + '?')), '-1,-1,-1,-1,-1', 'none of them there:');
+});
+
 await check('files/app.js: a path that is not there yet is shown once it is; none is asked twice at a time, nor beside a press', async () => {
   const tree = { '': folder(['a.txt', 1], ['b.txt', 1]) };
   const win = framed(), p = await files(tree, win);
@@ -2696,6 +2723,27 @@ await check("log/app.js: Back and Forward lead to each entry's own place", async
   eq(page1(p) + ' ' + topOf(p, 'step 194'), 'Run 190 70', 'opened by itself, where it was read:');
 });
 
+await check('log/app.js: Back puts the focus on the row that was pressed, also where the run opened at its title', async () => {
+  const win = framed(), p = await log(longLog(), '', win);
+  const on = () => (p.document.activeElement === p.el('title') ? 'title' : p.document.activeElement.getAttribute('data-run'));
+  const open = async (rid) => { const b = p.runs().find((x) => x.getAttribute('data-run') === rid); b.focus(); p.press(b); await p.settle(); p.el('title').focus(); };
+  const go = async (to) => { win.history[to](); await p.settle(); return page1(p) + ' ' + on(); };
+  await open('190');
+  await open('180');
+  eq(await go('back'), 'Run 190 180', 'back to the run it was pressed over:');
+  eq(await go('back'), 'All 190', 'and to all lines:');
+  // two at once: the run shown last wasn't pressed here
+  await go('forward');
+  await go('forward');
+  win.history.back();
+  eq(await go('back'), 'All 190', 'twice at once:');
+  // the reader's own place is left alone
+  await go('forward');
+  p.el('filter').focus();
+  await go('forward');
+  eq(p.document.activeElement === p.el('filter'), true, 'the focus in the filter stays:');
+});
+
 await check("log/app.js: a key, a press or a scroll of the reader's ends the going back", async () => {
   const state = { words: '', typed: '', all: false, line: 165, top: 60 };
   const late = async (then) => {
@@ -3213,6 +3261,16 @@ await check('log/app.js: the open run\'s row is among the first five or after th
   p.el('back').fire('click', { detail: 1 });
   await p.settle();
   eq(p.el('title').textContent, 'Lines, newest first', '"All lines" right after the rows changed:');
+  // by a key the focus goes on to the first run that came; under the pointer it stays
+  p.press(p.el('runsMore'));
+  p.press(p.el('runsMore'));
+  p.el('runsMore').focus();
+  p.press(p.el('runsMore'));
+  eq(shownRuns() + ' ' + (p.document.activeElement === p.el('runsMore')), '987654321 true', 'all, by the pointer:');
+  p.press(p.el('runsMore'));
+  p.later(600);
+  p.el('runsMore').fire('click', { detail: 0 });
+  eq(shownRuns() + ' ' + p.document.activeElement.getAttribute('data-run'), '987654321 4', 'all, by a key:');
 });
 
 // `rows`: the list's buttons; `opened`: whether one of them was opened. Its half second counts from the frame that shows it.

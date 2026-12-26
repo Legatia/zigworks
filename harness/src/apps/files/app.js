@@ -422,9 +422,25 @@
     return at;
   }
 
+  // The selected ones of the text's lines `all`, the first and the last.
+  // (Not each asked whether it is: that takes a second for 20000.)
+  function picked(all) {
+    var sel = win && win.getSelection && win.getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+    var range = sel.getRangeAt(0);
+    if (!range.intersectsNode(text)) return null;
+    function line(node) {
+      while (node && node.parentNode !== text) node = node.parentNode;
+      return node ? all.indexOf(node) : -1;
+    }
+    var last = line(range.endContainer);
+    return [Math.max(0, line(range.startContainer)), last < 0 ? all.length - 1 : last];
+  }
+
   // The lines of a text. Those it begins and ends with as before stay the same
-  // elements (a selection may be in them); between them all are new. The first
-  // line in view that is in both stays where it is.
+  // elements, and so do selected ones that are still there, with those beside
+  // them (they are being copied); all others are new. The first line in view
+  // that is in both stays where it is.
   function lines(data) {
     var all = Array.prototype.slice.call(text.children);
     var was = wrote;
@@ -437,15 +453,34 @@
     while (tail < most - head && was[was.length - 1 - tail] === now[now.length - 1 - tail]) tail += 1;
     wrote = now;
     var end = was.length - tail;
-    var fresh = now.slice(head, now.length - tail).map(function (words, i) {
-      return numbered(words, head + i + 1);
+    var to = now.length - tail;
+    var olds = once(was.slice(head, end));
+    var news = once(now.slice(head, to));
+    // the selected lines: `same`, by their places now, and `stays`, by those before
+    var same = {};
+    var stays = {};
+    var done = head;
+    var next = head;
+    var sel = end > head && to > head ? picked(all) : null;
+    for (var s = sel ? Math.max(head, sel[0]) : end; s < end && s <= sel[1]; s = Math.max(s + 1, done)) {
+      var o = s;
+      var n = olds[was[s]] >= 0 && news[was[s]] >= 0 ? head + news[was[s]] : -1;
+      if (n < next) continue;
+      for (; o > done && n > next && was[o - 1] === now[n - 1]; o -= 1) n -= 1;
+      for (; o < end && n < to && was[o] === now[n]; o += 1, n += 1) {
+        same[n] = all[o];
+        stays[o] = true;
+      }
+      done = o;
+      next = n;
+    }
+    var fresh = now.slice(head, to).map(function (words, i) {
+      return same[head + i] || numbered(words, head + i + 1);
     });
     var at = null;
     var as = null;
     var i = all.indexOf(reading());
     if (i >= 0) {
-      var olds = once(was.slice(head, end));
-      var news = once(now.slice(head, now.length - tail));
       for (; !as && i < all.length && all[i].getBoundingClientRect().top < win.innerHeight; i += 1) {
         at = all[i];
         if (i < head || i >= end) as = at;
@@ -453,15 +488,19 @@
       }
     }
     keep(at, as, function () {
-      all.slice(head, end).forEach(function (e) {
-        e.remove();
+      all.slice(head, end).forEach(function (e, i) {
+        if (!stays[head + i]) e.remove();
       });
-      fresh.forEach(function (e) {
-        text.insertBefore(e, all[end] || null);
-      });
+      // (from the last on: one that stays is not taken out, or its selection goes)
+      var before = all[end] || null;
+      for (var k = fresh.length - 1; k >= 0; k--) {
+        if (same[head + k]) same[head + k].children[0].textContent = String(head + k + 1);
+        else text.insertBefore(fresh[k], before);
+        before = fresh[k];
+      }
       if (now.length !== was.length)
         all.slice(end).forEach(function (e, n) {
-          e.children[0].textContent = String(now.length - tail + n + 1);
+          e.children[0].textContent = String(to + n + 1);
         });
       text.hidden = !now.length;
       tell(now.length ? size(data.size) + SEP + count(now.length, "line", "lines") : "This file is empty.");

@@ -127,12 +127,13 @@ longer there, the nearest newer one stands in its place. It keeps them in the
 browser's history, not in the address, and harness's page keeps the same for a
 load of its own. The address opened anew, from the desk or typed, starts at
 the list. Files keeps how far the page was scrolled. A press or a scroll of yours (by the wheel or a key) before the page
-is there ends the going back; Shift alone or a sideways swipe doesn't. Where the
-row that was opened is gone by then, the focus is on the one in its place.
+is there ends the going back; Shift alone or a sideways swipe doesn't. Back
+puts the focus on the row that was pressed there, in a window of any size. Where
+that row is gone by then, it is on the one in its place.
 
 **What is open in Files** is read again when the page is shown again, and
 every 20 s in sight. Rows and lines that are there still stay where they are,
-with the focus. A file or folder that is gone is said ("Not shown: no such
+with the focus and the words you have selected. A file or folder that is gone is said ("Not shown: no such
 file or folder.") over what was read of it. A screen reader announces what your
 own press brought, not what such a reading finds. A path the app may not read
 is not asked for again by itself: each such call is a line of the log. An

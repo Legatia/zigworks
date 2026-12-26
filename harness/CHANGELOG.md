@@ -573,6 +573,12 @@ under `harness-vVERSION`.
   of its item, which failed ones have too. It said "Kept", without the item.
 - "Verify the log" names the line it found by its time too, "line 51 (08:23:36)",
   and `line 51` in the Log's filter shows it, however old it is.
+- Back from a run opened in a low window: the focus is on the row that was
+  pressed. It was on the title of the run shown again, often out of view.
+- "Show all" over the runs, pressed by a key, puts the focus on the first run
+  that came. It stayed on "Show less" behind them all.
+- Words selected in a file stay selected when it changes both before and after
+  them.
 - Files reads the open folder or file again when you come back to it, and
   every 20 seconds while you see it. What you read stays in its place, and a
   screen reader is told only of what you opened yourself.

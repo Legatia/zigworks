@@ -1274,13 +1274,16 @@
       else s.line = made[Array.prototype.indexOf.call(lines.children, at)].d.l.seq;
       s.top = Math.round(at.getBoundingClientRect().top * 10) / 10;
     }
+    if (entry && entry.pressed) s.pressed = entry.pressed;
     return s;
   }
-  // `at`: the address, where it is to be another one
-  function keep(at) {
+  // `at`: the address, where it is to be another one; `pressed`: the run
+  // whose row was pressed here
+  function keep(at, pressed) {
     clearTimeout(keeping);
     if (!win || (at == null && asksFor() !== (run ? run.rid : 0))) return;
     var s = stands();
+    if (pressed) s.pressed = pressed;
     try {
       if (at == null) win.history.replaceState(s, "");
       else win.history.replaceState(s, "", at);
@@ -1324,6 +1327,18 @@
     }
     if (win.scrollY !== y) hold(true);
     return true;
+  }
+
+  // Back: the focus is on the row that was pressed here, else on the one of
+  // the run `left`, where it is in view.
+  function pressed(left) {
+    return [entry && entry.pressed, left].map(button).filter(function (b) {
+      return b && inView(b);
+    })[0];
+  }
+  function inView(e) {
+    var box = e.getBoundingClientRect();
+    return e !== document.body && box.bottom > 0 && box.top < win.innerHeight;
   }
 
   // The run asked for is let go of, and what was said about it with it.
@@ -1388,7 +1403,7 @@
         if (mine !== asked) return;
         clearTimeout(slow);
         // the page as it is left; or the reader has scrolled since they came
-        if (how === "press") keep();
+        if (how === "press") keep(null, rid);
         else if (win) still();
         clocks(d);
         var got = d.lines || [];
@@ -1401,6 +1416,7 @@
         });
         // the filter over all lines waits for them: a run opens with all of its
         // own, or as it was left
+        var left = run ? run.rid : null;
         if (!run) typed = filter.value;
         filter.value = entry ? entry.words : "";
         // it follows while it runs: its lines written from now on wait behind "N new lines"
@@ -1424,6 +1440,11 @@
         draw();
         busy(false);
         if (!putBack()) reveal(!!again);
+        else if (document.hasFocus() && (!inView(document.activeElement) || document.activeElement === title)) {
+          // (Forward to where the runs are out of view: on the title, as it opened)
+          var b = pressed(left) || (inView(title) ? title : null);
+          if (b) b.focus({ preventScroll: true });
+        }
       })
       .catch(function (e) {
         if (mine !== asked) return;
@@ -1527,10 +1548,13 @@
     busy(false);
     // the button is gone: the focus to the run that was open, else to the filter
     var b = was == null ? null : button(was);
-    if (b) stop(b);
     // (the page stands where it was left: nothing is scrolled for the focus)
     var known = there && owed;
-    if (known && loaded) putBack();
+    if (known && loaded) {
+      putBack();
+      b = pressed(was) || b;
+    }
+    if (b) stop(b);
     if (known) (b || filter).focus({ preventScroll: true });
     else go(b || filter);
   }
@@ -1566,8 +1590,14 @@
     if (early(e)) return;
     var top = win ? runsMore.getBoundingClientRect().top : 0;
     runsAll = !runsAll;
+    var had = Array.prototype.map.call(runs.querySelectorAll("button"), function (b) { return b.getAttribute("data-run"); });
     drawRuns(false);
     if (!runsAll) folded(runsMore, top, runsTitle);
+    // by a key: on to the first run that came, for the link is behind them all
+    else if (e.detail === 0) {
+      var came = Array.prototype.filter.call(runs.querySelectorAll("button"), function (b) { return had.indexOf(b.getAttribute("data-run")) < 0; })[0];
+      if (came) go(came);
+    }
     soon();
   });
   runsFresh.addEventListener("click", function () {
