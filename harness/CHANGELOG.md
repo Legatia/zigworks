@@ -396,6 +396,10 @@ under `harness-vVERSION`.
 - Signed out, "Open the desk." in the floating window opens the desk.
 - Connectors and Changes that harness can't read say "didn't load", with
   the reason and "Try again", not "No connectors yet." or "No changes yet."
+- Connectors and Changes, left open, are up to date when you come back to
+  the window: a connector signed in from a terminal, a change undone in the
+  chat. They stood as they were when the tab was opened. Nothing in view
+  moves for it.
 - A connector that takes no registration says that `harness connect NAME`
   names what it needs, a client of your own, not that it turns it on.
 - Settings list the connectors by title, the connected first. Google

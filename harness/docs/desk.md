@@ -289,9 +289,11 @@ is open again.
   disconnect NAME` to turn it off. Of one that takes no registration it
   says that `harness connect NAME` names what it needs, a client of your
   own. The connected are listed first, both parts by title. None is used
-  until you connect it,
-  and the tab only shows them: connecting stays on the computer harness
-  runs on. `GET /desk/api/connectors` is the list.
+  until you connect it, and the tab only shows them: connecting stays on
+  the computer harness runs on. An open list is read again when you come
+  back to the window and when harness's facts change: what is in view stays
+  where it is, and an answer that is the same draws nothing.
+  `GET /desk/api/connectors` is the list.
 - **Changes:** what the agent changed about its own setup with its
   tools, newest first ([Self-change](self-change.md)): each row with
   its number and time ("Change 14 · 8 Dec 14:02") over what happened and
@@ -307,8 +309,11 @@ is open again.
   button's room, and a narrow window breaks the line of number and times
   between them, inside one only where it doesn't fit whole. A day of
   another year, more than 180 days ago, has its year ("19 Nov 2025
-  18:20"). What was written is not on the page: `/change N` in the chat
-  shows it, masked.
+  18:20"). An open list is read again as that of Connectors is, but never
+  while an Undo is on its way: a change undone elsewhere (`/change undo N`
+  in the chat) says so in its row, and a row that is new or has moved takes
+  no press for its first half second. What was written is not on the page:
+  `/change N` in the chat shows it, masked.
   `GET /desk/api/changes` is the newest 100; `POST /desk/api/change-undo`
   with `{"n":N}` is `/change undo N`.
 - **System:** the provider and the three models (the agent's, the

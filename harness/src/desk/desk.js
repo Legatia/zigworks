@@ -4562,6 +4562,7 @@ function onEvent(ev) {
     case "topics":
     case "facts":
       soon();
+      listAgain();
       break;
   }
 }
@@ -4582,6 +4583,7 @@ async function poll() {
         continue;
       }
       await loadHistory(S.hist !== "ok");
+      listAgain();
       if (!document.hidden) markSeen();
     }
     try {
@@ -4591,6 +4593,7 @@ async function poll() {
         S.seq = r.seq;
         await loadState();
         await loadHistory(S.hist !== "ok");
+        listAgain();
         continue;
       }
       S.seq = r.seq;
@@ -6120,21 +6123,53 @@ function retry(id, load, tab) {
   }));
 }
 
-async function loadConnectors() {
+// The list of the tab that is open (Connectors, Changes) is read again by
+// itself (`quiet`) as harness's facts change and as the window is seen again:
+// a connector is signed in from a terminal, a change undone in the chat. One
+// reading at a time, and none while an Undo is on its way (`listAsks`): what
+// changed meanwhile is read after it (`listStale`). An answer that is the one
+// shown draws nothing, and a reading that fails says nothing.
+let listAsks = 0;
+let listStale = false;
+let connAsked = 0;
+function listAgain() {
+  if (listAsks) return void (listStale = true);
+  listStale = false;
+  if (!$("settings").open || document.hidden) return;
+  if ($("tabConn").getAttribute("aria-selected") === "true") loadConnectors(true);
+  if ($("tabChanges").getAttribute("aria-selected") === "true") loadChanges(true);
+}
+function listAnswered() {
+  if (--listAsks === 0 && listStale) listAgain();
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+async function loadConnectors(quiet) {
   // until the first answer; a later load keeps the list that is there
-  if (!connectors) note("connCount", "Loading…");
+  if (!connectors && !quiet) note("connCount", "Loading…");
+  const mine = ++connAsked;
+  let read = null;
   let failed = "";
+  listAsks++;
   try {
     const got = await api("connectors");
+    read = got;
     // (a note and no list: it didn't load, and what was there stays)
     if (got.note && !(got.entries || []).length) failed = got.note;
-    else connectors = got;
-    note("connNote", failed || !got.note ? "" : ended(got.note), true);
   } catch (e) {
-    failed = refusal(e, "");
+    // (read by itself: nothing is said of it)
+    if (quiet) failed = "no list";
+    else failed = refusal(e, "");
   }
-  loadFailed($("connFailed"), failed && "The connectors didn't load: " + ended(failed));
-  renderConnectors();
+  // (asked for again meanwhile: that answer is the newer one)
+  const old = mine !== connAsked || (quiet && (failed || (same(read, connectors) && $("connFailed").hidden)));
+  if (!old) drawList($("connList"), quiet, () => {
+    if (!failed) connectors = read;
+    if (read) note("connNote", failed || !read.note ? "" : ended(read.note), true);
+    loadFailed($("connFailed"), failed && "The connectors didn't load: " + ended(failed));
+    renderConnectors();
+  });
+  listAnswered();
 }
 retry("connAgain", loadConnectors, "tabConn");
 
@@ -6160,8 +6195,6 @@ function putParts(e, parts) {
 const connTodo = ["not_signed_in", "no_token"];
 
 function renderConnectors() {
-  const list = $("connList");
-  list.textContent = "";
   const all = connectors ? connectors.entries || [] : [];
   // the filter is there when there is a list to filter
   $("connFind").hidden = all.length === 0;
@@ -6180,7 +6213,7 @@ function renderConnectors() {
     return words.every((w) => said.includes(w));
   });
   shown.sort((x, y) => (x.state === "off") - (y.state === "off") || x.title.localeCompare(y.title, "en", { sensitivity: "base", numeric: true }));
-  for (const c of shown) {
+  putRows($("connList"), shown, (c) => c.name, JSON.stringify, (c) => {
     const [said, how] = connStates[c.state] || connStates.off;
     const li = el("li", c.state === "off" ? null : connTodo.includes(c.state) ? "todo" : "on");
     const head = el("div", "conn-head");
@@ -6188,8 +6221,8 @@ function renderConnectors() {
     const line = el("p", "conn-how");
     withCommands(line, how(c));
     li.append(head, el("p", "fine", c.about + (c.local ? " Runs on this computer." : "")), line);
-    list.append(li);
-  }
+    return li;
+  });
   const none = all.length === 0 ? "No connectors yet." : shown.length === 0 ? "No connector matches." : "";
   put($("connEmpty"), none);
   // ("didn't load" stands there instead)
@@ -6206,67 +6239,98 @@ let changes = null;
 // the changes whose Undo is on its way, by number: a row drawn anew meanwhile says so too, and takes no press
 const undoing = new Set();
 
-/** The list again: when its pane is opened. An Undo changes only its own row (undoSaid). */
-async function loadChanges() {
+/** The list again: when its pane is opened, and by itself (`quiet`, see listAgain). An Undo changes only its own row (undoSaid). */
+async function loadChanges(quiet) {
   // until the first answer; a later load keeps the list that is there
-  if (!changes) note("chgCount", "Loading…");
+  if (!changes && !quiet) note("chgCount", "Loading…");
   const mine = ++changesAsked;
   let got = null;
   let failed = "";
+  listAsks++;
   try {
     got = await api("changes");
     // (as the connectors)
     if (got.note && !(got.changes || []).length) failed = got.note;
   } catch (e) {
-    failed = refusal(e, "");
+    // (read by itself: nothing is said of it)
+    if (quiet) failed = "no list";
+    else failed = refusal(e, "");
   }
-  // (asked for again meanwhile: that answer is the newer one)
-  if (mine !== changesAsked) return;
-  drawList(() => {
+  // (asked for again meanwhile, or an Undo pressed: that answer is the newer one)
+  const old = mine !== changesAsked || (quiet && (failed || (same(got, changes) && $("chgFailed").hidden)));
+  if (!old) drawList($("chgList"), quiet, () => {
+    // (undone elsewhere: its row says so as after its own Undo, at the height it has)
+    if (quiet) for (const c of (changes && changes.changes) || []) {
+      const now = c.undone_at ? null : got.changes.find((x) => x.n === c.n);
+      if (now && now.undone_at) undoSaid(c.n, "", true, now.undone_at);
+    }
     if (got && !failed) changes = got;
     // (an Undo refused in a row that is gone stands there until it was read)
     if (got && (!failed && got.note || !unseen.has("chgFail"))) note("chgFail", failed || !got.note ? "" : ended(got.note), true);
     loadFailed($("chgFailed"), failed && "The changes didn't load: " + ended(failed));
-    renderChanges();
+    renderChanges(quiet);
   });
+  listAnswered();
 }
 let changesAsked = 0;
 
-// What a new answer changes in the list waits while a press is down on it,
+// What a new answer changes in a list waits while a press is down on it,
 // and while an Undo asks in a list too short to scroll: no row moves from
-// under the hand. `listMoved` is when the rows last moved all the same.
+// under the hand. A row that moved all the same, or is new in the list, takes
+// no press for half a second (`cameAt`: from when).
 let listWaits = null;
 let listPressed = false;
-let listMoved = -1000;
 const chgRow = (n) => $("chgList").querySelector('li[data-n="' + n + '"]');
 
 /**
- * Draws what has come for the list of changes (`draw`). The row whose Undo
- * asks, or that has the focus, stays where it is, and in a list that is
- * scrolled the first one in view: what comes above it is scrolled past.
+ * Draws what has come for `list` (`draw`). The row whose Undo asks, or that
+ * has the focus, stays where it is, and in a list that is scrolled the first
+ * one in view: what comes above it is scrolled past. Read by itself
+ * (`quiet`) the list keeps the row under the pointer too, and the first one
+ * in view wherever it stands; of those one that is as it was, while there is
+ * one: a row that changed may have another place in the list now.
  */
-function drawList(draw) {
-  const list = $("chgList");
+function drawList(list, quiet, draw) {
   const pane = scroller();
   const asks = list.querySelector(".armed");
-  listWaits = list.getClientRects().length && (listPressed || (asks && pane.scrollHeight <= pane.clientHeight)) ? draw : null;
+  listWaits = list.getClientRects().length && (listPressed || (asks && pane.scrollHeight <= pane.clientHeight)) ? () => drawList(list, quiet, draw) : null;
   if (listWaits) return;
   const view = paneView();
-  const first = [...list.children].find((li) => li.getBoundingClientRect().bottom > view.top);
-  const held = (asks || document.activeElement).closest("#chgList li") || (list.getBoundingClientRect().top < view.top ? first : null);
-  const by = held || first;
-  const top = by && by.getBoundingClientRect().top;
+  const were = new Map([...list.children].map((li) => [li, li.getBoundingClientRect().top]));
+  const seen = [...were.keys()].filter((li) => li.getBoundingClientRect().bottom > view.top);
+  const own = (asks || document.activeElement).closest("li");
+  const on = quiet && seen.find(under);
+  const first = quiet || list.getBoundingClientRect().top < view.top ? seen : [];
   draw();
-  const now = by && chgRow(by.dataset.n);
-  if (!now || !now.getClientRects().length) return;
-  const moved = () => now.getBoundingClientRect().top - top;
-  if (held) pane.scrollTop += moved();
-  if (Math.abs(moved()) > 1) listMoved = performance.now();
+  const now = (li) => (li.isConnected ? li : rowIn(list, li.dataset.n));
+  const held = were.has(own) && now(own) ? own : [on, ...first].find((li) => li && li.isConnected) || first.find(now);
+  if (held && now(held).getClientRects().length) pane.scrollTop += now(held).getBoundingClientRect().top - were.get(held);
+  if (were.size) for (const li of list.children) if (!were.has(li) || Math.abs(li.getBoundingClientRect().top - were.get(li)) > 1) li.cameAt = performance.now();
+}
+const rowIn = (list, n) => [...list.children].find((li) => li.dataset.n === String(n));
+/** The rows of `list`, one for each of `all` (`key`: which it is, `from`: what it is drawn from, `make`: draws it). One that is the same stays the element it is. */
+function putRows(list, all, key, from, make) {
+  const had = new Map([...list.children].map((li) => [li.dataset.n, li]));
+  const rows = all.map((c) => {
+    const li = had.get(String(key(c)));
+    if (li && drawnFrom.get(li) === from(c)) return li;
+    const row = make(c, li);
+    row.dataset.n = key(c);
+    drawnFrom.set(row, from(c));
+    return row;
+  });
+  const stay = new Set(rows);
+  for (const li of had.values()) if (!stay.has(li)) li.remove();
+  let next = list.firstElementChild;
+  for (const li of rows) {
+    if (li === next) next = li.nextElementSibling;
+    else list.insertBefore(li, next);
+  }
 }
 function listStill() {
-  if (listWaits) setTimeout(() => { if (listWaits) drawList(listWaits); }, 0);
+  if (listWaits) setTimeout(() => { if (listWaits) listWaits(); }, 0);
 }
-$("chgList").addEventListener("pointerdown", () => { listPressed = true; });
+for (const id of ["connList", "chgList"]) $(id).addEventListener("pointerdown", () => { listPressed = true; });
 for (const on of ["pointerup", "pointercancel"]) addEventListener(on, () => {
   listPressed = false;
   listStill();
@@ -6288,6 +6352,7 @@ function undoSaid(n, said, ok, at = Date.now() / 1000) {
   const known = !!c && !!c.undone_at;
   if (ok && c && !known) c.undone_at = at;
   const li = chgRow(n);
+  if (ok && c && li) drawnFrom.set(li, changeFrom(c));
   // its change is not in the list any more: said above it
   if (!li) note("chgFail", ended(said), !ok);
   if (!li && !ok) alsoOnDesk("chgFail", said, ok === null ? "" : "Not undone: ");
@@ -6486,7 +6551,7 @@ function undoButton(c, what) {
   b.addEventListener("keydown", (e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); });
   b.addEventListener("click", (e) => once(b, async () => {
     // (a pointer's press, on its way as the rows moved, was meant for another)
-    if (!armed && e.detail && performance.now() - listMoved < 500) return;
+    if (!armed && e.detail && performance.now() - b.closest("li").cameAt < 500) return;
     if (!armed) {
       if ($("chgSaid" + c.n).textContent === NOT_UNDONE) {
         undoClear(b.closest("li"));
@@ -6499,6 +6564,10 @@ function undoButton(c, what) {
     // a press on a button is answered at once
     undoing.add(c.n);
     undoLost.delete(c.n);
+    // (what a reading under way will bring is older than this press)
+    changesAsked++;
+    listStale = listAsks > 0;
+    listAsks++;
     ask(false, true);
     let outcome = null;
     try {
@@ -6509,6 +6578,7 @@ function undoButton(c, what) {
     }
     ask(false);
     undoing.delete(c.n);
+    listAnswered();
     undoSaid(c.n, outcome.said, outcome.ok);
     if (outcome.ok === null) undoAsk(c.n);
   }));
@@ -6517,11 +6587,12 @@ function undoButton(c, what) {
   return b;
 }
 
-// what each row of the list was drawn from
+// what each row of a list was drawn from
 const drawnFrom = new WeakMap();
+const changeFrom = (c) => JSON.stringify([c.said, when(c.at), c.undone_at ? when(c.undone_at) : "", !c.undone_at && !!c.undo]);
 
 /** The list as harness has it. A row that is the same stays the element it is: its question, what came of its Undo, the focus and picked words stay with it. (The focus in a row drawn anew, or gone: see "the focus in a pane".) */
-function renderChanges() {
+function renderChanges(quiet) {
   const list = $("chgList");
   $("chgEmpty").hidden = true;
   if (!changes) return note("chgCount", "");
@@ -6531,22 +6602,16 @@ function renderChanges() {
   $("chgCount").hidden = all.length === 0;
   // ("didn't load" stands there instead)
   $("chgEmpty").hidden = all.length > 0 || !$("chgFailed").hidden;
-  const had = new Map([...list.children].map((li) => [li.dataset.n, li]));
-  const rows = all.map((c) => {
-    const li = had.get(String(c.n));
-    const from = JSON.stringify([c.said, when(c.at), c.undone_at ? when(c.undone_at) : "", !!c.undo]);
-    if (li && drawnFrom.get(li) === from) return li;
+  // (undone here: its row has kept the height it had; the pane opened anew draws it as any other)
+  if (!quiet) for (const li of list.querySelectorAll("li.undone")) drawnFrom.delete(li);
+  const refused = [];
+  putRows(list, all, (c) => c.n, changeFrom, (c, li) => {
     const row = changeRow(c);
-    drawnFrom.set(row, from);
+    if (li && li.matches(".refused") && row.querySelector("button.btn")) refused.push([row, $("chgSaid" + c.n)]);
     return row;
   });
-  const stay = new Set(rows);
-  for (const li of had.values()) if (!stay.has(li)) li.remove();
-  let next = list.firstElementChild;
-  for (const li of rows) {
-    if (li === next) next = li.nextElementSibling;
-    else list.insertBefore(li, next);
-  }
+  // (what came of its Undo still holds)
+  for (const [row, p] of refused) undoWhy(row, ...[...p.children].map((e) => e.textContent));
   if (armedUndo && !list.querySelector(".armed")) armedUndo = null;
 }
 
@@ -7554,7 +7619,10 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   markSeen();
   itemTexts();
+  listAgain();
 });
+// (a window beside it, a terminal's, had the keyboard)
+addEventListener("focus", () => listAgain());
 
 // What is over the two columns (the top bar) is as tall as its words make
 // it, and so is what the chat holds besides its log (its heading, the
