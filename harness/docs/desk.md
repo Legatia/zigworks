@@ -109,8 +109,9 @@ scrolled away from the message meanwhile, the chat stays where it is. A
 button that had the keyboard's focus leaves it to its message.
 
 When the window changes its size, or a phone is turned, what you are at
-stays in view: the field or button with the focus, or else the item or line
-at the top of what you had scrolled to. It is the latter when Needs you was
+stays in view: the field, button or item with the focus (of an item taller
+than the window its first line), or else the item or line at the top of what
+you had scrolled to. It is the latter when Needs you was
 the last thing you scrolled or touched, whatever you pressed before that
 (Send, Settings): the focus stays where it is, and is in view again when you
 type or press Tab. Making the window as it was brings back what it showed,

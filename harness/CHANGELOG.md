@@ -771,8 +771,8 @@ under `harness-vVERSION`.
   to draw, a click already on its way could land on an answer nobody had
   seen yet. The answers look ready the moment they can be pressed again,
   also on a busy computer.
-- When the window changes its size, or a phone is turned, the field or
-  button you are at stays in view, or else the item or line you were
+- When the window changes its size, or a phone is turned, the field, button
+  or item you are at stays in view, or else the item or line you were
   reading; making the window as it was brings back what it showed. The page
   kept its number of pixels and showed another place.
 - What you were reading under Needs you also keeps its place when you had

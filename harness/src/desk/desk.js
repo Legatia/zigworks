@@ -8065,8 +8065,8 @@ function reading(a) {
   const v = sideView();
   return handInSide && v.far > 0 && !stepped(v) && !document.querySelector(".side").contains(a) && !document.querySelector("dialog[open]");
 }
-/** Whether it is `a`. */
-const holds = (a) => !!a && a !== document.body && !a.matches(".item, .msg, #log, [role=tabpanel], dialog") && midSeen(a) && !reading(a);
+/** Whether it is `a`: of the items one under Needs you, not yet read past its first line. */
+const holds = (a) => !!a && a !== document.body && !a.matches(".msg, #log, #log .item, [role=tabpanel], dialog, dialog .item") && midSeen(a) && !reading(a) && !(a.matches(".item") && topOf(a) < sideView().top);
 function spotNow() {
   const side = document.querySelector(".side");
   const a = document.activeElement;
@@ -8074,7 +8074,7 @@ function spotNow() {
   if (holds(a)) {
     // (what is held at the top of its item stands for the item)
     const e = side.contains(a) && a.closest(".title-foot") ? a.closest(".item") : a;
-    return { a, e, at: side.contains(a) && v.far > 0 && !stepped(v) ? topOf(e) - v.top : null, gone: 0, top: topOf(e) };
+    return { a, e, at: side.contains(a) && v.far > 0 && !stepped(v) ? topOf(e) - v.top : null, gone: 0, top: topOf(e), size: windowSize() };
   }
   if (v.far <= 0 || document.querySelector("dialog[open]")) return null;
   const parts = [...(v.by ? [] : document.querySelectorAll(".stage, .chat")), ...side.querySelectorAll(".item, h2, .fold li")];
@@ -8113,13 +8113,15 @@ function toSpot() {
 }
 function spotBack(s) {
   const v = sideView();
+  // (the window as it was: to where it stood, to the edge)
+  const was = s.at !== null && s.size === windowSize();
   const by = (d) => { if (Math.abs(d) >= 1) v.by ? (v.by.scrollTop += d) : window.scrollBy(0, d); };
   if (s.at !== null && document.querySelector(".side").contains(s.e)) {
     const r = s.e.getBoundingClientRect();
     const to = s.gone ? v.top - s.gone * r.height : v.top + s.at;
-    by(r.top - (s.a ? Math.max(v.from, Math.min(to, v.to - r.height)) : to));
+    by(r.top - (s.a && !was ? Math.max(v.from, Math.min(to, v.to - r.height)) : to));
   } else if (s.at !== null && !v.by) by(topOf(s.e) + s.gone * s.e.offsetHeight - (s.gone ? 0 : s.at));
-  if (s.a && document.activeElement === s.a) {
+  if (s.a && document.activeElement === s.a && !was) {
     const f = frameOf(s.a);
     if (f.offsetHeight + 16 <= innerHeight) {
       roomUnder(f);
@@ -8127,7 +8129,7 @@ function spotBack(s) {
       const r = f.getBoundingClientRect();
       // (its ring too)
       if (!f.closest("dialog")) window.scrollBy(0, r.top < 8 ? r.top - 8 : Math.max(0, r.bottom + 8 - innerHeight));
-    }
+    } else if (f.matches(".item") && s.at === null) f.scrollIntoView({ block: "start" });
   }
 }
 {
