@@ -136,7 +136,10 @@ once", "Always allow", "Approve", "Send" of a draft) is taken only when
 the first and the last line of the item's title, of its text and of its
 draft have been in view, and when at least half of the answer itself is
 in view as it is pressed. In view is what you see of the window: zoomed
-into the page, the part you are zoomed in on. Blank lines before and
+into the page, the part you are zoomed in on. Where a list fades at its
+foot, a line isn't read, while an answer still counts in the upper half of
+the fade. An answer lower than that is dimmed as one that is off; a press on
+it brings it into view. Blank lines before and
 after the words, and characters that show nothing, are no line. What you
 scroll over between the first and the last line counts, however fast
 (End too); a text that one turn carries past with nothing of it in view

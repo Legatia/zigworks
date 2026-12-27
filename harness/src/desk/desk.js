@@ -797,6 +797,7 @@ function heldRows(change, shown, own) {
   for (const x of places) x.far = x.far.map((far, i) => far + by[i]);
   holdPlaces(stoodAt.filter(([r, x]) => x && (!r.isConnected || shifted(was.get(r), seenAt(r)))).map(([, x]) => x));
   found();
+  openItems().forEach(nears);
   if (S.drawn) noteSpot();
 }
 const rows = () => document.querySelectorAll("#needs .choices, #log .choices");
@@ -2283,29 +2284,34 @@ function pane() {
  * log's and the window's own end taken off); of that `top` to `foot` and
  * `left` to `right` can be seen (pane). `edge`: how far under `at` its title
  * is held (in a low window the page scrolls too, and `at` may be above it);
- * `pad`: the padding that `top` of desk.css is counted from.
+ * `pad`: the padding that `top` of desk.css is counted from. `low`: `foot`
+ * for an answer, that is in view in the upper half of the fade too, which
+ * covers less than half of what lies under it. No letter is read there.
  */
 function viewOf(box) {
   const log = $("log").contains(box);
   const by = log ? $("log") : window.matchMedia("(max-width: 900px)").matches ? null : document.querySelector(".side");
   const v = pane();
   const r = by ? by.getBoundingClientRect() : { top: 0, left: 0, right: innerWidth };
-  const rest = !by ? innerHeight : Math.min(innerHeight, log ? Math.min(r.top + logRoom(), r.bottom - 16) : r.bottom - 28);
+  const fade = !by ? 0 : log ? 16 : 28;
+  const over = (fades) => (!by ? innerHeight : Math.min(innerHeight, log ? r.top + logRoom() : Infinity, r.bottom - fades));
+  const rest = over(fade);
   return {
-    by, at: r.top, rest,
+    by, at: r.top, rest, low: Math.min(over(fade / 2), v.foot),
     top: Math.max(r.top, v.top), foot: Math.min(rest, v.foot), left: Math.max(r.left, v.left), right: Math.min(r.right, v.right),
     edge: (log ? 16 : 13) + Math.max(0, -r.top), pad: !by ? 0 : log ? 14 : 20,
   };
 }
 
-/** Between which edges on screen the text and the answers of `box` are in view: under its title (`under`; `covers`: some of the text is behind that) and the window's top (`top`), over what is said at its foot. */
+/** Between which edges on screen the text and the answers of `box` are in view: under its title (`under`; `covers`: some of the text is behind that) and the window's top (`top`), over what is said at its foot (`foot`; for the answers `low`). */
 function clearOf(box) {
-  const { by, at, top, foot, left, right } = viewOf(box);
+  const { by, at, top, foot, low, left, right } = viewOf(box);
   const said = saidOf(box);
   const [title, body] = texts(box).map((d) => d.getBoundingClientRect());
   const covers = !!body && body.top < title.bottom - 2;
   const from = Math.max(top, by === $("log") ? at + 16 : at);
-  return { top: from, under: Math.max(from, title.bottom + (covers ? 12 : 0)), foot: Math.min(foot, said && said.textContent ? said.getBoundingClientRect().top : Infinity), left, right, covers };
+  const line = said && said.textContent ? said.getBoundingClientRect().top : Infinity;
+  return { top: from, under: Math.max(from, title.bottom + (covers ? 12 : 0)), foot: Math.min(foot, line), low: Math.min(low, line), left, right, covers };
 }
 
 // What is no letter: space, and the characters that show nothing. (Of an
@@ -2439,19 +2445,31 @@ function inView(box) {
   });
 }
 
-/** Whether at least half of the answer `b` is in view, with nothing over it. */
-function inSight(box, b) {
-  const { under, foot, left, right } = clearOf(box);
+/** The part of the answer `b` that is in view by its place, on screen; null: less than half of it. */
+function partOf(box, b) {
+  const { under, low, left, right } = clearOf(box);
   const r = b.getBoundingClientRect();
   const from = Math.max(under, r.top);
-  const till = Math.min(foot, r.bottom);
+  const till = Math.min(low, r.bottom);
   const l = Math.max(left, r.left);
   const e = Math.min(right, r.right);
   // (one larger than its list can show: half of that)
-  return till - from >= Math.min(r.height, foot - under) / 2 && e - l >= Math.min(r.width, right - left) / 2 && [0.1, 0.5, 0.9].every((x) => {
-    const on = topAt(l + (e - l) * x, (from + till) / 2, l + 1, from + 1);
+  return till - from >= Math.min(r.height, low - under) / 2 && e - l >= Math.min(r.width, right - left) / 2 ? { from, till, l, e } : null;
+}
+
+/** Whether at least half of the answer `b` is in view, with nothing over it. */
+function inSight(box, b) {
+  const p = partOf(box, b);
+  return !!p && [0.1, 0.5, 0.9].every((x) => {
+    const on = topAt(p.l + (p.e - p.l) * x, (p.from + p.till) / 2, p.l + 1, p.from + 1);
     return !!on && b.closest(".choices").contains(on);
   });
+}
+
+/** An answer that allows something and isn't in view by its place takes no press (answer), and doesn't look as if it did. */
+function nears(box) {
+  const sent = box.classList.contains("sent");
+  for (const b of box.querySelectorAll(".choices .allows")) b.classList.toggle("far", !sent && !partOf(box, b));
 }
 
 // Lines are noted as seen (seenOf) once a frame, never in the middle of a
@@ -2579,6 +2597,7 @@ function itemTexts() {
  */
 function gate(box) {
   box.classList.toggle("covers", clearOf(box).covers);
+  nears(box);
   const waits = !isRead(box) && [...box.querySelectorAll(".allows")].some((b) => b.getClientRects().length > 0);
   const all = box.querySelector(".title-foot > .link");
   // (the focus doesn't go with it, and stays with what was read)

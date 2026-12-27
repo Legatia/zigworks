@@ -373,6 +373,10 @@ under `harness-vVERSION`.
   "Show all" leads to them. What was read stays read, on the desk also when
   the window changes its size and the text is wrapped otherwise. "Deny" can
   always be pressed.
+- On the desk an answer at the foot of a long list takes the first press
+  wherever it looks ready, under Needs you and in the chat. One that is cut by
+  more than half is dimmed until you scroll on; it looked ready, and a press
+  said "The answer wasn't in view."
 - On the desk a line counts as in view once it stands in the part of the
   window you see, zoomed in too. Blank lines around a text are no line of
   it.

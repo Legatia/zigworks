@@ -3983,7 +3983,12 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     const here = std.mem.indexOfPos(u8, js, allows, "    const here = inSight(box, pressed) && ").?;
     const refused = std.mem.indexOfPos(u8, js, here, "    if (!here || !isRead(box)) return;").?;
     try t.expect(refused < std.mem.indexOfPos(u8, js, press, "post(\"answer\"").?);
-    try expectHas(js, "return till - from >= Math.min(r.height, foot - under) / 2 &&");
+    try expectHas(js, "return till - from >= Math.min(r.height, low - under) / 2 &&");
+    // half of a list's fade counts for an answer, none of it for its text,
+    // and one that takes no press there doesn't look as if it did
+    try expectHas(js, "by, at: r.top, rest, low: Math.min(over(fade / 2), v.foot),");
+    try expectHas(js, "b.classList.toggle(\"far\", !sent && !partOf(box, b));");
+    try expectHas(css, "button:disabled, button[aria-disabled=\"true\"], button.far { cursor: default; opacity: 0.5; }");
     try expectHas(js, "if (all || unseen || (words && !b.closest(\".answer\"))) b.setAttribute(\"aria-disabled\", \"true\");");
     try expectHas(js, "if (unseen) b.title = \"Its text isn't in view\";");
     // every answer allows something but the ones known to refuse: a key the
@@ -5114,7 +5119,7 @@ test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     try expectHas(js, "if (d.settings && !d.settings.float && !old(\"float\")) floatShut = false;");
     try expectHas(js, "if (d.settings && (old(\"float\") || floatShut)) keep(d.settings, S.settings, [\"float\"]);");
     // the ring of any button that is off or held, and of an answer's field on its way, is at full strength: the words alone are dim
-    try expectHas(deskFile("desk.css").?, "\n  :is(button[aria-disabled=\"true\"], .settling button, button.settling, .item:not(.gone) .answer input:read-only):focus-visible:not(.pressed, .send) { opacity: 1; -webkit-text-fill-color: color-mix(in srgb, currentColor var(--left, 50%), transparent); }\n");
+    try expectHas(deskFile("desk.css").?, "\n  :is(button[aria-disabled=\"true\"], button.far, .settling button, button.settling, .item:not(.gone) .answer input:read-only):focus-visible:not(.pressed, .send) { opacity: 1; -webkit-text-fill-color: color-mix(in srgb, currentColor var(--left, 50%), transparent); }\n");
     // "Send" while it is off is dull: its ring is an unfilled button's
     try expectHas(deskFile("desk.css").?, "\n.send[aria-disabled=\"true\"]:focus-visible { --focus-edge: var(--cyan); --focus-in: 0px; }");
     try expectHas(deskFile("desk.css").?, "\n  .send:not([aria-disabled=\"true\"]):focus-visible, ");
