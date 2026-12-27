@@ -24293,7 +24293,7 @@ pub const Core = struct {
         /// that a further one could.
         fn wholly(v: std.json.Value) bool {
             var rest: i64 = 0;
-            for ([_][]const u8{ "left", "kept", "failed", "refused" }) |k| rest += Unanswered.num(v, k);
+            for ([_][]const u8{ "left", "links", "kept", "failed", "refused" }) |k| rest += Unanswered.num(v, k);
             return Unanswered.num(v, "undone") > 0 and rest == 0;
         }
 

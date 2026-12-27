@@ -158,7 +158,9 @@ folder it writes in, so `/restore FOLDER ID` takes the undo back; the
 reply names it. A folder the run removed is made again. Files snapshots don't keep (`skip` matches, `.git`,
 symbolic links, files over 100 MiB) are not undone, also when that came after
 the run ("Left as it is: notes/cache/ (left out by skip now)."), and nothing is
-written through a symbolic link. Only files in the workspace are covered:
+written through a symbolic link. A link the run put in a file's place is named
+with the way back: "notes/e is a link now; not undone. /restore notes 8 puts
+the file back." Only files in the workspace are covered:
 databases reached through an MCP server or over the network keep what the
 run did to them.
 

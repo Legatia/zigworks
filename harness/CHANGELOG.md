@@ -183,6 +183,9 @@ under `harness-vVERSION`.
   already." now, until a `/restore` takes the undo back.
 - "Nothing more of run 41 was undone." says "more" only where some of it was
   undone before.
+- Undo says "notes/e is a link now; not undone." of a file a run put a symbolic
+  link in the place of, with the `/restore` that puts it back, no longer
+  "changed since".
 - A `/restore` that changed nothing no longer names a `/restore` that undoes
   it.
 - Apply, for a run in a copy, names the files it wrote over or removed that

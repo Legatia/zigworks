@@ -178,6 +178,11 @@ pub const UndoFolder = struct {
     /// The files changed since the run, left as they are (a database is
     /// named for its side files too).
     left: []const []const u8 = &.{},
+    /// The files the run put a symbolic link in the place of, or of the
+    /// folder they were in (`Linked`), still there: left as they are.
+    links: []const Linked = &.{},
+    /// The run's "before", that a restore puts those files back from.
+    before: u64 = 0,
     /// The files that could not be put back, and why.
     failed: []const Failed = &.{},
     kept: []const Stays = &.{},
@@ -185,6 +190,9 @@ pub const UndoFolder = struct {
     /// snapshot first).
     refused: ?[]const u8 = null,
 };
+
+/// A symbolic link where the run found a file (`file`), or a folder.
+pub const Linked = struct { path: []const u8, file: bool };
 
 /// A folder a run wrote in with no "after" snapshot of it, or not even a
 /// "before".
@@ -537,6 +545,7 @@ pub const Store = struct {
         var line: UndoLine = .{ .run = rid };
         var undone: usize = 0;
         var left: usize = 0;
+        var links: usize = 0;
         var kept: usize = 0;
         var failed: usize = 0;
         var refused: usize = 0;
@@ -557,10 +566,13 @@ pub const Store = struct {
                 try seen.append(arena, p.name);
                 continue;
             }
-            const uf = (try s.undoFolder(arena, rid, workspace, f, p.name, b.?, af.?, &out.already)) orelse continue;
+            var uf = (try s.undoFolder(arena, rid, workspace, f, p.name, b.?, af.?, &out.already)) orelse continue;
+            uf.before = p.before.?;
             undone += uf.undone.len;
             if (uf.undone.len > 0) try into.append(arena, p.name);
             left += uf.left.len;
+            links += uf.links.len;
+            if (uf.links.len > 0) try notUndone(&why, arena, p.name, if (uf.links.len == 1) "1 is a link now" else try std.fmt.allocPrint(arena, "{d} are links now", .{uf.links.len}));
             kept += keptFiles(uf.kept);
             failed += uf.failed.len;
             if (uf.refused) |w| {
@@ -578,7 +590,7 @@ pub const Store = struct {
         for (cut.items) |x| try notUndone(&why, arena, x.name, "no snapshot was taken after the run");
         const where = if (into.items.len > 0) into.items else seen.items;
         if (where.len > 0) line.folders = try std.mem.join(arena, ", ", where);
-        for ([_]*?usize{ &line.undone, &line.left, &line.kept, &line.already, &line.failed, &line.refused }, [_]usize{ undone, left, kept, out.already, failed, refused }) |to, n| {
+        for ([_]*?usize{ &line.undone, &line.left, &line.links, &line.kept, &line.already, &line.failed, &line.refused }, [_]usize{ undone, left, links, kept, out.already, failed, refused }) |to, n| {
             if (n > 0) to.* = n;
         }
         if (why.items.len > 0) line.why = why.items;
@@ -593,18 +605,21 @@ pub const Store = struct {
         /// Those files were put back in; with none put back, all the run
         /// may have changed files in.
         folders: ?[]const u8 = null,
-        /// The files put back; those changed since; those left because no
+        /// The files put back; those changed since; those that are links
+        /// now (`UndoFolder.links`, in `why` too); those left because no
         /// snapshot holds what is there now (`UndoFolder.kept`); those that
         /// were as before the run already; those that couldn't be put back.
         undone: ?usize = null,
         left: ?usize = null,
+        links: ?usize = null,
         kept: ?usize = null,
         already: ?usize = null,
         failed: ?usize = null,
         /// The folders harness undid nothing in though it could be tried
         /// again (`UndoFolder.refused`).
         refused: ?usize = null,
-        /// The folders nothing was undone in, each with harness's reason.
+        /// The folders nothing was undone in, or not all, each with
+        /// harness's reason.
         why: ?[]const u8 = null,
 
         pub const leave_out_null = {};
@@ -653,6 +668,8 @@ pub const Store = struct {
         const Write = struct { key: []const u8, path: []const u8, from: ?File };
         var writes: std.ArrayList(Write) = .empty;
         var left: std.ArrayList([]const u8) = .empty;
+        var links: std.ArrayList(Linked) = .empty;
+        const out_after = try mapsOf(arena, &.{}, af.skipped);
         for (keys.keys()) |key| {
             var members: std.ArrayList([]const u8) = .empty;
             try members.append(arena, key);
@@ -672,12 +689,27 @@ pub const Store = struct {
                 continue;
             }
             if (!as_left) {
-                try left.append(arena, try shownPath(arena, base, key));
+                const link = for (members.items) |m| {
+                    if (was.contains(m) and !is.contains(m)) if (s.linkFor(arena, root, m, &out_after)) |x| break x;
+                } else null;
+                if (link) |x| {
+                    const shown = try shownPath(arena, base, x.path);
+                    const known = for (links.items) |y| {
+                        if (std.mem.eql(u8, y.path, shown)) break true;
+                    } else false;
+                    if (!known) try links.append(arena, .{ .path = shown, .file = x.file });
+                } else try left.append(arena, try shownPath(arena, base, key));
                 continue;
             }
             for (members.items) |m| if (!sameFile(was.get(m), is.get(m))) try writes.append(arena, .{ .key = key, .path = m, .from = was.get(m) });
         }
         res.left = try sorted(arena, left.items);
+        std.mem.sort(Linked, links.items, {}, struct {
+            fn lt(_: void, x: Linked, y: Linked) bool {
+                return std.mem.lessThan(u8, x.path, y.path);
+            }
+        }.lt);
+        res.links = links.items;
         if (writes.items.len == 0) return res;
         const n_left = left.items.len;
         // snapshotted first, so a restore of it takes the undo back
@@ -979,6 +1011,16 @@ pub const Store = struct {
         const abs = try std.fs.path.join(arena, &.{ root, try native(arena, m) });
         const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch return false;
         return st.kind == .directory and hasBeneath(snap, m);
+    }
+
+    /// The symbolic link that is now where file `m` was, or a folder it was
+    /// in, as the run left it (`left_out`: what its "after" left out).
+    fn linkFor(s: *Store, arena: std.mem.Allocator, root: []const u8, m: []const u8, left_out: *const Maps) ?Linked {
+        const at = left_out.out(m) orelse return null;
+        if (!std.mem.eql(u8, left_out.skipped.get(at).?, "link")) return null;
+        s.checkWay(arena, root, at, false) catch return null;
+        const abs = std.fs.path.join(arena, &.{ root, native(arena, at) catch return null }) catch return null;
+        return if (isLink(s.io, abs)) .{ .path = at, .file = at.len == m.len } else null;
     }
 
     /// Whether `snap`, of a folder that was missing or had nothing in it,
@@ -3101,6 +3143,47 @@ test "a_run_whose_snapshots_were_pruned_is_too_old" {
     try t.expectEqualStrings("2", try f.get("a.md"));
     // a run never snapshotted
     try t.expect(!(try f.store.undo(a, 77, f.root, &fs)).found);
+}
+
+test "a_link_the_run_put_in_a_file_s_place_is_not_changed_since" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "a");
+    try f.put("e", "e");
+    try f.put("d/o.txt", "o");
+    try f.put("d/p.txt", "p");
+    try f.put("g", "g");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("a.md", "b");
+    for ([_][]const u8{ "src/e", "src/g" }) |p| {
+        try f.tmp.dir.deleteFile(t.io, p);
+        try f.tmp.dir.symLink(t.io, "a.md", p, .{});
+    }
+    try f.tmp.dir.deleteTree(t.io, "src/d");
+    try f.tmp.dir.createDirPath(t.io, "elsewhere");
+    try f.tmp.dir.symLink(t.io, "../elsewhere", "src/d", .{ .is_directory = true });
+    _ = try runSnap(&f, .after, 41, 0);
+    // the owner's own since then
+    try f.tmp.dir.deleteFile(t.io, "src/g");
+    try f.put("g", "mine");
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/a.md"}, u.undone);
+    try expectNames(&.{"src/g"}, u.left);
+    try t.expectEqual(1, u.before);
+    try t.expectEqual(2, u.links.len);
+    try t.expectEqualStrings("src/d", u.links[0].path);
+    try t.expect(!u.links[0].file);
+    try t.expectEqualStrings("src/e", u.links[1].path);
+    try t.expect(u.links[1].file);
+    try expectHas(try f.logText(), "\"left\":1,\"links\":2,\"why\":\"src: 2 are links now\"");
+    // taken away, the undo puts the file back
+    try f.tmp.dir.deleteFile(t.io, "src/e");
+    const more = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/e"}, more.undone);
+    try t.expectEqual(1, more.links.len);
 }
 
 test "a_run_whose_after_was_refused_says_why_it_can_t_be_undone" {
