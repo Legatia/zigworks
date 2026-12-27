@@ -53,7 +53,10 @@ own lines behind it: what a schedule skipped, what the run changed, the
 limit it ended at, a reply that was cut; `null` when there are none; up to
 2,048 bytes, as every field), `files` (their names, one string; where one of
 them failed, `files_sent` of `files_total` arrived), `buttons`, `final`,
-`implicit`, `delivered`, the first message's id, the number of messages that
+`implicit`, `delivered` (`null`, with `later`, when its channel asked to wait:
+a line of kind `chat`, `rate limited` with `conversation` and `wait_s`, says
+how long; it goes once that is over, and a line `not delivered` says so if it
+doesn't get through), the first message's id, the number of messages that
 arrived (`parts`), `rest` (how many bytes of the text did not, where its first
 messages did; else `null`), the item a
 post that did not get through is kept as, and `changed` (how many files the

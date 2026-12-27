@@ -228,6 +228,8 @@ pub const Delivery = struct {
     /// How many bytes of its text are still to arrive, when its first
     /// messages (`parts`) did; 0: not sent in part.
     rest: usize = 0,
+    /// Its channel asked to wait: it (or its end) goes there after that.
+    later: bool = false,
     /// How many of its files arrived.
     files: u32 = 0,
     /// Why it was not sent, in words.
@@ -6941,7 +6943,7 @@ fn sendTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
     if (final) r.posted_final = true;
     if (!final and d.status == .sent and std.mem.eql(u8, target.name, r.conversation)) r.last_note = noteDigest(text);
     return switch (d.status) {
-        .sent => .{ .text = try std.fmt.allocPrint(a, "posted to {s} ({d} message{s}{s})", .{ target.name, d.parts, if (d.parts == 1) "" else "s", if (d.files == 0) "" else try std.fmt.allocPrint(a, ", {d} file{s}", .{ d.files, if (d.files == 1) "" else "s" }) }) },
+        .sent => .{ .text = if (d.later) try std.fmt.allocPrint(a, "posted to {s}; its channel asks to wait, so it goes out there after that", .{target.name}) else try std.fmt.allocPrint(a, "posted to {s} ({d} message{s}{s})", .{ target.name, d.parts, if (d.parts == 1) "" else "s", if (d.files == 0) "" else try std.fmt.allocPrint(a, ", {d} file{s}", .{ d.files, if (d.files == 1) "" else "s" }) }) },
         .kept => .{ .text = try std.fmt.allocPrint(a, "{s} now ({s}); kept as item {d} and sent again later", .{ if (d.rest > 0) "the first part is delivered, the rest not" else "not delivered", d.why, d.item }) },
         .held => .{ .text = try std.fmt.allocPrint(a, "not sent: {s}; it is in the log", .{d.why}), .is_error = true },
         .silent => .{ .text = "nothing posted" },
@@ -7398,7 +7400,8 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
         .buttons = buttons,
         .final = p.final,
         .implicit = p.implicit,
-        .delivered = d.status == .sent,
+        .delivered = if (d.later) null else d.status == .sent,
+        .later = if (d.later) true else null,
         .message = d.message,
         .parts = d.parts,
         .rest = if (d.rest > 0) d.rest else null,

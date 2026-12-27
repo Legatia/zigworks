@@ -86,6 +86,10 @@ under `harness-vVERSION`.
   channel that hangs holds up no other, no urgent alert nor who is told of it
   next, no reminder for more than 15 seconds and no stop. "Send again" on the desk says "Sending to Telegram."; `/overview`, `/card` and
   what `/setup` asks stand there at once too.
+- A channel that asks to wait (Telegram's "Too Many Requests") holds up no
+  turn. The next message on the desk is answered at once; it stood in line
+  until the answer before it had got through, 4 minutes once. What goes to
+  that chat follows in its order when the wait is over.
 - A notice of an upgrade that a change made on the desk brings up is sent
   again when Telegram didn't take it. It was said to be sent, and lost.
 - A question Telegram didn't take is answered on the desk, where it says "Not

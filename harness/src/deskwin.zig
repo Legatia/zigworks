@@ -485,6 +485,8 @@ pub const History = struct {
         /// It did not take it. One harness sends again keeps its note: that
         /// was one more try.
         lost: struct { to: []const u8, answer: bool, part: bool = false },
+        /// It asked to wait: harness sends it once that is over.
+        later: struct { to: []const u8, answer: bool, part: bool = false },
         /// Kept, as inbox item `item` (0: elsewhere); `again`: harness
         /// sends it again.
         kept: struct { item: u64, again: bool },
@@ -511,6 +513,9 @@ pub const History = struct {
                     m.note = .{ .state = .lost, .to = l.to, .answer = l.answer, .part = was.part or l.part };
                 } else {
                     m.note.part = was.part or l.part;
+                },
+                .later => |l| if (was.state == .none) {
+                    m.note = .{ .state = .yet, .to = l.to, .answer = l.answer, .part = l.part };
                 },
                 .kept => |k| {
                     m.note.state = if (k.again) .yet else .lost;

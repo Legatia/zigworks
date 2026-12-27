@@ -224,6 +224,30 @@ fn threadOf(m: jv.Value) i64 {
     return if (private or (jv.boolean(jv.get(m, "is_topic_message")) orelse false)) raw else 0;
 }
 
+/// Seconds a call waits at most when Telegram asks to be tried again later.
+pub const max_wait_s: u32 = 60;
+
+/// How this thread takes a wait a channel asks for (429). `no_wait`: not at
+/// all, the call fails with RateLimited at once and `asked_s` says how long
+/// was asked for. `wait_as`: in place of a sleep; false: ended early.
+pub threadlocal var no_wait: bool = false;
+pub threadlocal var asked_s: u32 = 0;
+pub threadlocal var wait_as: ?Wait = null;
+
+pub const Wait = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, s: u32) bool };
+
+/// Told to come back in `s` seconds at a call's try `tries`: whether they
+/// were waited out and it is tried again, twice at most.
+pub fn waited(io: Io, tries: u32, s: u32, most: u32) bool {
+    asked_s = @max(s, 1);
+    if (no_wait or tries >= 2 or s > most) return false;
+    if (wait_as) |w| {
+        if (!w.f(w.ctx, asked_s)) return false;
+    } else io.sleep(.fromSeconds(asked_s), .awake) catch {};
+    asked_s = 0;
+    return true;
+}
+
 pub const Bot = struct {
     gpa: std.mem.Allocator,
     io: Io,
@@ -235,7 +259,7 @@ pub const Bot = struct {
     mutex: Io.Mutex = .init,
     /// Longest wait Telegram may ask for before a call is tried again
     /// (seconds); asked to wait longer, the call fails with RateLimited.
-    max_retry_wait_s: u32 = 60,
+    max_retry_wait_s: u32 = max_wait_s,
 
     pub fn init(gpa: std.mem.Allocator, io: Io, api: []const u8, token: []const u8) !Bot {
         const own = try gpa.dupe(u8, api);
@@ -250,7 +274,7 @@ pub const Bot = struct {
 
     /// One Bot API call; returns the `result` value (in `arena`). Told to
     /// slow down (429), it waits as long as Telegram says and tries again,
-    /// twice at most.
+    /// twice at most (`waited`; another thread's call goes meanwhile).
     fn call(b: *Bot, arena: std.mem.Allocator, method: []const u8, body: []const u8, idle_ms: u32) !?jv.Value {
         return b.callAs(arena, method, body, "application/json", idle_ms);
     }
@@ -262,25 +286,30 @@ pub const Bot = struct {
 
     /// `callAs`; a refusal's description in `why` (in `arena`).
     fn callWhy(b: *Bot, arena: std.mem.Allocator, method: []const u8, body: []const u8, content_type: []const u8, idle_ms: u32, why: *[]const u8) !?jv.Value {
-        b.mutex.lockUncancelable(b.io);
-        defer b.mutex.unlock(b.io);
         const path = try std.fmt.allocPrint(arena, "/bot{s}/{s}", .{ b.token, method });
         var tries: u32 = 0;
-        while (true) : (tries += 1) {
-            var resp = try b.http.send(.{ .path = path, .body = body, .content_type = content_type, .limits = .{ .idle_ms = idle_ms, .total_ms = idle_ms + 30_000 } });
-            defer resp.deinit();
-            const got = try resp.readAll(arena, 8 << 20);
-            const v = jv.parse(arena, got) orelse return error.BadReply;
-            if (jv.boolean(jv.get(v, "ok")) orelse false) return jv.get(v, "result");
-            if (resp.status == 429 or (jv.int(jv.get(v, "error_code")) orelse 0) == 429) {
-                const wait = jv.int(jv.at(v, &.{ "parameters", "retry_after" })) orelse @as(i64, resp.retry_after_s orelse 1);
-                if (tries >= 2 or wait > b.max_retry_wait_s) return error.RateLimited;
-                b.io.sleep(.fromSeconds(@max(wait, 1)), .awake) catch {};
-                continue;
-            }
-            why.* = jv.str(jv.get(v, "description")) orelse "";
-            return error.TelegramRefused;
+        while (true) : (tries += 1) switch (try b.callOnce(arena, path, body, content_type, idle_ms, why)) {
+            .result => |v| return v,
+            .limited => |s| if (!waited(b.io, tries, s, b.max_retry_wait_s)) return error.RateLimited,
+        };
+    }
+
+    const Answer = union(enum) { result: ?jv.Value, limited: u32 };
+
+    fn callOnce(b: *Bot, arena: std.mem.Allocator, path: []const u8, body: []const u8, content_type: []const u8, idle_ms: u32, why: *[]const u8) !Answer {
+        b.mutex.lockUncancelable(b.io);
+        defer b.mutex.unlock(b.io);
+        var resp = try b.http.send(.{ .path = path, .body = body, .content_type = content_type, .limits = .{ .idle_ms = idle_ms, .total_ms = idle_ms + 30_000 } });
+        defer resp.deinit();
+        const got = try resp.readAll(arena, 8 << 20);
+        const v = jv.parse(arena, got) orelse return error.BadReply;
+        if (jv.boolean(jv.get(v, "ok")) orelse false) return .{ .result = jv.get(v, "result") };
+        if (resp.status == 429 or (jv.int(jv.get(v, "error_code")) orelse 0) == 429) {
+            const wait = jv.int(jv.at(v, &.{ "parameters", "retry_after" })) orelse @as(i64, resp.retry_after_s orelse 1);
+            return .{ .limited = std.math.cast(u32, @max(wait, 0)) orelse std.math.maxInt(u32) };
         }
+        why.* = jv.str(jv.get(v, "description")) orelse "";
+        return error.TelegramRefused;
     }
 
     pub fn getUpdates(b: *Bot, arena: std.mem.Allocator, offset: i64, timeout_s: u32) ![]Update {
@@ -1019,6 +1048,38 @@ test "a_rate_limited_send_waits_as_told_and_goes_through" {
     try e.tmp.dir.writeFile(t.io, .{ .sub_path = "telegram/fail.json", .data = "{\"status\":429,\"retry_after\":3600,\"count\":5}" });
     try t.expectError(error.RateLimited, b.send(42, "far too soon"));
     try t.expectEqual(0, std.mem.count(u8, try outbox(&e), "far too soon"));
+}
+
+test "a_thread_that_does_not_wait_is_told_how_long_and_one_that_does_holds_up_no_other" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    try e.tmp.dir.writeFile(t.io, .{ .sub_path = "telegram/fail.json", .data = "{\"status\":429,\"retry_after\":20,\"count\":2}" });
+    var b = try Bot.init(t.allocator, t.io, try e.url(), "123:abc");
+    defer b.deinit();
+    {
+        no_wait = true;
+        defer no_wait = false;
+        const start = Io.Clock.awake.now(t.io).nanoseconds;
+        try t.expectError(error.RateLimited, b.send(42, "not now"));
+        try t.expect(Io.Clock.awake.now(t.io).nanoseconds - start < 5 * std.time.ns_per_s);
+        try t.expectEqual(20, asked_s);
+    }
+    // the wait in a hand of the caller's, during which another call goes
+    const Other = struct {
+        fn wait(ctx: *anyopaque, s: u32) bool {
+            const bot: *Bot = @ptrCast(@alignCast(ctx));
+            t.expectEqual(20, s) catch return false;
+            bot.send(42, "meanwhile") catch return false;
+            return true;
+        }
+    };
+    wait_as = .{ .ctx = &b, .f = Other.wait };
+    defer wait_as = null;
+    try b.send(42, "after the wait");
+    try t.expectEqual(0, asked_s);
+    const out = try outbox(&e);
+    try t.expect(std.mem.indexOf(u8, out, "meanwhile").? < std.mem.indexOf(u8, out, "after the wait").?);
 }
 
 test "offset_persists_across_restart" {

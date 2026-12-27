@@ -175,6 +175,14 @@ done, so no other step waits for a channel. When harness stops, only the message
 for: the rest is not sent, and each has a line `not delivered` in the log
 (`why`: "harness stopped"). A stop by a signal gives them 2 seconds.
 
+A channel that asks to wait (Telegram's "Too Many Requests") holds up no turn
+and no command either: the answer has its line, the next message is answered,
+and what goes to that chat follows in its order once the wait is over. One
+that asks for more than 60 seconds, or again after each wait, didn't take
+the message. An answer that still waits when harness stops is kept as an item
+and goes after the next start. `/setup topics` and `/conversation new` say
+"Telegram asks to wait 20 s." and are to be sent again.
+
 A question Telegram didn't take says "Not delivered to Telegram.". With a
 desk page open it waits for your answer there, as long as any other
 question; with none open its call is not allowed, at once. An answer given
