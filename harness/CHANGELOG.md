@@ -228,10 +228,10 @@ under `harness-vVERSION`.
 - The field for a password or a code an agent asks for keeps no list of what
   was typed there before, and nothing corrects or capitalises it.
 - A password or a code sent as `/answer 14 …` reads "/answer 14 (withheld)"
-  in the desk's chat at once. It stood there in clear for up to three
-  seconds, and after a reload or a lost reply it was back in the message
-  field though harness had it. The field on the card shows dots once it is
-  sent.
+  in the desk's chat at once, and after a slip in the command's name
+  "/anser (withheld)". It stood there in clear for up to three seconds, and
+  after a reload or a lost reply it was back in the message field though
+  harness had it. The field on the card shows dots once it is sent.
 - A message sent on the desk while a run waits for your answer says so:
   "Queued until you answer “Which colour?”; /stop cancels the current turn."
 - A conversation with news and nothing next says "New since you looked" on

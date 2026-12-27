@@ -4079,19 +4079,32 @@ function takeBack() {
 
 // whether the items seen here ask for a secret, by their numbers (harness says it of open ones only)
 const secrets = new Map();
+/** What stands behind `/answer` in `text`, also where no blank does; null: another command, or none. */
+function behindAnswer(text) {
+  const m = /^\/answer(?:@\S*)?([^]*)$/i.exec(text);
+  return m && m[1].trim();
+}
+
 /**
  * The message `text` as harness will keep it: of an answer by command to a
  * question for a secret no more than "/answer 14 (withheld)". While such a
  * question is open, what no open item has as its number may be the secret,
- * or a part of it: "/answer (withheld)". What a number this page hasn't seen
- * asked for isn't known here: so too, until harness's own row says.
+ * or a part of it: "/answer (withheld)"; so may what follows a slip in the
+ * command's name: "/anser (withheld)". What isn't known here is withheld as
+ * well, until harness's own row says: which other commands there are, and
+ * what a number this page hasn't seen asked for.
  */
 function withoutSecret(text) {
-  const [, command, first, rest] = /^(\S+)\s+(\S+)\s*([^]*)$/.exec(text) || [];
-  if (!command || !/^\/answer(@|$)/i.test(command)) return text;
-  const id = /^\d+$/.test(first) ? Number(first) : null;
-  const open = S.items.some((it) => it.id === id);
-  if (!open && (!S.data || S.items.some((it) => it.secret))) return "/answer (withheld)";
+  if (text[0] !== "/") return text;
+  const waits = !S.data || S.items.some((it) => it.secret), behind = behindAnswer(text);
+  if (behind === null) {
+    const word = /^\/[a-z]*/i.exec(text)[0];
+    return waits && word !== text ? word + " (withheld)" : text;
+  }
+  const [, first, rest] = /^(\S*)\s*([^]*)$/.exec(behind);
+  if (!first) return text;
+  const id = /^[1-9]\d*$/.test(first) ? Number(first) : null;
+  if (waits && !S.items.some((it) => it.id === id)) return "/answer (withheld)";
   if (id === null || !rest || secrets.get(id) === false) return text;
   return secrets.get(id) ? "/answer " + first + " (withheld)" : "/answer (withheld)";
 }
@@ -4099,14 +4112,16 @@ function withoutSecret(text) {
 /**
  * Whether `row`, a message as harness keeps it, is the one sent as `text`:
  * it keeps the first 16 KB, a stored secret in it as [secret:NAME], and of
- * an answer to a question for a secret no more than "/answer 14 (withheld)".
+ * what may answer a question for a secret no more than the command's word
+ * and the item's number: "/answer 14 (withheld)", "/anser (withheld)".
  */
 function sameWords(row, text) {
   if (row === text) return true;
-  const withheld = /^\/answer(?: (\S+))? \(withheld\)$/.exec(row);
+  const withheld = /^(\/[a-z]*)(?: (\S+))? \(withheld\)$/i.exec(row);
   if (withheld) {
-    const words = text.split(/\s+/);
-    return /^\/answer(@|$)/i.test(words[0]) && (withheld[1] === undefined || withheld[1] === words[1]);
+    const behind = behindAnswer(text);
+    if (behind === null) return !withheld[2] && /^(\/[a-z]*)?/i.exec(text)[0] === withheld[1];
+    return withheld[1] === "/answer" && (!withheld[2] || withheld[2] === behind.split(/\s+/)[0]);
   }
   const cut = row.length > 4000 && new TextEncoder().encode(row).length > 16380;
   const parts = row.split(/\[secret:[^\]\s]+\]/);

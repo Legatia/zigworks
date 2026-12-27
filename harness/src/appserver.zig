@@ -4986,7 +4986,10 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     // an answer to a question for a secret stands withheld from its first frame, and is back in the field only when harness hasn't got it
     try expectHas(js, "sig: shownOf(x), make: () => pendingEl(x)");
     // (and what no open item has as its number may be the secret itself)
-    try expectHas(js, "if (!open && (!S.data || S.items.some((it) => it.secret))) return \"/answer (withheld)\";");
+    try expectHas(js, "waits = !S.data || S.items.some((it) => it.secret), behind = behindAnswer(text);");
+    try expectHas(js, "if (waits && !S.items.some((it) => it.id === id)) return \"/answer (withheld)\";");
+    // (nor is what follows a slip in the command's name shown: core.zig's slipWord)
+    try expectHas(js, "return waits && word !== text ? word + \" (withheld)\" : text;");
     try expectHas(js, "if (!out && !err.own && shownOf(mine) !== text) {");
     // nor do its words stand in the card's field once they are sent
     try expectHas(js, "if (text && x.contains(pressed)) withhold(x);");

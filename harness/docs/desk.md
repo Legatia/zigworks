@@ -308,7 +308,10 @@ shows what you type; the browser is told to keep, correct and capitalise
 nothing in it. Sent as `/answer 14 …`, such an answer stands in the chat as
 "/answer 14 (withheld)", from the moment you send it. Where no open item has
 the number, it may be a part of the secret: the chat has "/answer (withheld)"
-then. Once sent, the words stand nowhere on the page: the field on the card
+then. So may what follows a slip in the command's name: "/anser 482135" is
+"/anser (withheld)". The page doesn't know harness's commands: while such a
+question is open, "/undo 3" too reads "/undo (withheld)" until harness has
+it. Once sent, the words stand nowhere on the page: the field on the card
 has dots in their place. If the reply to them is lost, or the page is loaded
 anew before it came, the page asks whether harness has them, and only when
 it hasn't are they back in the field.
