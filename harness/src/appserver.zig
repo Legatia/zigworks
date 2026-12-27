@@ -3897,7 +3897,10 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // Tab key or a script's focus goes; the owner's own scroll or pan isn't)
     try expectHas(float, "return [$(\"need\").scrollTop, v.offsetLeft, innerHeight - v.offsetTop - v.height].map((n) => n * v.scale);");
     try expectHas(float, "if (!shifted(stoodAt, now)) return;\n  stoodAt = now;\n  settle();\n  movedAt = drawnAt;");
-    try expectHas(float, "if (showing) rolled();\n  stoodAt = seenAt();\n  twoFrames();");
+    // (Tab compares too, and never only takes the places anew: it may come
+    // between the window's new size and its `resize`)
+    try expectHas(float, "if (e.key !== \"Tab\") return;");
+    try expectHas(float, "  rolled();\n  twoFrames();\n}, true);");
     try expectHas(float, "if (!pressing.has(\"pointer\") || begun.get(\"pointer\")?.on !== e.target) twoFrames(); }, true);");
     try expectHas(float, "function ownRoll() {\n  if (!showing) stoodAt = seenAt();\n}");
     try expectHas(float, "if (showing) rolled();\n  const b = e.target.closest?.(\".choices button\");\n  begun.set(k, ");

@@ -78,10 +78,12 @@ body[data-state="needs"] { --ring: var(--magenta); }
 body[data-state="urgent"] { --ring: var(--alert); }
 
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; }
-html, body { margin: 0; background: var(--panel); color: var(--text); overflow: hidden; }
+html, body { margin: 0; background: var(--panel); color: var(--text); overflow: hidden; overflow-anchor: none; }
 /* the page stands on the window's lower edge, which the app holds still on
    the screen: what comes or goes over the answers moves none of them, not
-   even before the window has grown to its new height */
+   even before the window has grown to its new height (nor in a page zoomed
+   into with two fingers, whose seen part the browser would move along with
+   what is over them: overflow-anchor) */
 html { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
 /* a column no taller than the app makes the window (640 px): past that
    what is over the item's answers scrolls, so nothing is ever out of reach

@@ -451,6 +451,9 @@ under `harness-vVERSION`.
   the window changes its size, or because a letter or Tab moves the view of
   a page zoomed with two fingers. Before, a click could land on the answer
   beside it.
+- The floating window zoomed with two fingers: a message that comes over an
+  item no longer moves its answers, and Tab pressed just as the window
+  changes its size no longer lets a moved answer take a press at once.
 - An answer on its way stays pressed when you open another conversation and
   come back; until now the same button could be pressed again.
 - The same goes for answers that scroll because you type or press Tab.

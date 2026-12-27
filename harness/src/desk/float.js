@@ -436,8 +436,9 @@ function twoFrames() {
 }
 addEventListener("keydown", (e) => {
   if (e.key !== "Tab") return;
-  if (showing) rolled();
-  stoodAt = seenAt();
+  // (compared, never only taken anew: the key may come between the window's
+  // new size and its `resize`)
+  rolled();
   twoFrames();
 }, true);
 // (a script's has no key before it: where they stood is known from the last
