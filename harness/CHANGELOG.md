@@ -1012,7 +1012,11 @@ under `harness-vVERSION`.
   said "Sent" of both. "Channel asked to wait: 20 s" says how long.
 - In the Log an undo says how many files are links now, a `/restore` which
   runs of a killed harness had a command going in the folder, and the line of
-  such a command that `/stop` ended names its run.
+  such a command that `/stop` ended names its run and stands on that run's
+  page, as in `harness log session`.
+- The Log says what did not get through in plain words ("Not delivered: the
+  topic's card"), where it had "what: card" and "what: raw", and why a goal's
+  run failed before whether its message was sent.
 - In the bar over an app and in the Inbox an answer at the foot of a long list
   takes the first press wherever it looks ready. Just over the foot a press
   said "The answer wasn't in view." while the whole answer was to be seen. One

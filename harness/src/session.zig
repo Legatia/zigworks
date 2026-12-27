@@ -452,13 +452,31 @@ pub fn lastLines(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
     return out.items;
 }
 
-/// The run whose changes a line is an undo of; null: it is none, or one of
-/// a run before the log was begun anew (its number is higher than the
-/// line's own, and another run got it since).
-fn undoes(l: Line) ?u64 {
-    if (!std.mem.eql(u8, jv.str(jv.get(l.v, "event")) orelse "", "undo")) return null;
+/// What `/stop` wrote of a command that a run of a killed harness left.
+const command_ended = "command ended";
+const command_not_ended = "command not ended";
+
+/// The run whose later story a line without a run of its own tells: an undo
+/// of its changes, or what became of a command it left; null: it is none, or
+/// one of a run before the log was begun anew (its number is higher than the
+/// line's own, and another run got it since). The Log page takes the same
+/// lines: `about` in apps/log/app.js.
+fn tells(l: Line) ?u64 {
+    const event = jv.str(jv.get(l.v, "event")) orelse return null;
+    for ([_][]const u8{ "undo", command_ended, command_not_ended }) |e| {
+        if (std.mem.eql(u8, event, e)) break;
+    } else return null;
     const run = std.math.cast(u64, jv.int(jv.get(l.v, "run")) orelse return null) orelse return null;
     return if (run < l.seq) run else null;
+}
+
+/// What a line that `tells` says.
+fn told(out: *std.ArrayList(u8), a: std.mem.Allocator, v: jv.Value) !void {
+    const event = field(a, v, "event");
+    if (std.mem.eql(u8, event, "undo")) return undoSaid(out, a, v);
+    const why = field(a, v, "why");
+    try out.appendSlice(a, if (std.mem.eql(u8, event, command_ended)) "Command ended" else "Command not ended");
+    if (why.len > 0) try out.print(a, ": {s}", .{why});
 }
 
 /// What an undo's line says: how many files were put back and where, and
@@ -490,15 +508,15 @@ fn undoSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, v: jv.Value) !void {
     if (why.len > 0) try out.print(a, "; {s}", .{why});
 }
 
-/// The lines of run `rid` and of the helpers it delegated, and those of an
-/// undo of its changes, as they are.
+/// The lines of run `rid` and of the helpers it delegated, and those of what
+/// became of it later (`tells`), as they are.
 pub fn raw(a: std.mem.Allocator, text: []const u8, rid: u64) ![]const u8 {
     const lines = try parse(a, text);
     const mine = try members(a, lines, rid);
     var out: std.ArrayList(u8) = .empty;
     var found = false;
     for (lines) |l| {
-        if (!has(mine, l.rid orelse undoes(l) orelse continue)) continue;
+        if (!has(mine, l.rid orelse tells(l) orelse continue)) continue;
         if (l.rid != null) found = true;
         try out.appendSlice(a, l.raw);
         try out.append(a, '\n');
@@ -529,9 +547,9 @@ const HelperSum = struct { label: []const u8 = "", task: []const u8 = "", models
 /// Run `rid` in readable lines: the message it started with, each model
 /// call (tokens), each tool call (tool, argument cut to 80 bytes, the
 /// gate's decision and why, ok or error, output size), each helper in a
-/// line, its posts, how it ended, and what an undo put back. At most `max`
-/// bytes (0: all), then "harness log session RID shows all". Null: no such
-/// run in `text`.
+/// line, its posts, how it ended, what an undo put back, and whether `/stop`
+/// ended a command it left. At most `max` bytes (0: all), then "harness log
+/// session RID shows all". Null: no such run in `text`.
 pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize, zone: zones.Zone) !?[]const u8 {
     const lines = try parse(a, text);
     const mine = try members(a, lines, rid);
@@ -560,8 +578,8 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize, zone
     var pending: ?jv.Value = null;
     for (lines) |l| {
         const r = l.rid orelse {
-            if (!has(mine, undoes(l) orelse continue)) continue;
-            try undoSaid(&out, a, l.v);
+            if (!has(mine, tells(l) orelse continue)) continue;
+            try told(&out, a, l.v);
             try out.append(a, '\n');
             continue;
         };
@@ -824,6 +842,30 @@ test "an_undo_from_before_a_run_is_not_of_that_run" {
     const after = text ++ "\n{\"seq\":17,\"kind\":\"files\",\"event\":\"undo\",\"run\":15,\"folders\":\"notes\",\"undone\":1,\"left\":0}";
     try expectHas((try render(a, after, 15, 0, .{})).?, "\nUndone: 1 file in notes\n");
     try t.expectEqual(3, std.mem.count(u8, try raw(a, after, 15), "\n"));
+}
+
+test "a_command_ended_later_stands_with_the_run_that_left_it" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // (the first is of a run 15 from before the log was begun anew)
+    const text =
+        \\{"seq":6,"kind":"chat","event":"command ended","run":15,"conversation":"main"}
+        \\{"seq":15,"kind":"turn","rid":15,"run":"chat","by":"owner","agent":"main","conversation":"main","text":"hi"}
+        \\{"seq":16,"kind":"turn","rid":16,"parent":15,"run":"chat/h1","by":"owner","agent":"main","conversation":"main","text":"look"}
+        \\{"seq":17,"kind":"chat","event":"cut off","rid":15,"run":"chat","conversation":"main"}
+        \\{"seq":18,"kind":"chat","event":"command ended","run":15,"conversation":"main"}
+        \\{"seq":19,"kind":"chat","event":"command not ended","run":16,"conversation":"main","why":"harness was started from it"}
+        \\{"seq":20,"kind":"chat","event":"command ended","run":14,"conversation":"main"}
+        \\{"seq":21,"kind":"chat","event":"started","run":15,"conversation":"main"}
+    ;
+    const said = (try render(a, text, 15, 0, .{})).?;
+    try expectHas(said, "\nCommand ended\nCommand not ended: harness was started from it\n");
+    try t.expectEqual(1, std.mem.count(u8, said, "Command ended"));
+    const own = try raw(a, text, 15);
+    try t.expect(std.mem.startsWith(u8, own, "{\"seq\":15,"));
+    try t.expectEqual(5, std.mem.count(u8, own, "\n"));
+    try t.expect(std.mem.endsWith(u8, own, "\"why\":\"harness was started from it\"}\n"));
 }
 
 fn expectHas(s: []const u8, want: []const u8) !void {

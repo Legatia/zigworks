@@ -3634,6 +3634,23 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'workflow', event: 'told', instance: 'trips#3', step: 'tell', member: 'anna', delivered: true }, 'Workflow told: trips#3 · step: tell · member: anna · delivered: yes | Workflow'],
     [{ kind: 'chat', event: 'held before, sent', conversation: 'family', delivered: false, why: 'ConnectionRefused', item: 9 }, 'Still not sent · in family · why: ConnectionRefused · item: 9 | Chat'],
     [{ kind: 'chat', event: 'held before, sent', item: 9, shown: false }, 'Still not sent · item: 9 | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'raw' }, 'Not delivered · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'house-search', what: 'raw' }, 'Not delivered · why: the messenger refused it · in House search | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'say' }, 'Not delivered · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'post' }, 'Not delivered · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'a_new_kind' }, 'Not delivered · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'house-search', what: 'card' }, 'Not delivered: the topic\'s card · why: the messenger refused it · in House search | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'list' }, 'Not delivered: a list with buttons · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'echo' }, 'Not delivered: what you typed on the desk · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'edit' }, 'Not delivered: a change to a message · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'clear' }, 'Not delivered: a change to a message · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'remove' }, 'Not delivered: a change to a message · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'item' }, 'Not delivered: an item · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'point' }, 'Not delivered: an item · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'again' }, 'Not delivered: a post sent again · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'file' }, 'Not delivered: a file · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'pin' }, 'Not delivered: a pin · why: the messenger refused it | Chat'],
+    [{ kind: 'config', event: 'away off', why: 'first_home' }, 'Away off · why: first home | Config'],
     [{ kind: 'chat', event: 'away summary', delivered: false, why: 'ConnectionRefused', item: 9 }, 'Away summary not delivered · why: ConnectionRefused · item: 9 | Chat'],
     [{ kind: 'inbox', event: 'answered', item: 3, title: title, answer: 'denied with your reason', key: 'text', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: denied with your reason · from the desk | Inbox'],
     [{ kind: 'config', event: 'ending' }, 'Harness stopping | Config'],
@@ -3687,11 +3704,15 @@ await check('log/app.js: every line says what it is about, by the names the desk
     // a command a killed harness left, that /stop ended or couldn't (it has the run's number alone)
     [{ kind: 'chat', event: 'command ended', run: 205, conversation: 'main', why: null }, 'Command ended | Chat · Run 205'],
     [{ kind: 'chat', event: 'command not ended', run: 205, conversation: 'house-search', why: 'still going after it was ended' }, 'Command not ended · in House search · why: still going after it was ended | Chat · Run 205'],
+    [{ kind: 'chat', event: 'command not ended', run: 205, conversation: 'main', why: 'harness was started from it' }, 'Command not ended · why: harness was started from it | Chat · Run 205'],
     [{ kind: 'chat', event: 'command not ended', run: 205, conversation: 'main', why: 'not known which process it is' }, 'Command not ended · why: not known which process it is | Chat · Run 205'],
     // a goal's runs; the runs of an older log are "done" as a schedule's
     [{ kind: 'task', name: 'garden', event: 'goal run started' }, 'Goal run started: garden | Schedule'],
     [{ kind: 'task', name: 'garden', event: 'goal run done', sent: true }, 'Goal run done: garden · sent: yes | Schedule'],
     [{ kind: 'task', name: 'garden', event: 'goal run done', sent: false, why: 'the answer was NOTHING' }, 'Goal run done: garden · sent: no · why: the answer was NOTHING | Schedule'],
+    // (why the run failed, not why its message wasn't sent)
+    [{ kind: 'task', event: 'goal run failed', name: 'garden', sent: true, why: 'Model budget used up: 3 of 3.' }, 'Goal run failed: garden · why: Model budget used up: 3 of 3 · sent: yes | Schedule'],
+    [{ kind: 'task', event: 'goal run failed', name: 'garden', sent: false, why: 'Model budget used up: 3 of 3.' }, 'Goal run failed: garden · why: Model budget used up: 3 of 3 · sent: no | Schedule'],
     [{ kind: 'task', name: 'garden', event: 'goal run failed', why: 'its agent is not defined', agent: 'coder' }, 'Goal run failed: garden · why: its agent is not defined · agent: coder | Schedule'],
     [{ kind: 'task', name: 'garden', event: 'goal done', run: 'goal garden/9', outside: false }, 'Goal done: garden · outside: no | Schedule · goal garden/9'],
     // a channel that asks to wait, and what goes out there after that: the text's first messages may be there already
@@ -3720,7 +3741,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['family item: 12', 1], ['cancelled', 1], ['withdrawn', 1], ['cut off', 5], ['cut off run 202', 1], ['run 202', 2], ['folder looked at', 1], ['/restore notes 9', 3], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 12], ['kept bowl', 1], ['item answered', 6], ['sent in part', 3], ['task done', 4], ['schedule done', 4], ['house search', 4], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 12], ['run 1', 4], ['gate notes/a.md', 2], ['command ended run 205', 3], ['run 205', 3], ['goal run garden', 4], ['rate limited', 2], ['channel asked to wait', 6], ['sent later', 4], ['links now', 1], ['had a command', 2], ['boiler leaks', 1], ['report of job 3', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['cancelled', 1], ['withdrawn', 1], ['cut off', 5], ['cut off run 202', 1], ['run 202', 2], ['folder looked at', 1], ['/restore notes 9', 3], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 14], ['kept bowl', 1], ['item answered', 6], ['sent in part', 3], ['task done', 4], ['schedule done', 4], ['house search', 6], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 12], ['run 1', 4], ['gate notes/a.md', 2], ['command ended run 205', 4], ['run 205', 4], ['goal run garden', 6], ['rate limited', 2], ['channel asked to wait', 6], ['sent later', 4], ['links now', 1], ['had a command', 2], ['boiler leaks', 1], ['report of job 3', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
@@ -3887,13 +3908,19 @@ await check('log/app.js: a line written after the page was drawn waits behind "N
   eq(p.el('fresh').textContent, '1 new line', 'the undo of its changes waits:');
   p.press(p.el('fresh'));
   eq(plain(p.rows()[0].children[0].textContent), 'Undone: 2 files in notes', 'and is on its page:');
-  // (a command of it that /stop ended later isn't: harness doesn't give that line with the run, and a page read anew has it not)
-  p.st.lines.push(L(28, { kind: 'chat', event: 'command ended', run: 19, conversation: 'main' }));
+  // a command it left, that /stop ended later or didn't: a line of its page too; another run's is not
+  p.st.lines.push(L(28, { kind: 'chat', event: 'command ended', run: 1, conversation: 'main' }), L(29, { kind: 'chat', event: 'command ended', run: 19, conversation: 'main' }), L(30, { kind: 'chat', event: 'command not ended', run: 19, conversation: 'main', why: 'harness was started from it' }));
   await p.next();
-  eq(p.el('fresh').hidden + ' ' + p.rows().length, 'true 5', 'no line of its page:');
+  eq(p.el('fresh').textContent, '2 new lines', 'what became of its commands waits:');
+  p.press(p.el('fresh'));
+  eq(p.rows().slice(0, 2).map((r) => plain(r.children[0].textContent)).join(' | '), 'Command not ended · why: harness was started from it | Command ended', 'and is on its page:');
+  // (a line that only names a run is not of it)
+  p.st.lines.push(L(31, { kind: 'chat', event: 'started', run: 19, conversation: 'main' }));
+  await p.next();
+  eq(p.el('fresh').hidden + ' ' + p.rows().length, 'true 7', 'no line of its page:');
   // "All lines": everything written meanwhile is there, the focus on the run that was open
   p.press(p.el('back'));
-  eq(p.rows().length, 15, 'all lines:');
+  eq(p.rows().length, 18, 'all lines:');
   eq(p.el('title').textContent, 'Lines, newest first', 'the heading:');
   eq(p.document.activeElement === p.runs()[0], true, 'the focus on the run that was open:');
   eq(p.runs().map((b) => b.getAttribute('aria-current')).join(','), 'false,false', 'no run is marked:');
@@ -3906,7 +3933,7 @@ await check('log/app.js: a line written after the page was drawn waits behind "N
   p.press(p.runs()[2]);
   await p.settle();
   eq(p.el('lost').textContent, 'Not opened: no such run in the log.', 'a run that is not there:');
-  eq(p.rows().length, 16, 'the lines stay:');
+  eq(p.rows().length, 18, 'the lines stay:');
 });
 
 const named = (p) => p.runs().map((b) => b.getAttribute('data-rid')).join();

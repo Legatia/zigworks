@@ -407,6 +407,9 @@
   var ASIDE = { seq: 1, time: 1, kind: 1, event: 1, prev: 1, rid: 1, parent: 1, run: 1, by: 1, started_by: 1, sha256: 1 };
   // where an answer came from, and an undo; another line's "via" stays as the log has it
   var VIA = { bar: "from the desk", desk: "from the desk", telegram: "from Telegram", terminal: "from the terminal", whatsapp: "from WhatsApp", imessage: "from iMessage", phone: "on a call", acp: "from a client", harness: "by harness", fallback: "by harness, as nobody answered" };
+  // what didn't get through, where its log line says more than that it was a
+  // message (`Outgoing.What` in core.zig)
+  var OUTGOING = { list: "a list with buttons", echo: "what you typed on the desk", edit: "a change to a message", clear: "a change to a message", remove: "a change to a message", item: "an item", point: "an item", card: "the topic's card", again: "a post sent again", file: "a file", pin: "a pin" };
   // fields that are sentences
   var SENTENCE = { title: 1, text: 1, why: 1, detail: 1, note: 1 };
 
@@ -518,6 +521,8 @@
       var v = left[k];
       // (some lines have a time as its seconds)
       if (typeof v === "number" && v > 1e9 && /(^|_)(at|until)$/.test(k)) v = new Date(v * 1000).toISOString();
+      // (and some why in a word of the program's, "first_home")
+      if (k === "why" && /^[a-z]+(_[a-z]+)+$/.test(v)) v = spaced(v);
       return v == null ? "" : words(v);
     }
     function take(k) {
@@ -530,6 +535,11 @@
       if (!left[k]) delete left[k];
     }
     if (l.kind === "job" && l.event == null) delete left.state;
+    // (why a goal's run failed stands before whether its message was sent)
+    if (id === "task goal run failed" && left.sent != null) {
+      delete left.sent;
+      left.sent = l.sent;
+    }
     if (left.agent === "main") delete left.agent;
     drop("is_error");
     var number = NUMBER[l.kind] ? take(NUMBER[l.kind]) : "";
@@ -555,6 +565,7 @@
     }
     if (id === "chat command") of = [take("command"), take("args")].filter(Boolean).join(" ");
     else if (id === "config change undone") of = [take("what"), take("name")].filter(Boolean).join(" ");
+    else if (id === "chat not delivered") of = OUTGOING[take("what")] || "";
     else if (id === "files snapshot") of = take("folder").replace(/^\/$/, "the workspace");
     else if (id === "config quiet" && left.on != null) {
       head = left.on ? "Quiet hours on" : "Quiet hours off";
@@ -1042,10 +1053,11 @@
     news();
   }
 
-  // is this line of the open run: its own, or a helper's it delegated, or an
-  // undo of it (those are what harness gives as the run's: `raw` in session.zig)
+  // is this line of the open run: its own, or a helper's it delegated, or one
+  // of what became of it later: an undo, a command it left (those are what
+  // harness gives as the run's: `raw` in session.zig)
   function ofRun(l) {
-    if (l.seq <= run.last || (l.rid == null && l.event !== "undo")) return false;
+    if (l.seq <= run.last) return false;
     if (l.seq === l.rid && l.parent != null && run.members[l.parent]) run.members[l.rid] = true;
     return !!run.members[about(l)];
   }

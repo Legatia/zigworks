@@ -166,7 +166,8 @@ whose words arrived alone, "Sent with 1 of 3 files" one that arrived with some
 of them ("Sent, but not whole" in a log of before 0.5.2, which has no count).
 "Sent later" is one whose channel asked to wait ("Channel asked to wait: 20 s"
 is the line of that): it goes out there after that, and has a line "Not
-delivered" if it doesn't get through; "Sent in part, the rest later" the same of
+delivered" if it doesn't get through ("Not delivered: the topic's card" of what
+is no message of its own); "Sent in part, the rest later" the same of
 one whose first messages had arrived.
 Where the event is what was tried, the row says
 first what came of it: "Alert 2 not placed", "Workflow message not delivered",
@@ -181,7 +182,8 @@ nobody changed can stay too, where harness keeps no copy of what stands there: "
 left as they are: no copy of them is kept", in the line of a restore as well; a
 restore also says "run 202 had a command going there" of a run that harness was
 killed in. The line of such a command that `/stop` ended, or couldn't, names its
-run and is found by `run 202`; it isn't on that run's page. Where a line says
+run, is found by `run 202` and stands on that run's page, as in `harness log
+session`. Where a line says
 what outside text its run had read, a case is "the case “NAME”" and a job "the
 report of job 3", as in harness's questions. The run of a schedule is
 "Schedule: NAME", of a goal "Goal: NAME", of a trigger "Trigger: NAME"; one

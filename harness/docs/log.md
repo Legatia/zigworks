@@ -13,6 +13,10 @@ parent's), its definition, `agent` (`main`, `helper` or another), and for a
 helper `parent`, the rid of the run that delegated it; gate and tool
 lines carry `agent` too, a `shell` call that names `dir` carries it on
 both, and tool lines carry the output's whole size, `bytes`.
+A command that a run of a killed harness left has a line of kind `chat` once
+`/stop` tried to end it: `command ended`, or `command not ended` with `why`
+(both with the `run` that left it and its `conversation`). `harness log
+session` gives it with that run, as it does an undo of its changes.
 A message that waits in line has a line of kind `chat` of its own,
 `queued` (`conversation`, `text`; none in a private conversation): the
 first line of its turn has its words again and names that line's `seq` as
