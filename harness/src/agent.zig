@@ -225,6 +225,9 @@ pub const Delivery = struct {
     /// The first message's id (for the log), and how many messages.
     message: i64 = 0,
     parts: u32 = 0,
+    /// How many bytes of its text are still to arrive, when its first
+    /// messages (`parts`) did; 0: not sent in part.
+    rest: usize = 0,
     /// How many of its files arrived.
     files: u32 = 0,
     /// Why it was not sent, in words.
@@ -6935,13 +6938,13 @@ fn sendTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
     if (!final and d.status == .sent and std.mem.eql(u8, target.name, r.conversation)) r.last_note = noteDigest(text);
     return switch (d.status) {
         .sent => .{ .text = try std.fmt.allocPrint(a, "posted to {s} ({d} message{s}{s})", .{ target.name, d.parts, if (d.parts == 1) "" else "s", if (d.files == 0) "" else try std.fmt.allocPrint(a, ", {d} file{s}", .{ d.files, if (d.files == 1) "" else "s" }) }) },
-        .kept => .{ .text = try std.fmt.allocPrint(a, "not delivered now ({s}); kept as item {d} and sent again later", .{ d.why, d.item }) },
+        .kept => .{ .text = try std.fmt.allocPrint(a, "{s} now ({s}); kept as item {d} and sent again later", .{ if (d.rest > 0) "the first part is delivered, the rest not" else "not delivered", d.why, d.item }) },
         .held => .{ .text = try std.fmt.allocPrint(a, "not sent: {s}; it is in the log", .{d.why}), .is_error = true },
         .silent => .{ .text = "nothing posted" },
-        .failed => if (d.item != 0)
-            .{ .text = try std.fmt.allocPrint(a, "not delivered ({s}); kept as item {d}", .{ d.why, d.item }), .is_error = true }
-        else
-            .{ .text = try std.fmt.allocPrint(a, "not delivered: {s}", .{d.why}), .is_error = true },
+        .failed => blk: {
+            const what = if (d.rest > 0) "the first part is delivered, the rest not" else "not delivered";
+            break :blk .{ .text = if (d.item != 0) try std.fmt.allocPrint(a, "{s} ({s}); kept as item {d}", .{ what, d.why, d.item }) else try std.fmt.allocPrint(a, "{s}: {s}", .{ what, d.why }), .is_error = true };
+        },
     };
 }
 
@@ -7394,6 +7397,7 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
         .delivered = d.status == .sent,
         .message = d.message,
         .parts = d.parts,
+        .rest = if (d.rest > 0) d.rest else null,
         .why = if (d.why.len > 0) d.why else null,
         .item = if (d.item != 0) d.item else null,
         .changed = if (post.changed) |ch| ch.files else null,

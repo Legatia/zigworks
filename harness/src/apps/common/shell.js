@@ -13,6 +13,10 @@
   var bar = document.getElementById("bar");
   var api = document.body.getAttribute("data-api");
   if (!bar || !api) return;
+  // which version of harness's files this page was served, and which one
+  // harness has now, as every answer of its tells (see updated)
+  var built = (document.currentScript && document.currentScript.getAttribute("data-built")) || "";
+  var serves = built;
   var header = document.querySelector("header");
   // Each open item's box, by id. A box stays as it is while its item does:
   // what is typed in it, the focus and that its text was read stay.
@@ -1821,9 +1825,9 @@
   // harness isn't answering, "Reload" would load nothing (newVersion).
   // "Reload" that came, or now stands elsewhere, takes no press that began
   // before: it was for what lay there (newerAt).
-  // The app ends where the strip of a new version begins, for that one
-  // stays: the app's own last row is never under it. While harness isn't
-  // answering the app keeps the height it had.
+  // The app (or the page's own part: `ground`) ends where the strip of a new
+  // version begins, for that one stays: its own last row is never under it.
+  // While harness isn't answering it keeps the height it had.
   function fitLost() {
     if (newer && newer.hidden !== away()) {
       if (away() && newer.contains(document.activeElement)) go(toggle);
@@ -1840,17 +1844,17 @@
     var room = "";
     if (away()) {
       newerWas = null;
-      // (the app stays as high as it was beside the other strip: this one, a
+      // (it stays as high as it was beside the other strip: this one, a
       // line lower, takes the whole of that room)
-      if (strip()) room = lost.style.minHeight = frame.style.marginBottom;
+      if (strip()) room = lost.style.minHeight = ground.style.marginBottom;
     } else {
       var at = newer.lastChild.getBoundingClientRect();
       if (!newerWas || shifted(at, newerWas)) newerNow();
       newerWas = at;
       if (strip()) room = newer.getBoundingClientRect().height + "px";
     }
-    if (frame.style.marginBottom === room) return;
-    frame.style.marginBottom = room;
+    if (ground.style.marginBottom === room) return;
+    ground.style.marginBottom = room;
     cover();
   }
 
@@ -1880,8 +1884,24 @@
       // (no answer: load says so)
       .catch(function () {});
   }
+  // Harness itself was replaced while the page was open (an update, another
+  // build): the page's own scripts are of other files than harness's. The
+  // same line says it, and in place of an app's new version, which its
+  // "Reload" brings along. (A page that knows no version says nothing.)
+  var UPDATED = "harness was updated.";
+  function learn(r) {
+    serves = (r.headers && r.headers.get("x-harness-built")) || serves;
+  }
+  function updated() {
+    return !!built && serves !== built;
+  }
   function offerReload(why) {
-    if (newer) return;
+    if (newer) {
+      if (why !== UPDATED || newer.firstChild.textContent === why) return;
+      newer.firstChild.textContent = why;
+      settled(fitLost);
+      return;
+    }
     newer = el("div", "newer");
     var said = el("div", "said");
     said.setAttribute("role", "status");
@@ -1997,6 +2017,7 @@
           return;
         }
         if (!r.ok) unanswered();
+        learn(r);
         if (!old) return;
         return fetch(ours() ? location.pathname + location.search : "/desk/apps/inbox")
           .then(function (r) {
@@ -2016,7 +2037,7 @@
               shut = "";
               if (spoke) tellApp({ ended: "", from: from });
               else reload();
-            } else if (frame) offerReload("This app is from an earlier start of harness.");
+            } else if (frame) offerReload(updated() ? UPDATED : "This app is from an earlier start of harness.");
             load();
           });
       })
@@ -2242,6 +2263,7 @@
     var asked = Date.now();
     fetch(api + "inbox")
       .then(function (r) {
+        learn(r);
         return read(r, withItems);
       }, unanswered)
       .then(function (d) {
@@ -2261,6 +2283,7 @@
           sync(d.items, typeof d.alerts === "number" ? d.alerts : 0, Array.isArray(d.closed) ? d.closed : []);
           fitLost();
         });
+        if (updated()) offerReload(UPDATED);
         newVersion();
         rows(d.items);
       })
@@ -2368,6 +2391,7 @@
   // apps' rows are). Its focus from the start is no move of the reader's: it
   // has no ring, and Tab goes on from the page's start, with the header.
   var part = document.querySelector("main.review") || document.querySelector("body > .under > main");
+  var ground = frame || part;
   if (part) {
     part.tabIndex = part.className === "review" ? 0 : -1;
     part.setAttribute("aria-label", header.querySelector("h1").textContent);

@@ -369,6 +369,9 @@ pub const Place = struct {
     /// The run's Undo button of a post sent without its buttons: the desk
     /// has it while nobody is paired.
     undo: ?[2][]const u8 = null,
+    /// Gets how much of the text arrived, for a text of several messages
+    /// that breaks off. A channel that takes a text whole leaves it.
+    got: ?*telegram_mod.Arrived = null,
 };
 
 /// What the desk shows already, on its way to the channel (`Core.later`).
@@ -439,7 +442,15 @@ const Outgoing = struct {
 };
 
 /// The messages a text went out in: the first one's id and how many.
-pub const Sent = struct { first: i64 = 0, count: u32 = 0 };
+pub const Sent = struct {
+    first: i64 = 0,
+    count: u32 = 0,
+
+    /// These, and `more` after them.
+    fn then(s: Sent, more: Sent) Sent {
+        return .{ .first = if (s.count > 0) s.first else more.first, .count = s.count + more.count };
+    }
+};
 
 pub const Channel = struct {
     ctx: *anyopaque,
@@ -1141,7 +1152,7 @@ pub const Core = struct {
     notices_retry_s: std.atomic.Value(i64),
     /// That notice (its text's hash) and the desk's message that shows it:
     /// tried again, it stands there once. Whoever holds `notices_busy`.
-    notice_drawn: struct { text: u64 = 0, id: u64 = 0 },
+    notice_drawn: struct { text: u64 = 0, id: u64 = 0, left: usize = 0 },
     trig_arena: std.heap.ArenaAllocator,
     /// Guards `trig_info` and the files in state/triggers.
     trig_mutex: Io.Mutex = .init,
@@ -3169,6 +3180,32 @@ pub const Core = struct {
     /// that the channel then did not take (`keepDelivery`); 0: none.
     threadlocal var drew: u64 = 0;
     threadlocal var not_taken: u64 = 0;
+    /// What this thread sent last, when its channel took its first messages
+    /// and then no more.
+    threadlocal var broke_off: BrokeOff = .{};
+
+    const BrokeOff = struct {
+        /// How many bytes at the end of the text (`of`: its hash) did not
+        /// arrive; 0: nothing did, or it can't be told: all of it goes again.
+        left: usize = 0,
+        of: u64 = 0,
+        /// The messages that arrived.
+        sent: Sent = .{},
+    };
+
+    /// Of `text` only `rest`, its end, did not arrive; `sent`: what did.
+    fn brokeOff(text: []const u8, rest: []const u8, sent: Sent) void {
+        broke_off = if (rest.len == 0 or rest.len >= text.len) .{} else .{ .left = rest.len, .of = std.hash.Wyhash.hash(0, text), .sent = sent };
+    }
+
+    /// What of `text`, which this thread sent last, did not arrive when
+    /// its first messages did. Null: all of it is to go again.
+    fn restOfSent(text: []const u8) ?[]const u8 {
+        const left = broke_off.left;
+        if (left == 0 or left >= text.len or broke_off.of != std.hash.Wyhash.hash(0, text)) return null;
+        return text[text.len - left ..];
+    }
+
     /// Where the owner wrote the words this thread put on the desk as
     /// theirs and is about to act on ("telegram"); "": none. The log's line
     /// that has them says so (`deskFill`).
@@ -3199,11 +3236,12 @@ pub const Core = struct {
         return drew;
     }
 
-    /// The channel of `conv` did not take the desk's message `id`.
+    /// The channel of `conv` did not take the desk's message `id`, or not
+    /// all of it (`broke_off`).
     fn deskLost(c: *Core, conv: []const u8, id: u64) void {
         if (id == 0) return;
         not_taken = id;
-        c.deskWent(.{ .id = id }, .{ .lost = .{ .to = c.channelName(conv), .answer = to_owner } });
+        c.deskWent(.{ .id = id }, .{ .lost = .{ .to = c.channelName(conv), .answer = to_owner, .part = broke_off.left > 0 } });
     }
 
     /// `conv`'s channel, as it is called on the desk; "": the terminal.
@@ -3329,8 +3367,11 @@ pub const Core = struct {
                 c.notePosted(x.conv, sent.first, sent.count);
             },
             // (its buttons not taken: the list alone)
-            .list => |x| if (inner.buttons(inner.ctx, x.place, x.text, x.buttons) == null) {
-                _ = c.sendTextDrawn(x.conv, x.text, null, false, x.drawn) catch {};
+            .list => |x| {
+                var got: telegram_mod.Arrived = .{};
+                var place = x.place;
+                place.got = &got;
+                if (inner.buttons(inner.ctx, place, x.text, x.buttons) == null) _ = c.sendTextDrawn(x.conv, x.text[got.bytes..], null, false, x.drawn) catch {};
             },
             .echo => |x| _ = inner.send(inner.ctx, x.place, x.text) catch |e| {
                 c.log.write(.chat, false, .{ .event = "desk echo not sent", .why = whyUndelivered(e) }) catch {};
@@ -3456,9 +3497,11 @@ pub const Core = struct {
     /// `sendTextOpts`; `drawn_in`: the desk's message that shows it already
     /// (`Place.drawn`); null: the desk gets it now, before its channel. A
     /// request of the desk's is done with that: the line goes to the
-    /// channel after it, and its message has no id here.
+    /// channel after it, and its message has no id here. Of a text that
+    /// broke off `restOfSent` has the rest.
     fn sendTextDrawn(c: *Core, conv: []const u8, text: []const u8, written: ?[]const u8, quiet: bool, drawn_in: ?u64) !Sent {
         not_taken = 0;
+        broke_off = .{};
         // the butler's address: by mail, in the thread
         if (mail_mod.isEmail(conv)) return c.mailSay(text, quiet);
         const ch = c.chan orelse return error.NoChannel;
@@ -3468,10 +3511,16 @@ pub const Core = struct {
         var r = try c.placeOf(a, conv);
         var again = false;
         var drawn = drawn_in;
+        // what is still to go, and what of it went
+        var rest = text;
+        var went: Sent = .{};
         while (true) {
-            const msg = try c.asSent(a, r.prefix, text);
+            var filled: std.ArrayList(Filled) = .empty;
+            const msg = try c.asSentNoting(a, r.prefix, rest, &filled);
+            var got: telegram_mod.Arrived = .{};
             var place = r.place;
             place.quiet = quiet;
+            place.got = &got;
             if (written) |w| place.written = try c.asSent(a, r.prefix, w);
             if (drawn == null) {
                 drawn = c.deskFirst(place, msg, &.{});
@@ -3480,16 +3529,24 @@ pub const Core = struct {
             place.drawn = drawn;
             if (ch.send(ch.ctx, place, msg)) |sent| {
                 if (drawn_in) |id| c.deskWent(.{ .id = id }, .through);
-                return sent;
+                return went.then(sent);
             } else |e| {
+                if (got.count > 0) {
+                    const left = restOf(a, msg, got.bytes, filled.items) catch "";
+                    if (left.len > 0 and std.mem.endsWith(u8, rest, left)) {
+                        rest = left;
+                        went = went.then(.{ .first = got.first, .count = got.count });
+                    }
+                }
                 if (e == error.TopicRefused and !again) {
                     again = true;
                     c.topicRefused(conv);
                     r = try c.placeOf(a, conv);
                     continue;
                 }
+                brokeOff(text, rest, went);
                 if (drawn) |id| c.deskLost(conv, id);
-                c.log.write(.chat, false, .{ .event = "not delivered", .why = whyUndelivered(e), .bytes = text.len }) catch {};
+                c.log.write(.chat, false, .{ .event = "not delivered", .why = whyUndelivered(e), .bytes = rest.len }) catch {};
                 return e;
             }
         }
@@ -3498,7 +3555,39 @@ pub const Core = struct {
     /// `text` as it goes out: the name in front of it that its place calls
     /// for, and the apps' links filled in.
     fn asSent(c: *Core, a: std.mem.Allocator, prefix: ?[]const u8, text: []const u8) ![]const u8 {
-        return c.fillLinks(a, if (prefix) |p| try std.fmt.allocPrint(a, "[{s}] {s}", .{ p, text }) else text);
+        return c.asSentNoting(a, prefix, text, null);
+    }
+
+    fn asSentNoting(c: *Core, a: std.mem.Allocator, prefix: ?[]const u8, text: []const u8, filled: ?*std.ArrayList(Filled)) ![]const u8 {
+        return c.fillLinksNoting(a, if (prefix) |p| try std.fmt.allocPrint(a, "[{s}] {s}", .{ p, text }) else text, filled);
+    }
+
+    /// An app's mark in a text, and the link it went out as.
+    const Filled = struct { mark: []const u8, link: []const u8 };
+
+    /// `msg` from byte `n` on, all before it having arrived, as it was
+    /// written: its links are marks again. One that was cut goes whole.
+    fn restOf(a: std.mem.Allocator, msg: []const u8, n: usize, filled: []const Filled) ![]const u8 {
+        var i = @min(n, msg.len);
+        for (filled) |f| {
+            var k = @min(f.link.len -| 1, n);
+            while (k > 0) : (k -= 1) {
+                if (!std.mem.startsWith(u8, msg[n - k ..], f.link)) continue;
+                i = @min(i, n - k);
+                break;
+            }
+        }
+        var out: std.ArrayList(u8) = .empty;
+        while (i < msg.len) {
+            // (one may begin as another does: the longest)
+            var at: ?Filled = null;
+            for (filled) |f| if (f.link.len > (if (at) |x| x.link.len else 0) and std.mem.startsWith(u8, msg[i..], f.link)) {
+                at = f;
+            };
+            try out.appendSlice(a, if (at) |f| f.mark else msg[i..][0..1]);
+            i += if (at) |f| f.link.len else 1;
+        }
+        return out.items;
     }
 
     /// Telegram refused `conv`'s topic: its posts go to main with its name
@@ -3611,6 +3700,7 @@ pub const Core = struct {
     fn sendRichDrawn(c: *Core, conv: []const u8, text: []const u8, ents: []const topics_mod.Entity, written: ?[]const u8, quiet: bool, drawn_in: ?u64) !Sent {
         if (ents.len == 0) return c.sendTextDrawn(conv, text, written, quiet, drawn_in);
         not_taken = 0;
+        broke_off = .{};
         if (mail_mod.isEmail(conv)) return c.mailSay(text, quiet);
         const ch = c.chan orelse return error.NoChannel;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
@@ -3619,13 +3709,17 @@ pub const Core = struct {
         var r = try c.placeOf(a, conv);
         var again = false;
         var drawn = drawn_in;
+        // from where on it is still to go, and what of it went
+        var at: usize = 0;
+        var went: Sent = .{};
         while (true) {
             const pre = if (r.prefix) |p| try std.fmt.allocPrint(a, "[{s}] ", .{p}) else "";
-            const shifted = try a.dupe(topics_mod.Entity, ents);
-            for (shifted) |*e| e.offset += pre.len;
-            const msg = try std.fmt.allocPrint(a, "{s}{s}", .{ pre, text });
+            const shifted = try entitiesFrom(a, ents, at, pre.len);
+            const msg = try std.fmt.allocPrint(a, "{s}{s}", .{ pre, text[at..] });
+            var got: telegram_mod.Arrived = .{};
             var place = r.place;
             place.quiet = quiet;
+            place.got = &got;
             if (written) |w| place.written = try c.asSent(a, r.prefix, w);
             if (drawn == null) {
                 drawn = c.deskFirst(place, msg, &.{});
@@ -3635,19 +3729,39 @@ pub const Core = struct {
             const sending = if (ch.rich) |f| f(ch.ctx, place, msg, shifted) else ch.send(ch.ctx, place, msg);
             if (sending) |sent| {
                 if (drawn_in) |id| c.deskWent(.{ .id = id }, .through);
-                return sent;
+                return went.then(sent);
             } else |e| {
+                if (got.bytes > pre.len and got.bytes < msg.len) {
+                    at += got.bytes - pre.len;
+                    went = went.then(.{ .first = got.first, .count = got.count });
+                }
                 if (e == error.TopicRefused and !again) {
                     again = true;
                     c.topicRefused(conv);
                     r = try c.placeOf(a, conv);
                     continue;
                 }
+                brokeOff(text, text[at..], went);
                 if (drawn) |id| c.deskLost(conv, id);
-                c.log.write(.chat, false, .{ .event = "not delivered", .why = whyUndelivered(e), .bytes = text.len }) catch {};
+                c.log.write(.chat, false, .{ .event = "not delivered", .why = whyUndelivered(e), .bytes = text.len - at }) catch {};
                 return e;
             }
         }
+    }
+
+    /// Those of `ents` in the text from byte `at` on, moved `by` along.
+    fn entitiesFrom(a: std.mem.Allocator, ents: []const topics_mod.Entity, at: usize, by: usize) ![]const topics_mod.Entity {
+        var out: std.ArrayList(topics_mod.Entity) = .empty;
+        for (ents) |e| {
+            const end = e.offset + e.len;
+            const from = @max(e.offset, at);
+            if (at > 0 and end <= from) continue;
+            var x = e;
+            x.offset = from - at + by;
+            x.len = end - from;
+            try out.append(a, x);
+        }
+        return out.items;
     }
 
     /// A topic's title and link; a subject with no topic yet, its title
@@ -6424,10 +6538,12 @@ pub const Core = struct {
     /// whole, with the last message.
     fn sendWithButtons(c: *Core, a: std.mem.Allocator, conv: []const u8, agent_name: []const u8, text_in: []const u8, written: ?[]const u8, labels: []const []const u8, extra: ?[2][]const u8, quiet: bool) !Sent {
         not_taken = 0;
+        broke_off = .{};
         const ch = c.chan orelse return error.NoChannel;
         var r = try c.placeOf(a, conv);
         r.place.quiet = quiet;
-        const text = try c.asSent(a, r.prefix, text_in);
+        var filled: std.ArrayList(Filled) = .empty;
+        const text = try c.asSentNoting(a, r.prefix, text_in, &filled);
         const n = if (labels.len > 0) try c.quickPost(conv, agent_name, labels, text_in) else 0;
         const bs = try a.alloc([2][]const u8, labels.len + @intFromBool(extra != null));
         for (labels, bs[0..labels.len], 1..) |l, *b, i| b.* = .{ l, try std.fmt.allocPrint(a, "r{d}-{s}:{d}", .{ n, &c.approval_nonce, i }) };
@@ -6448,13 +6564,22 @@ pub const Core = struct {
             place.written = whole;
             break :blk c.deskFirst(place, parts[last], bs);
         };
-        errdefer if (r.place.drawn) |id| c.deskLost(conv, id);
-        if (whole != null) r.place.written = "";
         var sent: Sent = .{};
+        // the bytes of the messages that went, and of the one that broke off
+        var gone: usize = 0;
+        var got: telegram_mod.Arrived = .{};
+        errdefer {
+            const went = sent.then(.{ .first = got.first, .count = got.count });
+            const left = if (went.count > 0) restOf(a, text, gone + got.bytes, filled.items) catch "" else "";
+            if (std.mem.endsWith(u8, text_in, left)) brokeOff(text_in, left, went);
+            if (r.place.drawn) |id| c.deskLost(conv, id);
+        }
+        r.place.got = &got;
+        if (whole != null) r.place.written = "";
         for (parts[0 .. parts.len - 1]) |part| {
-            const s = try ch.send(ch.ctx, r.place, part);
-            if (sent.count == 0) sent.first = s.first;
-            sent.count += s.count;
+            sent = sent.then(try ch.send(ch.ctx, r.place, part));
+            gone += part.len;
+            got = .{};
         }
         r.place.written = whole;
         const id = ch.buttons(ch.ctx, r.place, parts[parts.len - 1], bs) orelse blk: {
@@ -7011,6 +7136,13 @@ pub const Core = struct {
         return if (it.titleGone()) null else it.title;
     }
 
+    /// How much of the post `it` keeps never arrived, when its first
+    /// messages did; null: none of it, or it keeps none.
+    fn restBytes(it: *const inbox_mod.Item) ?usize {
+        const p = it.post orelse return null;
+        return if (p.rest.len > 0) p.rest.len else null;
+    }
+
     fn logClosed(c: *Core, it: *const inbox_mod.Item) void {
         const ans = it.answer orelse return;
         if (it.status == .answered) {
@@ -7022,8 +7154,9 @@ pub const Core = struct {
             for ([_][]const u8{ "answered: ", "answered " }) |w| if (std.mem.startsWith(u8, said, w)) {
                 said = said[w.len..];
             };
-            c.log.write(.inbox, it.private, .{ .event = "answered", .item = it.id, .key = ans.key, .via = @tagName(ans.via), .bytes = answerBytes(it), .title = logTitle(it), .answer = said }) catch {};
-        } else c.log.write(.inbox, it.private, .{ .event = @tagName(it.status), .item = it.id, .title = logTitle(it), .why = ans.text }) catch {};
+            const again = if (ans.key) |k| std.mem.eql(u8, k, "again") else false;
+            c.log.write(.inbox, it.private, .{ .event = "answered", .item = it.id, .key = ans.key, .via = @tagName(ans.via), .bytes = answerBytes(it), .title = logTitle(it), .answer = said, .rest = if (again) null else restBytes(it) }) catch {};
+        } else c.log.write(.inbox, it.private, .{ .event = @tagName(it.status), .item = it.id, .title = logTitle(it), .why = ans.text, .rest = if (it.status == .done) null else restBytes(it) }) catch {};
     }
 
     /// The owner's message `words` answered item `it`: it has no turn of its
@@ -8887,10 +9020,12 @@ pub const Core = struct {
         var place = r.place;
         place.drawn = c.deskFirst(place, text, bs.items);
         if (place.drawn) |id| if (c.afterDesk(place.chat, .{ .list = .{ .conv = conv, .place = place, .text = text, .buttons = bs.items, .drawn = id } })) return "";
-        // the buttons could not go: the list alone
+        // the buttons could not go: the list alone, without what arrived
+        var got: telegram_mod.Arrived = .{};
+        place.got = &got;
         if (ch.buttons(ch.ctx, place, text, bs.items) == null) {
-            const id = place.drawn orelse return text;
-            _ = c.sendTextDrawn(conv, text, null, false, id) catch {};
+            const id = place.drawn orelse return text[got.bytes..];
+            _ = c.sendTextDrawn(conv, text[got.bytes..], null, false, id) catch {};
         }
         return "";
     }
@@ -11259,7 +11394,8 @@ pub const Core = struct {
         // the post as it is written, and its page reads the marks. (The
         // apps' links go in first: they would move the entities)
         const buttoned = p.buttons.len > 0 or extra != null;
-        const md: ?markdown.Rich = if (links.len == 0 and markdown.hasMarks(text) and c.chan != null and c.chan.?.rich != null) markdown.toEntities(a, if (buttoned) text else c.fillLinks(a, text)) catch null else null;
+        var filled: std.ArrayList(Filled) = .empty;
+        const md: ?markdown.Rich = if (links.len == 0 and markdown.hasMarks(text) and c.chan != null and c.chan.?.rich != null) markdown.toEntities(a, if (buttoned) text else c.fillLinksNoting(a, text, &filled)) catch null else null;
         const sending = if (buttoned)
             c.sendWithButtons(a, p.to, o.agent, if (md) |m| m.text else text, text, p.buttons, extra, hush)
         else if (md) |m| c.sendTextRich(p.to, m.text, m.ents, text, hush) else c.sendTextRich(p.to, text, links, text, hush);
@@ -11268,9 +11404,13 @@ pub const Core = struct {
             const r = o.run;
             const body = if (std.mem.startsWith(u8, text, o.tag)) text[o.tag.len..] else text;
             const own = p.ownPart(body);
+            // (it went without its marks, its links filled in)
+            const went = if (md) |m| m.text else text;
             const id = c.keepDelivery(.{
                 .to = p.to,
                 .text = text,
+                .sent = went,
+                .rest = if (restOfSent(went)) |x| restOf(a, went, went.len - x.len, filled.items) catch x else "",
                 .own = if (own.len < body.len) text.len - body.len + own.len else 0,
                 .links = if (sc) |x| x.links else &.{},
                 .keep = if (sc) |x| x.keep else null,
@@ -11280,8 +11420,15 @@ pub const Core = struct {
                 .label = if (r) |x| x.label else "",
                 .private = if (r) |x| x.isPrivate() else false,
             });
-            if (id == 0) return .{ .status = .failed, .why = whyUndelivered(e) };
-            return .{ .status = if (worthRetry(e)) .kept else .failed, .why = whyUndelivered(e), .item = id };
+            const part = broke_off;
+            return .{
+                .status = if (id != 0 and worthRetry(e)) .kept else .failed,
+                .message = part.sent.first,
+                .parts = part.sent.count,
+                .rest = part.left,
+                .why = whyUndelivered(e),
+                .item = id,
+            };
         };
         c.touch(p.to);
         if (o.lately) c.noteSentOf(p.to, p.text, if (o.run) |x| x.isPrivate() else false);
@@ -12032,8 +12179,9 @@ pub const Core = struct {
 
     fn sayPromise(c: *Core, conv: []const u8, text: []const u8) void {
         c.deliverIn(conv, text) catch {
-            // (the desk shows it where it belongs)
-            _ = c.sendTextDrawn("main", text, null, false, if (not_taken != 0) not_taken else null) catch {};
+            // (the desk shows it where it belongs; main has what arrived)
+            const rest = if (std.mem.eql(u8, conv, "main")) restOfSent(text) orelse text else text;
+            _ = c.sendTextDrawn("main", rest, null, false, if (not_taken != 0) not_taken else null) catch {};
         };
     }
 
@@ -12522,6 +12670,10 @@ pub const Core = struct {
     const Undelivered = struct {
         to: []const u8,
         text: []const u8,
+        /// The text as it was sent, where that isn't `text`, and its end
+        /// that did not arrive, as it is to be sent again (`restOfSent`).
+        sent: ?[]const u8 = null,
+        rest: []const u8 = "",
         /// How much of it the agent wrote (`inbox.Post.own`).
         own: usize = 0,
         links: []const []const u8 = &.{},
@@ -12545,6 +12697,13 @@ pub const Core = struct {
         const a = arena.allocator();
         const text = c.masks.scrubAlloc(a, d.text) catch return 0;
         const head = c.masks.scrubAlloc(a, d.text[0..d.own]) catch return 0;
+        // of one that broke off its end alone goes again; all of it, where
+        // it broke off within what is masked
+        const rest = c.maskedRest(a, d) catch "";
+        if (rest.len == 0) broke_off = .{};
+        // (the item's own message below is another one)
+        const part = broke_off;
+        defer broke_off = part;
         const private = d.private or c.convPrivate(d.to);
         c.makeRoom();
         const now_s = c.now();
@@ -12568,6 +12727,7 @@ pub const Core = struct {
                     .conversation = d.to,
                     .text = text,
                     .own = if (std.mem.startsWith(u8, text, head)) head.len else 0,
+                    .rest = rest,
                     .links = d.links,
                     .of = if (d.keep) |k| k.key else "",
                     .ran = if (d.keep) |k| k.ran else 0,
@@ -12588,20 +12748,48 @@ pub const Core = struct {
         return id;
     }
 
-    /// Sends the post item `id` keeps to its channel. The desk shows it
-    /// since it first went; no more, it stands there again once it got
-    /// through.
+    /// What of `d` is still to arrive, masked as what is kept is; "": all.
+    fn maskedRest(c: *Core, a: std.mem.Allocator, d: Undelivered) ![]const u8 {
+        const sent = d.sent orelse d.text;
+        const end = restOfSent(sent) orelse return "";
+        if (!std.mem.endsWith(u8, try c.masks.scrubAlloc(a, sent), try c.masks.scrubAlloc(a, end))) return "";
+        return c.masks.scrubAlloc(a, if (d.rest.len > 0) d.rest else end);
+    }
+
+    /// Sends the post item `id` keeps to its channel: of one that arrived
+    /// in part the rest. The desk shows it since it first went; no more, it
+    /// stands there again once it got through.
     fn sendKept(c: *Core, id: u64, p: inbox_mod.Post) !void {
         const drawn = c.desk_history.keptAs(id);
+        const beside = switch (c.viaOf(p.conversation)) {
+            .whatsapp, .imessage => true,
+            else => false,
+        };
         // (Telegram is off since: there it is delivered)
-        if (c.alone) return if (drawn != 0) c.deskWent(.{ .id = drawn }, .through) else c.deliverIn(p.conversation, p.text);
-        _ = try c.sendTextDrawn(p.conversation, p.text, null, false, drawn);
-        if (drawn != 0) return;
+        if (c.alone and !beside) return if (drawn != 0) c.deskWent(.{ .id = drawn }, .through) else c.deliverIn(p.conversation, p.text);
+        const part = p.rest.len > 0;
+        const text = if (part) p.rest else p.text;
+        // with Telegram off the desk gets it, whole, once it got through
+        const new = c.alone and drawn == 0;
+        _ = c.sendTextDrawn(p.conversation, text, if (new and part) p.text else null, false, if (new) null else drawn) catch |e| {
+            if (restOfSent(text)) |rest| c.keepRest(id, rest);
+            return e;
+        };
+        if (drawn != 0 or new) return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
         const r = try c.placeOf(a, p.conversation);
         _ = c.deskFirst(r.place, try c.asSent(a, r.prefix, p.text), &.{});
+    }
+
+    /// Of the post item `id` keeps only `rest` is still to arrive (written
+    /// with its next try).
+    fn keepRest(c: *Core, id: u64, rest: []const u8) void {
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        const it = c.inbox.find(id) orelse return;
+        if (it.post) |*p| p.rest = it.arena.allocator().dupe(u8, rest) catch return;
     }
 
     /// The scheduler's `ran` for `key` is `v` (a brief's day, a task's time).
@@ -15755,17 +15943,20 @@ pub const Core = struct {
             };
             for (waiting) |n| {
                 const text = std.hash.Wyhash.hash(0, n.text);
-                const drawn: ?u64 = if (c.notice_drawn.id != 0 and c.notice_drawn.text == text) c.notice_drawn.id else null;
-                _ = c.sendTextDrawn("main", n.text, null, c.hushed(n.by), drawn) catch |err| {
-                    if (not_taken != 0) {
-                        c.notice_drawn = .{ .text = text, .id = not_taken };
-                        c.deskWent(.{ .id = not_taken }, .{ .kept = .{ .item = 0, .again = true } });
-                    }
+                const before = c.notice_drawn;
+                const same = before.text == text;
+                const drawn: ?u64 = if (same and before.id != 0) before.id else null;
+                const rest = if (same and before.left > 0 and before.left < n.text.len) n.text[n.text.len - before.left ..] else n.text;
+                _ = c.sendTextDrawn("main", rest, null, c.hushed(n.by), drawn) catch |err| {
+                    const left = if (restOfSent(rest)) |x| x.len else if (rest.len < n.text.len) rest.len else 0;
+                    if (not_taken != 0 or left > 0) c.notice_drawn = .{ .text = text, .id = not_taken, .left = left };
+                    if (not_taken != 0) c.deskWent(.{ .id = not_taken }, .{ .kept = .{ .item = 0, .again = true } });
                     c.log.write(.chat, false, .{ .event = "not delivered", .by = n.by, .run = n.label, .why = whyUndelivered(err) }) catch {};
                     c.notices_waiting.store(true, .release);
                     c.notices_retry_s.store(c.now() + 60, .release);
                     return;
                 };
+                if (same) c.notice_drawn = .{};
                 c.log.write(.send, n.private, .{ .to = "main", .event = "sent", .by = n.by, .run = n.label, .text = n.text }) catch {};
                 c.notices.done(a, n.text) catch |e| {
                     c.log.write(.chat, false, .{ .event = "notice not marked told", .by = n.by, .run = n.label, .why = @errorName(e) }) catch {};
@@ -22836,6 +23027,11 @@ pub const Core = struct {
     /// log and the model only ever hold the placeholder. With no app
     /// server running the placeholder says so.
     fn fillLinks(c: *Core, a: std.mem.Allocator, text: []const u8) []const u8 {
+        return c.fillLinksNoting(a, text, null);
+    }
+
+    /// `fillLinks`; `filled` gets each link and what it stands for.
+    fn fillLinksNoting(c: *Core, a: std.mem.Allocator, text: []const u8, filled: ?*std.ArrayList(Filled)) []const u8 {
         if (std.mem.indexOf(u8, text, "{app") == null) return text;
         var out: std.ArrayList(u8) = .empty;
         var i: usize = 0;
@@ -22855,6 +23051,7 @@ pub const Core = struct {
                 break :blk s.appUrl(a, m.name, m.view) catch null;
             };
             out.appendSlice(a, text[i..at]) catch return text;
+            if (filled) |f| if (link) |l| f.append(a, .{ .mark = text[at .. end + 1], .link = l }) catch return text;
             out.appendSlice(a, link orelse text[at .. end + 1]) catch return text;
             i = end + 1;
         }
@@ -24504,7 +24701,7 @@ pub const Core = struct {
 
         /// The inbox item closed with log line `seq`; `got`: its post got
         /// through.
-        const KeptEnd = struct { item: i64, seq: i64, got: bool };
+        const KeptEnd = struct { item: i64, seq: i64, got: bool, part: bool };
         const Arrived = struct { item: i64, text: []const u8 };
 
         fn num(v: std.json.Value, key: []const u8) i64 {
@@ -24712,7 +24909,7 @@ pub const Core = struct {
             const conv = jv.str(jv.get(v, "conversation")) orelse return;
             const when = util.parseIso(jv.str(jv.get(v, "time")) orelse "") orelse return;
             if (u.c.convPrivate(conv) or !u.c.deskShows(conv)) return;
-            const note = u.noteBy(item, num(v, "seq"), conv, false);
+            const note = u.noteBy(item, num(v, "seq"), conv, false, false);
             const words = for (u.arrived.items) |x| {
                 if (x.item == item) break x.text;
             } else blk: {
@@ -24737,9 +24934,10 @@ pub const Core = struct {
             return if (u.list.items[i].rids.items[0] == rid) i else null;
         }
 
-        /// Whether a post's text got through (a file of it may have not).
+        /// Whether a post's text got through, all of it (a file of it may
+        /// have not).
         fn through(v: std.json.Value, ev: []const u8) bool {
-            return std.mem.eql(u8, ev, "sent") or (std.mem.eql(u8, ev, "failed") and num(v, "parts") > 0);
+            return std.mem.eql(u8, ev, "sent") or (std.mem.eql(u8, ev, "failed") and num(v, "parts") > 0 and num(v, "rest") == 0);
         }
 
         /// Harness's own line at a run's end (sendRunEnd): a post without
@@ -24806,22 +25004,25 @@ pub const Core = struct {
             else if (eql(u8, ev, "done"))
                 true
             else if (eql(u8, ev, "expired") or eql(u8, ev, "void") or eql(u8, ev, "withdrawn")) false else return;
-            u.outcomes.append(u.a, .{ .item = num(v, "item"), .seq = num(v, "seq"), .got = got }) catch {};
+            u.outcomes.append(u.a, .{ .item = num(v, "item"), .seq = num(v, "seq"), .got = got, .part = num(v, "rest") > 0 }) catch {};
         }
 
         /// What post `v` to `to` says under it, as its channel did not take
         /// it: none when it did later. Null: another post.
         fn noteOf(u: *Unanswered, v: std.json.Value, ev: []const u8, to: []const u8) ?deskwin.Note {
-            if (!std.mem.eql(u8, ev, "kept") and !(std.mem.eql(u8, ev, "failed") and num(v, "parts") == 0)) return null;
-            return u.noteBy(num(v, "item"), num(v, "seq"), to, u.mainOf(v) != null);
+            if (!std.mem.eql(u8, ev, "kept") and !(std.mem.eql(u8, ev, "failed") and !through(v, ev))) return null;
+            return u.noteBy(num(v, "item"), num(v, "seq"), to, u.mainOf(v) != null, num(v, "rest") > 0);
         }
 
         /// The same of a post kept as inbox item `item` (0: it was not) by
-        /// log line `seq`.
-        fn noteBy(u: *Unanswered, item: i64, seq: i64, to: []const u8, answer: bool) deskwin.Note {
-            const lost: deskwin.Note = .{ .state = .lost, .to = u.c.channelName(to), .answer = answer };
+        /// log line `seq`; `part`: its first messages arrived.
+        fn noteBy(u: *Unanswered, item: i64, seq: i64, to: []const u8, answer: bool, part: bool) deskwin.Note {
+            var lost: deskwin.Note = .{ .state = .lost, .to = u.c.channelName(to), .answer = answer, .part = part };
             if (item == 0) return lost;
-            for (u.outcomes.items) |o| if (o.item == item and o.seq > seq) return if (o.got) .{} else lost;
+            for (u.outcomes.items) |o| if (o.item == item and o.seq > seq) {
+                lost.part = part or o.part;
+                return if (o.got) .{} else lost;
+            };
             u.c.inbox.mutex.lockUncancelable(u.c.io);
             defer u.c.inbox.mutex.unlock(u.c.io);
             const it = u.c.inbox.find(@intCast(item)) orelse return .{};
@@ -24829,7 +25030,7 @@ pub const Core = struct {
             const post = it.post orelse return lost;
             // (over its time it closes at the next tick)
             const again = post.next != 0 and (it.expires == 0 or u.c.now() < it.expires);
-            return .{ .state = if (again) .yet else .lost, .to = lost.to, .answer = answer, .kept = @intCast(item) };
+            return .{ .state = if (again) .yet else .lost, .to = lost.to, .answer = answer, .part = part or post.rest.len > 0, .kept = @intCast(item) };
         }
 
         /// A post: the run's last one is its answer, once it got through,
@@ -25681,7 +25882,7 @@ pub const Core = struct {
                 // a post that did not get through: to which channel, and
                 // whether it is tried again
                 if (it.post) |p| if (std.mem.eql(u8, it.kind, "delivery")) {
-                    const note: deskwin.Note = .{ .state = if (p.next != 0) .yet else .lost, .to = c.channelName(p.conversation), .answer = std.mem.eql(u8, it.run orelse "", "chat") };
+                    const note: deskwin.Note = .{ .state = if (p.next != 0) .yet else .lost, .to = c.channelName(p.conversation), .answer = std.mem.eql(u8, it.run orelse "", "chat"), .part = p.rest.len > 0 };
                     items.items.len -= 1;
                     try items.appendSlice(a, ",\"note\":");
                     try util.jsonString(&items, a, try note.words(a));
@@ -28396,7 +28597,7 @@ fn retryWait(tries: u32) i64 {
 fn copyPost(a: std.mem.Allocator, p: inbox_mod.Post) !inbox_mod.Post {
     const links = try a.alloc([]const u8, p.links.len);
     for (p.links, links) |l, *d| d.* = try a.dupe(u8, l);
-    return .{ .conversation = try a.dupe(u8, p.conversation), .text = try a.dupe(u8, p.text), .own = p.own, .links = links, .of = try a.dupe(u8, p.of), .ran = p.ran, .tries = p.tries, .next = p.next };
+    return .{ .conversation = try a.dupe(u8, p.conversation), .text = try a.dupe(u8, p.text), .own = p.own, .rest = try a.dupe(u8, p.rest), .links = links, .of = try a.dupe(u8, p.of), .ran = p.ran, .tries = p.tries, .next = p.next };
 }
 
 /// The log kind and the name in a key of `ran` ("task:NAME", "brief:NAME",
@@ -28625,6 +28826,11 @@ const Recorder = struct {
     cleared: std.ArrayList(i64) = .empty,
     /// While set, sends fail with it and nothing is recorded.
     fail: ?anyerror = null,
+    /// While set, a text goes out in messages of 4096 bytes, a line each,
+    /// as Telegram's do; this many more arrive, then the connection breaks,
+    /// or, with `arrive_lost`, the topic is gone: main still takes them.
+    arrive: ?u32 = null,
+    arrive_lost: bool = false,
     /// While set, a message with buttons is not sent: no message id.
     buttons_fail: bool = false,
     /// A lock no send may be made under: one made while it is held is
@@ -28975,9 +29181,44 @@ const Recorder = struct {
             m.unlock(t.io);
             break :blk false;
         } else false;
+        if (r.arrive != null) return r.inParts(place, text);
         try r.note(place, try std.fmt.allocPrint(t.allocator, "{s}{s}", .{ if (held) "[lock held] " else "", text }));
         r.next_text += 1;
         return .{ .first = r.next_text, .count = 1 };
+    }
+
+    /// `text` in its messages, as long as they arrive.
+    fn inParts(r: *Recorder, place: Place, text: []const u8) anyerror!Sent {
+        var sent: Sent = .{};
+        var i: usize = 0;
+        while (i < text.len) {
+            if (r.arrive.? == 0 and !r.arrive_lost) return error.ConnectionClosed;
+            if (r.arrive.? == 0 and place.thread != 0) return error.TopicRefused;
+            r.arrive.? -|= 1;
+            const part = text[i..@min(i + 4096, text.len)];
+            try r.note(place, try t.allocator.dupe(u8, part));
+            i += part.len;
+            r.next_text += 1;
+            if (sent.count == 0) sent.first = r.next_text;
+            sent.count += 1;
+            if (place.got) |g| g.note(r.next_text, part.len);
+        }
+        return sent;
+    }
+
+    /// What arrived in `conv`, one message after the other.
+    fn wentIn(r: *Recorder, a: std.mem.Allocator, conv: []const u8) ![]const u8 {
+        r.mutex.lockUncancelable(t.io);
+        defer r.mutex.unlock(t.io);
+        var out: std.ArrayList(u8) = .empty;
+        for (r.lines.items, r.where.items) |l, w| if (std.mem.eql(u8, w.name, conv)) try out.appendSlice(a, l);
+        return out.items;
+    }
+
+    fn setArrive(r: *Recorder, n: ?u32) void {
+        r.mutex.lockUncancelable(t.io);
+        defer r.mutex.unlock(t.io);
+        r.arrive = n;
     }
 
     fn buttons(ctx: *anyopaque, place: Place, text: []const u8, bs: []const [2][]const u8) ?i64 {
@@ -29969,7 +30210,7 @@ test "the_log_says_how_many_files_of_a_message_arrived" {
     const sends = try sendLines(&f);
     // (these fields, in this form, are what test-app-pages.mjs gives the Log app)
     try expectHas(sends[0], "\"text\":\"Here are the quotes.\",\"after\":null,\"files\":\"a.pdf, b.pdf, c.pdf\",\"files_sent\":1,\"files_total\":3,\"buttons\":null,\"final\":false,\"implicit\":false,\"delivered\":false,");
-    try expectHas(sends[0], "\"parts\":1,\"why\":\"b.pdf was not delivered (TelegramRefused)\"");
+    try expectHas(sends[0], "\"parts\":1,\"rest\":null,\"why\":\"b.pdf was not delivered (TelegramRefused)\"");
     try expectHas(sends[1], "\"files\":\"b.pdf\",\"files_sent\":0,\"files_total\":1,");
     // one that arrived whole needs no count
     try expectHas(sends[2], "\"files\":\"c.pdf\",\"files_sent\":null,\"files_total\":null,");
@@ -54871,6 +55112,8 @@ const Topics = struct {
         var place = where.place;
         place.quiet = true;
         place.drawn = drawn;
+        // (a new card is posted the next time, not a rest of this one)
+        Core.broke_off = .{};
         const sent = ch.send(ch.ctx, place, text) catch |e| {
             if (drawn) |id| c.deskLost(name, id);
             if (e == error.TopicRefused) c.topicRefused(name);
@@ -60439,6 +60682,136 @@ test "an_answer_kept_in_the_inbox_stands_in_the_chat_as_it_went" {
     try reopenAlone(&f, .{ .log = try logText(&f), .inbox = "" });
     // (harness's warning about the log is behind them)
     try t.expect(std.mem.startsWith(u8, try deskNotes(&f, "main"), now));
+}
+
+test "a_long_answer_that_arrived_in_part_says_so_and_only_its_rest_is_sent_again" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const yet = " [Only the first part is delivered to Telegram yet.]\n";
+    const lost = " [Only the first part was delivered to Telegram.]\n";
+    // three messages of Telegram's, none like the other
+    var long: std.ArrayList(u8) = .empty;
+    try long.appendSlice(a, "Here.\n");
+    while (long.items.len < 10_000) try long.print(a, "line {d}\n", .{long.items.len});
+    const said = std.mem.trimEnd(u8, long.items, "\n");
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":{f}}}],\"stop_reason\":\"end_turn\"}}", .{std.json.fmt(said, .{})}));
+    // the first arrives, the second doesn't
+    f.rec.setArrive(1);
+    f.core.chatTurn("M1");
+    try t.expectEqualStrings(said[0..4096], try f.rec.wentIn(a, "main"));
+    try expectHas(try logText(&f), "\"to\":\"main\",\"event\":\"kept\"");
+    try expectHas(try logText(&f), try std.fmt.allocPrint(a, "\"parts\":1,\"rest\":{d},", .{said.len - 4096}));
+    const here = "harness: Here.";
+    try t.expectEqualStrings(here ++ yet, try deskNotes(&f, "main"));
+    // the item on the desk says it too, and in a chat it is what is missing
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"note\":\"Only the first part is delivered to Telegram yet.\"");
+    const item = f.core.inbox.find(1).?;
+    const as = try inbox_mod.inOne(a, item);
+    try t.expect(std.mem.startsWith(u8, as, "Sent in part [1] to main. Not delivered:\n"));
+    try t.expect(std.mem.indexOf(u8, as, "Here.") == null);
+    try expectHas(as, said[4096..][0..64]);
+    // the rest is sent again: its next part arrives, the last doesn't
+    f.rec.setArrive(1);
+    f.core.resendItem(1);
+    try t.expectEqualStrings(said[0..8192], try f.rec.wentIn(a, "main"));
+    try t.expectEqualStrings(here ++ yet, try deskNotes(&f, "main"));
+    // none this time: what arrived is said all the same
+    f.rec.setArrive(0);
+    f.core.resendItem(1);
+    try t.expectEqualStrings(here ++ yet, try deskNotes(&f, "main"));
+    // after a restart too, and the rest is still the rest (what the owner
+    // said in Telegram stands there from then on)
+    const note = "you: M1\n" ++ here;
+    try restart(&f);
+    try t.expectEqualStrings(note ++ yet, try deskNotes(&f, "main"));
+    const p = f.core.inbox.find(1).?.post.?;
+    try t.expectEqualStrings(said, p.text);
+    try t.expectEqualStrings(said[8192..], p.rest);
+    const box = try inboxFile(&f);
+    const log = try logText(&f);
+    // it gets through in the end: each part went exactly once
+    f.rec.setArrive(null);
+    try t.expectEqual(Core.Took.taken, f.core.answerItem(1, "again", null, .bar));
+    try t.expectEqualStrings(said, try f.rec.wentIn(a, "main"));
+    try t.expectEqualStrings(note ++ "\n", try deskNotes(&f, "main"));
+    try expectHas(try logText(&f), try std.fmt.allocPrint(a, "\"to\":\"main\",\"event\":\"sent\",\"bytes\":{d},\"text\":\"Here.", .{said.len}));
+    try restart(&f);
+    try t.expectEqualStrings(note ++ "\n", try deskNotes(&f, "main"));
+    try t.expect((try log_mod.check(t.io, a, f.core.paths.log, null)).ok);
+    // dropped, or its 7 days over: that part stays all that arrived
+    for ([_]bool{ true, false }) |drop| {
+        try reopenAlone(&f, .{ .log = log, .inbox = box });
+        try t.expectEqualStrings(note ++ yet, try deskNotes(&f, "main"));
+        if (drop) try t.expectEqual(Core.Took.taken, f.core.answerItem(1, "drop", null, .bar)) else f.core.expireDue(f.core.now() + 8 * 24 * 60 * 60);
+        try t.expectEqualStrings(note ++ lost, try deskNotes(&f, "main"));
+        try reopenAlone(&f, null);
+        try t.expectEqualStrings(note ++ lost, try deskNotes(&f, "main"));
+    }
+}
+
+test "the_rest_of_a_post_is_kept_as_it_was_written" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try installApp(&f, "notes", "[app]\nname = notes\n", &.{.{ "index.html", "x" }});
+    _ = try f.core.startApps(a);
+    const s = f.core.app_server.?;
+    const url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/s/{s}/notes", .{ s.port, &s.shell_token });
+    // the first message ends within an app's link: the rest begins with it,
+    // and is kept with the app's mark, not with this start's token
+    const x = try a.alloc(u8, 4080);
+    @memset(x, 'x');
+    const text = try std.fmt.allocPrint(a, "**Ready**\n{s} {{app:notes}} and {{app:notes}}, then `more`.", .{x});
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":{f}}}],\"stop_reason\":\"end_turn\"}}", .{std.json.fmt(text, .{})}));
+    f.rec.setArrive(1);
+    f.core.chatTurn("the list?");
+    const first = try std.fmt.allocPrint(a, "Ready\n{s} {s}", .{ x, url });
+    try t.expectEqualStrings(first[0..4096], try f.rec.wentIn(a, "main"));
+    try t.expectEqualStrings("{app:notes} and {app:notes}, then more.", f.core.inbox.find(1).?.post.?.rest);
+    try t.expect(std.mem.indexOf(u8, try inboxFile(&f), &s.shell_token) == null);
+    f.rec.setArrive(null);
+    f.core.resendItem(1);
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "{s}{s} and {s}, then more.", .{ first[0..4096], url, url }), try f.rec.wentIn(a, "main"));
+    // its buttons could not go: the words before them did
+    const long = try std.fmt.allocPrint(a, "{s}\nWhich day is it to be?", .{x});
+    const parts = try Core.questionParts(a, long);
+    try t.expectEqual(2, parts.len);
+    f.rec.setArrive(2);
+    f.rec.buttons_fail = true;
+    try t.expectError(error.ButtonsNotSent, f.core.sendWithButtons(a, "main", "", long, null, &.{ "Today", "Tomorrow" }, null, false));
+    try t.expectEqualStrings(parts[1], Core.restOfSent(long).?);
+    try t.expect(Core.restOfSent(text) == null);
+    f.rec.buttons_fail = false;
+    // the topic is gone in between: main gets the rest with its name, once
+    try addTopic(&f, "news", 5013);
+    const news = try a.alloc(u8, 5000);
+    for (news, 0..) |*c, i| c.* = 'a' + @as(u8, @intCast(i % 23));
+    f.rec.setArrive(1);
+    f.rec.arrive_lost = true;
+    try f.core.deliverIn("news", news);
+    try t.expectEqualStrings(news[0..4096], try f.rec.wentIn(a, "news"));
+    try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "[news] {s}", .{news[4096..]})));
+    // (the other is harness's own line about the topic)
+    try t.expectEqual(2, f.rec.count("[news] "));
+}
+
+test "a_notice_that_arrived_in_part_is_finished" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const said = try a.alloc(u8, 9000);
+    for (said, 0..) |*c, i| c.* = 'a' + @as(u8, @intCast(i % 23));
+    f.core.notice(Core.upgrade_by, "lists", said, false);
+    for ([_]u32{ 1, 0, 1, 1 }) |n| {
+        f.rec.setArrive(n);
+        f.core.deliverNotices();
+    }
+    try t.expectEqualStrings(said, try f.rec.wentIn(a, "main"));
+    try t.expect(std.mem.indexOf(u8, try deskNotes(&f, "main"), "Telegram") == null);
 }
 
 /// `deskSays`, each message's note behind it: "harness: Hello. [Not
