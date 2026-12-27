@@ -442,7 +442,9 @@ a restart except those of a private conversation.
   how it was allowed ("main added trigger btc (you allowed it)."). Where
   harness can put things back exactly there is an Undo; a second click
   confirms, from half a second after the question ("Press again to
-  undo."; Escape lets it go). The row says "Undoing…" until harness has
+  undo."; Escape lets it go). Where the button is moved then by anything
+  but your own scroll, a new size of the window say, that half second
+  counts anew. The row says "Undoing…" until harness has
   answered, also in a list opened again meanwhile, and then what came of
   it, in the line of number and time: when it was undone, or "Not undone"
   and why, cut to one line with "Show all" where the row has no room for

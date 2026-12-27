@@ -4648,9 +4648,12 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     const ask = std.mem.indexOf(u8, js, "      return ask(true);\n    }").?;
     try t.expect(std.mem.indexOf(u8, js, "    if (!armed) {\n      if ($(\"chgSaid\" + c.n).textContent === NOT_UNDONE) {").? < ask);
     // a double click, or Enter held down, is no second press
-    const held = std.mem.indexOfPos(u8, js, ask, "if (performance.now() - askedAt < 500) return;").?;
+    const held = std.mem.indexOfPos(u8, js, ask, "    shoved();\n    if (tooSoon(b.settledAt)) return;").?;
     try t.expect(held < std.mem.indexOfPos(u8, js, ask, "post(\"change-undo\"").?);
     try expectHas(js, "if (e.repeat && e.key === \"Enter\") e.preventDefault();");
+    // the half second counts from the first frame with the question, and anew where anything but the owner's scroll has moved the button
+    try expectHas(js, "    if (on) {\n      hold(b, true);\n      place = placed();\n      requestAnimationFrame(watch);");
+    try expectHas(js, "    const by = place.sizes === was.sizes ? \"at\" : \"seen\";\n    if (shifted(place[by], was[by])) hold(b, true);");
     try expectHas(js, "put(tag, on ? \"Press again to undo.\" : going ? \"Undoing…\" : \"\");");
     try t.expect(std.mem.indexOf(u8, js, "Confirm undo") == null);
     // Escape lets an Undo that asked go before it closes Settings

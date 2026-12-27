@@ -560,7 +560,7 @@ function nowShown() {
 // window is seen again)
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return;
-  for (const r of document.querySelectorAll(".choices, .actions, .away, #chgList li")) {
+  for (const r of document.querySelectorAll(".choices, .actions, .away, #chgList li, #chgList .armed")) {
     const young = ["settledAt", "rolledAt"].filter((at) => Date.now() - r[at] < 500);
     for (const at of young) r[at] = Infinity;
     if (!young.length) continue;
@@ -7174,8 +7174,10 @@ function dayClock(at) {
  * first press asks: the button is marked and a tag on the row's corner,
  * over it, says "Press again to undo."; nothing in the list moves or
  * changes its size. The second press undoes, from half a second after the
- * question is there (the button is dimmed until then): a double click, or
- * Enter held down, is no answer to it. Leaving the button, or
+ * first frame with the question (the button is dimmed until then): a double
+ * click, or Enter held down, is no answer to it. The same half second counts
+ * anew where the button is moved by anything but the owner's own scroll (a
+ * new size of the window). Leaving the button, or
  * Escape, takes the question back. The button is never disabled (it would
  * lose the focus): presses while the answer is on its way are let go.
  */
@@ -7186,16 +7188,43 @@ function undoButton(c, what) {
   b.setAttribute("aria-label", "Undo change " + c.n);
   b.setAttribute("aria-describedby", what.id);
   let armed = false;
-  let askedAt = 0;
-  let dim = null;
+  let place = null;
+  // where the button is on screen, and in what it is scrolled in, with the sizes that count for it
+  const placed = () => {
+    const seen = seenAt(b);
+    const { left, top } = b.getBoundingClientRect();
+    const at = { x: left, y: top };
+    const sizes = [innerWidth, innerHeight];
+    for (let e = b.parentElement; e; e = e.parentElement) {
+      at.x += e.scrollLeft;
+      at.y += e.scrollTop;
+      sizes.push(e.clientWidth, e.clientHeight, e.scrollHeight);
+    }
+    return { seen, at, sizes: sizes.join() };
+  };
+  // (as in moved: a scroll of the owner's leaves `at` and every size as they are)
+  const shoved = () => {
+    const was = place;
+    place = placed();
+    const by = place.sizes === was.sizes ? "at" : "seen";
+    if (shifted(place[by], was[by])) hold(b, true);
+  };
+  const watch = () => {
+    if (!armed || !b.isConnected) return;
+    shoved();
+    requestAnimationFrame(watch);
+  };
   const off = () => ask(false);
   const ask = (on, going) => {
     armed = on;
     b.classList.toggle("armed", on);
-    askedAt = performance.now();
-    if (dim) dim();
-    b.classList.toggle("settling", on);
-    if (on) dim = halfSecond(() => b.classList.remove("settling"));
+    if (b.settling) b.settling();
+    b.classList.remove("settling");
+    if (on) {
+      hold(b, true);
+      place = placed();
+      requestAnimationFrame(watch);
+    }
     const tag = b.closest("li") && b.closest("li").querySelector(".ask");
     if (tag) {
       put(tag, on ? "Press again to undo." : going ? "Undoing…" : "");
@@ -7216,8 +7245,9 @@ function undoButton(c, what) {
       }
       return ask(true);
     }
-    // on its way before the question was there
-    if (performance.now() - askedAt < 500) return;
+    // on its way before the question was there, or was where it is now
+    shoved();
+    if (tooSoon(b.settledAt)) return;
     // a press on a button is answered at once
     undoing.add(c.n);
     undoLost.delete(c.n);

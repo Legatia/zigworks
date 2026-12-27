@@ -743,6 +743,8 @@ under `harness-vVERSION`.
   and the filter looks for each word by itself.
 - A name or an address in `persona.md` and in Settings is up to 40 letters
   of any alphabet. Letters such as "é" or "Ж" counted as two.
+- Under Changes, an Undo that asks "Press again to undo." and is moved, by a
+  new size of the window say, takes no press for half a second there.
 - Under Changes, a refused Undo has a column wide enough to read in a
   narrow window, with "Show all" under it.
 - A line of facts in Settings that needs a second line breaks before a "·",
