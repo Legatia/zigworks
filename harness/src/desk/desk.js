@@ -3513,6 +3513,8 @@ function carry(to, caret) {
   if (row) holdMoved(row, S.drawn);
 }
 narrow.addEventListener("change", (e) => {
+  // (there and back within a frame: the browser tells once more of the layout it told of last)
+  if (e.matches === wasNarrow) return;
   const on = document.activeElement;
   const had = on && on !== document.body ? on : lost;
   wasNarrow = e.matches;
