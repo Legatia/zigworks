@@ -142,6 +142,13 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
         try out.append(a, '.');
     } else if (whollyDone(res)) {
         if (res.already > 0) return std.fmt.allocPrint(a, already_text, .{rid});
+        if (res.same.len > 0) {
+            try out.print(a, "Not known what run {d} changed: no snapshot was taken after it. ", .{rid});
+            for (res.same) |x| try restores.append(a, try std.fmt.allocPrint(a, "/restore {s} {d}", .{ x.name, x.before }));
+            try names(&out, a, restores.items);
+            try out.print(a, "{s} {s}", .{ if (res.same.len == 1) " puts the whole folder back." else " put the whole folders back.", way_back_takes });
+            return out.items;
+        }
         return std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{rid});
     } else try out.print(a, "Nothing{s} of run {d} was undone.", .{ if (res.partly) " more" else "", rid });
     if (left.items.len > 0 and shared) {
@@ -196,7 +203,8 @@ pub fn did(res: snapshots.Undone) Did {
     return if (res.already > 0 and res.pruned.len + res.cut.len == 0) .before else .nothing;
 }
 
-/// Nothing of the run was left, failed or refused, and all of it is known.
+/// Nothing of the run was left, failed or refused, and nothing shows that
+/// it changed more.
 pub fn whollyDone(res: snapshots.Undone) bool {
     for (res.folders) |uf| if (uf.left.len + uf.links.len + uf.kept.len + uf.failed.len > 0) return false;
     return res.pruned.len + res.cut.len == 0 and !refusedAny(res);
@@ -551,6 +559,20 @@ test "a_file_that_is_a_link_now_is_named_with_its_way_back" {
         \\d is a link now; not undone.
         \\/restore / 9 takes the undo back.
     , try outcome(a, 41, .{ .found = true, .folders = &.{more} }, true));
+}
+
+test "what_a_run_without_an_after_changed_is_not_known" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const notes: snapshots.Cut = .{ .name = "notes", .before = 8 };
+    const one: snapshots.Undone = .{ .found = true, .same = &.{notes} };
+    try t.expectEqual(.nothing, did(one));
+    try t.expectEqualStrings("Not known what run 501 changed: no snapshot was taken after it. /restore notes 8 puts the whole folder back. Everything changed there since goes back too; files made since are deleted.", try outcome(a, 501, one, false));
+    const two: snapshots.Undone = .{ .found = true, .same = &.{ .{ .name = "/", .before = 5 }, notes } };
+    try t.expectEqualStrings("Not known what run 501 changed: no snapshot was taken after it. /restore / 5 and /restore notes 8 put the whole folders back. Everything changed there since goes back too; files made since are deleted.", try outcome(a, 501, two, false));
+    // where the owner put the others back since, nothing of it is there
+    try t.expectEqualStrings("Run 501's changes are undone already.", try outcome(a, 501, .{ .found = true, .already = 1 }, false));
 }
 
 test "the_rest_of_a_run_is_too_old_once_its_snapshots_are_gone" {

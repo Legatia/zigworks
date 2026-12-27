@@ -141,8 +141,8 @@ Whether it did is seen once, at the first start after that, by comparing the
 folder with the run's "before", and kept in the log: what you change there
 later is never put down to that run. A folder that isn't there at that start (a
 volume not mounted yet), can't be read or is empty is looked at again at the
-next. By then nobody can tell whose the changes in it are: back as it was, the
-run changed nothing; else it may have, and no `/restore` is named. While it is
+next. By then nobody can tell whose the changes in it are: back as it was,
+nothing is said of it; else it may have, and no `/restore` is named. While it is
 empty the `/restore` is named, since nothing of yours can be lost by it.
 A background job takes no snapshots, so `/undo` has nothing for it.
 
@@ -173,8 +173,10 @@ files"). Nor can one without a "before" ("no snapshot was taken before the
 run"). Where files had changed when harness started again, the answer names
 the `/restore FOLDER ID` that puts the whole folder back as its "before" has
 it, and that one's time: everything changed there since goes back too, yours
-and later runs' as well, and files made since are deleted. Where none had, the
-run changed no files there.
+and later runs' as well, and files made since are deleted. Where none had, it
+can't say that the run changed nothing: "Not known what run 41 changed: no
+snapshot was taken after it. /restore notes 8 puts the whole folder back.",
+with the same words on what goes back too.
 Only your press counts, in a group too. The button carries the run's
 number and an HMAC of it with the log's key (`state/log-key`), so nothing
 is kept for it; a press whose HMAC doesn't match is out of date. Pressed,

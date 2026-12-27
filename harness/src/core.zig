@@ -6719,10 +6719,10 @@ pub const Core = struct {
     fn cutAfter(c: *Core, a: std.mem.Allocator, conv: []const u8, newest: ?u64, log: *const Kept) !?[]const u8 {
         var last: u64 = std.math.maxInt(u64);
         while (log.snaps.newestCut(conv, newest orelse 0, last)) |rid| : (last = rid) {
-            var already: usize = 0;
-            const cut = try c.cutLeft(a, log, rid, try c.snaps.cutOf(a, rid), &already);
-            if (cut.len == 0) continue;
-            return try undo_mod.cannot(a, rid, cut, if (newest) |n| if (log.snaps.undone(n)) null else n else null);
+            var res: snapshots_mod.Undone = .{ .cut = try c.snaps.cutOf(a, rid) };
+            try c.cutLeft(a, log, rid, &res);
+            if (res.cut.len == 0) continue;
+            return try undo_mod.cannot(a, rid, res.cut, if (newest) |n| if (log.snaps.undone(n)) null else n else null);
         }
         return null;
     }
@@ -6731,31 +6731,34 @@ pub const Core = struct {
     /// (`res.cut`), and those it has no "before" in either: the store knows
     /// nothing of them.
     fn readCut(c: *Core, a: std.mem.Allocator, rid: u64, res: *snapshots_mod.Undone, log: *const Kept) !void {
-        res.cut = try c.cutLeft(a, log, rid, res.cut, &res.already);
+        try c.cutLeft(a, log, rid, res);
         for (log.snaps.missed.items) |m| if (m.rid == rid) {
             res.found = true;
         };
     }
 
-    /// Where run `rid` has no "after" (`cut`) or no "before", and may have
-    /// changed files that are still there: why, and whether it changed any
-    /// at all, as the first start after it saw (`RunSnaps`). One the run
-    /// left as it was, or that the owner put back since (counted in
-    /// `already`), is no matter of the undo's; the way back is named where
-    /// files had changed, or the folder is empty.
-    fn cutLeft(c: *Core, a: std.mem.Allocator, log: *const Kept, rid: u64, cut: []const snapshots_mod.Cut, already: *usize) ![]snapshots_mod.Cut {
+    /// Where run `rid` has no "after" (`res.cut`) or no "before", and may
+    /// have changed files that are still there: why, and whether it changed
+    /// any at all, as the first start after it saw (`RunSnaps`). One that
+    /// was as before the run then goes to `res.same`, one the owner put back
+    /// since is counted in `res.already`; the way back is named where files
+    /// had changed, or the folder is empty.
+    fn cutLeft(c: *Core, a: std.mem.Allocator, log: *const Kept, rid: u64, res: *snapshots_mod.Undone) !void {
         const snaps = &log.snaps;
         var left: std.ArrayList(snapshots_mod.Cut) = .empty;
-        for (cut) |x| {
+        var same: std.ArrayList(snapshots_mod.Cut) = .empty;
+        for (res.cut) |x| {
             const id = std.math.cast(i64, x.before) orelse continue;
-            const d = snaps.judged(@intCast(rid), x.name);
-            if (if (d) |v| v.files == .same else snaps.unchangedNext(x.name, id)) continue;
             if (snaps.putBack(x.name, id)) {
-                already.* += 1;
+                res.already += 1;
                 continue;
             }
+            const d = snaps.judged(@intCast(rid), x.name);
             const is = if (d == null) snaps.stands(x.name, x.before) else null;
-            if (is == .same) continue;
+            if (if (d) |v| v.files == .same else snaps.unchangedNext(x.name, id) or is == .same) {
+                try same.append(a, x);
+                continue;
+            }
             var y = x;
             if (if (d) |v| v.files == .differ else is == .empty) {
                 var tb: [20]u8 = undefined;
@@ -6766,13 +6769,14 @@ pub const Core = struct {
         for (snaps.missed.items) |m| {
             if (m.rid != rid) continue;
             if (snaps.passed(m)) {
-                if (!snaps.unchangedNext(m.folder, m.last)) already.* += 1;
+                if (!snaps.unchangedNext(m.folder, m.last)) res.already += 1;
                 continue;
             }
             try left.append(a, .{ .name = m.folder, .why = .{ .no_before = m.why } });
         }
         whyCut(a, log.text, rid, left.items);
-        return left.items;
+        res.cut = left.items;
+        res.same = same.items;
     }
 
     /// Why run `rid` has no "after" in the folders `cut`, from the log's
@@ -59720,6 +59724,12 @@ fn cutText(f: *Fix, id: u64) ![]const u8 {
     return std.fmt.allocPrint(a, "Can't be undone: harness stopped before it kept what the run changed.\n/restore notes {d} puts the whole folder back as it was before the run ({s}). Everything changed there since goes back too; files made since are deleted.", .{ id, at });
 }
 
+/// The same where notes/ was as the "before" has it when harness started
+/// again.
+fn notKnown(a: std.mem.Allocator, run: anytype) ![]const u8 {
+    return std.fmt.allocPrint(a, "Not known what run {d} changed: no snapshot was taken after it. /restore notes {d} puts the whole folder back. Everything changed there since goes back too; files made since are deleted.", .{ run.rid, run.id });
+}
+
 /// Harness was killed while its newest run, which had written to notes/,
 /// waited for the model: no line of its end, no "after".
 fn killedNow(f: *Fix) !@TypeOf(lastBefore(f) catch unreachable) {
@@ -59776,7 +59786,7 @@ test "desk_alone_where_a_run_cut_off_changed_files_is_judged_once_at_the_first_s
     // it wrote what stood there; what the owner does later isn't its work
     const one = try killedWriting(&f, 1, 1, "a");
     const undo_one = try std.fmt.allocPrint(a, "/undo {d}", .{one.rid});
-    const none = try std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{one.rid});
+    const none = try notKnown(a, one);
     const silent = "you: M1\nharness: Not answered: harness stopped.\n";
     for (0..3) |n| {
         if (n > 0) try reopenAlone(&f, null);
@@ -59833,7 +59843,8 @@ test "desk_alone_a_folder_missing_when_harness_starts_again_is_looked_at_once_it
     for (0..2) |_| {
         try reopenAlone(&f, null);
         try t.expectEqualStrings(silent, try deskSays(&f, "main"));
-        try t.expectEqualStrings(try std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{one.rid}), try f.core.command(a, undo_one));
+        try t.expectEqualStrings(try notKnown(a, one), try f.core.command(a, undo_one));
+        try expectHas(try logText(&f), "\"why\":\"notes: no snapshot was taken after the run\"");
         try t.expectEqual(1, std.mem.count(u8, try logText(&f), "\"event\":\"cut off\""));
         try cwd.writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "own.md" }), .data = "mine" });
     }
@@ -60053,9 +60064,13 @@ test "undo_of_a_run_that_changed_nothing_says_so_after_a_restore_too" {
     try writingNow(&f, 2, 3, "a");
     const two = try lastRunId(&f, "chat");
     try reopenAlone(&f, .{ .log = try logText(&f), .inbox = "" });
+    const undo_one = try std.fmt.allocPrint(a, "/undo {d}", .{one.rid});
+    try t.expectEqualStrings(try notKnown(a, one), try f.core.command(a, undo_one));
     for ([_]u64{ one.id, 1 }) |id| {
         try expectHas(try f.core.command(a, try std.fmt.allocPrint(a, "/restore notes {d}", .{id})), "Restored notes to");
-        for ([_]u64{ one.rid, two }) |rid| try t.expectEqualStrings(try std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{rid}), try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{rid})));
+        // (what isn't known, but was put back)
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{one.rid}), try f.core.command(a, undo_one));
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{two}), try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{two})));
     }
 }
 

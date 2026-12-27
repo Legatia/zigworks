@@ -237,11 +237,14 @@ pub const Undone = struct {
     found: bool = false,
     /// The folders the run changed files in.
     folders: []const UndoFolder = &.{},
+    /// Those of `cut` whose files were as the "before" has them when harness
+    /// looked: what the run changed there isn't known all the same.
+    same: []const Cut = &.{},
     /// The folders whose "before" is gone: too old to undo.
     pruned: []const []const u8 = &.{},
     /// Those that have a "before" and no "after": what the run changed
     /// isn't known.
-    cut: []Cut = &.{},
+    cut: []const Cut = &.{},
     /// The files (a database with its side files as one) already as
     /// before the run.
     already: usize = 0,
