@@ -1094,13 +1094,18 @@ function meantNow(approvals) {
   meant.read = openItems().some((box) => keyOf(box.it) === key && isRead(box));
   if (meant.read) meantShown(meant);
 }
+// The line over words that came back (resend), once it says something else of
+// them than what they were sent for. They are for their old item until that
+// line has stood its half second; from then on Enter does what it says.
+let turned = { key: "", read: false, at: Infinity };
+const lineStood = () => !!turned.key && !tooSoon(turned.at);
 const meantShown = (m) => requestAnimationFrame(() => {
   m.at = Date.now();
   setTimeout(sayDenies, 510);
 });
 /** The half second counts anew, from the next frame on; `all`: of what holds already too. */
 function meantAnew(all) {
-  for (const m of [meant, denied]) {
+  for (const m of [meant, denied, turned]) {
     if (!m.read || (!all && Date.now() - m.at >= 500)) continue;
     m.at = Infinity;
     meantShown(m);
@@ -1116,9 +1121,10 @@ document.addEventListener("visibilitychange", () => {
  * answer, said over the field before it is sent. An approval of a run: harness
  * takes the words as the reason of a no, and with several waiting it passes
  * them to none. One question in words: they answer it, but not unread, and
- * never one that asks for a secret. What is sent names the item the line was
- * about; when that doesn't take it any more harness refuses it (core.zig,
- * fieldRefuses). (A command goes its own way, and a recording is queued.)
+ * never one that asks for a secret; of several they answer none. What is sent
+ * names the item the line was about; when that doesn't take it any more
+ * harness refuses it (core.zig, fieldRefuses). (A command goes its own way,
+ * and a recording is queued.)
  */
 function sayDenies() {
   const text = noSend() ? "" : $("msg").value.trim();
@@ -1130,14 +1136,23 @@ function sayDenies() {
   // once, not only when the facts are read again, while harness would take them)
   const again = resentTo(text);
   const kept = !again ? [] : again.names.denies ? callsHere() : callsHere().length ? [] : asksHere();
+  const still = kept.length === 1 && keyOf(kept[0]) === again.key;
+  const asks = asksHere().filter((it) => keyOf(it) !== meantSent);
+  const denies = "Sending this denies the open question." + (asks.some((it) => it.secret) ? " A password or code goes on its card." : "");
   let said = "";
   if (!text || text[0] === "/") said = "";
-  else if (kept.length === 1 && keyOf(kept[0]) === again.key) said = again.names.denies ? "Sending this denies the open question." : "Sending this answers the open question.";
-  else if (n > 0) said = n === 1 ? "Sending this denies the open question." : "Answer the " + n + " open questions first. A message isn't passed on until then.";
+  else if (still) said = again.names.denies ? denies : "Sending this answers the open question.";
+  else if (n > 0) said = n === 1 ? denies : "Answer the " + n + " open questions first. A message isn't passed on until then.";
+  else if (asks.length > 1) said = "This answers none of the open questions. Answer each on its card.";
   else if (meant.it && meant.it.secret) said = "This doesn't answer the open question. Answer it on its card.";
   // (not before it holds: what is sent within the half second is a message)
   else if (meant.read) said = Date.now() - meant.at >= 500 ? "Sending this answers the open question." : "";
   else if (meant.it && performance.now() - meant.came > 600) said = "This doesn't answer the open question: its text isn't in view.";
+  const key = again && !still && said ? [said, denied.key, meant.key].join() : "";
+  if (key !== turned.key) {
+    turned = { key, read: !!key, at: Infinity };
+    if (key) meantShown(turned);
+  } else if (lineStood()) resend = null;
   if (said !== $("denyNote").textContent) overLog(() => noteNow("denyNote", said), $("denyNote"));
 }
 
@@ -2032,6 +2047,8 @@ function itemBox(it, inChat, shut) {
     input.dir = "auto";
     input.placeholder = it.text === "reason" ? "Deny, and say why" : it.text === "draft" ? "Your own version" : "Your answer";
     input.setAttribute("aria-label", input.placeholder);
+    // (a password or a code: the browser keeps, corrects and capitalises none)
+    if (it.secret) for (const [k, v] of Object.entries({ autocomplete: "off", spellcheck: "false", autocapitalize: "off" })) input.setAttribute(k, v);
     // (a reason goes with "Deny")
     const send = el("button", "cut-s" + (it.text === "reason" ? "" : " allows"), it.text === "answer" ? "Answer" : "Send");
     send.type = "button";
@@ -3849,10 +3866,16 @@ function takeBack() {
 
 /**
  * Whether `row`, a message as harness keeps it, is the one sent as `text`:
- * it keeps the first 16 KB, and a stored secret in it as [secret:NAME].
+ * it keeps the first 16 KB, a stored secret in it as [secret:NAME], and of
+ * an answer to a question for a secret no more than "/answer 14 (withheld)".
  */
 function sameWords(row, text) {
   if (row === text) return true;
+  const withheld = /^\/answer(?: (\S+))? \(withheld\)$/.exec(row);
+  if (withheld) {
+    const words = text.split(/\s+/);
+    return /^\/answer(@|$)/i.test(words[0]) && (withheld[1] === undefined || withheld[1] === words[1]);
+  }
   const cut = row.length > 4000 && new TextEncoder().encode(row).length > 16380;
   const parts = row.split(/\[secret:[^\]\s]+\]/);
   if (!text.startsWith(parts[0])) return false;
@@ -4075,7 +4098,8 @@ $("compose").addEventListener("submit", (e) => {
 let pendingN = 0;
 // Words for an item that harness may have taken (its answer was lost), back in
 // the field: { conv, text, to }. The same words sent again are for that item
-// and no other: harness takes them or says that it is closed.
+// and no other: harness takes them or says that it is closed. So until the
+// line over the field has said for its half second what else they do (turned).
 let resend = null;
 /** The item `text` was for when its reply was lost, exactly as it was sent; null: other words, or another conversation. */
 const resentTo = (text) => (resend && resend.conv === S.conv && resend.text === text ? resend.to : null);
@@ -4083,7 +4107,7 @@ const resentTo = (text) => (resend && resend.conv === S.conv && resend.text === 
 function namedBy(text) {
   if (text[0] === "/") return null;
   const again = resentTo(text);
-  if (again) return again;
+  if (again && !lineStood()) return again;
   const by = (m) => !!m.it && m.read && m.it.conversation === S.conv && !tooSoon(m.at);
   if (by(denied)) return { key: denied.key, names: { denies: denied.it.id, created: denied.it.created } };
   if (by(meant)) return { key: meant.key, names: { answers: meant.it.id, created: meant.it.created } };

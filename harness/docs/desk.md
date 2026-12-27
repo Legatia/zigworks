@@ -286,7 +286,13 @@ or any "code" but a QR code; in German inside a longer word too,
 beside it, your words deny the approval ("Sending this denies the open
 question."). A message sent while two or more such questions are open is a
 message, and harness says what it waits for ("Queued until you answer the 2
-open questions; /stop cancels the current turn.").
+open questions; /stop cancels the current turn."). The line says so before:
+"This answers none of the open questions. Answer each on its card." With an
+approval open beside a question for a secret it is "Sending this denies the
+open question. A password or code goes on its card." The field on that card
+shows what you type; the browser is told to keep, correct and capitalise
+nothing in it. Sent as `/answer 14 …`, such an answer stands in the chat as
+"/answer 14 (withheld)".
 What is sent does what that line said, or nothing. When the question closed
 in the meantime, or an approval opened just before you sent, the words are
 back in the field with the reason: "Not sent: that question is closed.",
@@ -298,7 +304,9 @@ there, the page was loaded again), and once harness is there again after it
 was gone. Words whose reply was lost, sent
 again as they were, are still for the question they were for, and the line
 says so while nothing else waits beside it; with more written under them they
-are a message. An app or another
+are a message. When that question is closed, or another waits too, the line
+says what the words do now: once it has said so for half a second, Enter
+does that; before, they answer nothing. An app or another
 page names what its words are for with `POST send`: `answers` or `denies` (the
 item's number) and `created` (its time). Without them they are a message,
 refused (409) while an approval waits in that conversation. harness checks

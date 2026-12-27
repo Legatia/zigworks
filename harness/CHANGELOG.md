@@ -208,7 +208,9 @@ under `harness-vVERSION`.
   words, and the line over the field says so before: "Sending this answers
   the open question." It was queued behind the run that waited for it. A
   question that asks for a secret ("What is the Wi-Fi password?", "Das
-  Routerkennwort?") is answered on its card only.
+  Routerkennwort?") is answered on its card only. With several such
+  questions open the line says that a message answers none of them, and
+  beside an approval that a password or code goes on its card.
 - What the desk's message field sends does what the line over it said, or
   nothing: words for a question that closed in the meantime, or sent as an
   approval opened, are back in the field ("Not sent: a question waits
@@ -217,6 +219,10 @@ under `harness-vVERSION`.
   is there again after it was gone, a second Enter answers or denies nothing.
   After a lost reply the line says at once what the words, back in the
   field, still answer; with more written under them they are a message.
+  Is that question closed by then, they do what the line says now, once it
+  has stood for half a second.
+- The field for a password or a code an agent asks for keeps no list of what
+  was typed there before, and nothing corrects or capitalises it.
 - A message sent on the desk while a run waits for your answer says so:
   "Queued until you answer “Which colour?”; /stop cancels the current turn."
 - A conversation with news and nothing next says "New since you looked" on
