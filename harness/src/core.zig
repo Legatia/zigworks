@@ -59457,6 +59457,8 @@ test "desk_alone_what_harness_answered_itself_is_there_after_a_restart" {
         fn one(x: *Fix, words: []const u8, answer: []const u8) !void {
             const al = x.e.arena.allocator();
             const body = try std.fmt.allocPrint(al, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{words});
+            // (the one before stands there a moment before its turn is over)
+            turnsDone(x);
             try t.expectEqual(std.http.Status.ok, deskCall(x, .POST, "send", "", body).status);
             // (the answer in the chat is this message's)
             var waited: u32 = 0;
@@ -60756,8 +60758,9 @@ test "a_notice_that_arrived_in_part_is_finished" {
     const a = f.e.arena.allocator();
     const said = try a.alloc(u8, 9000);
     for (said, 0..) |*c, i| c.* = 'a' + @as(u8, @intCast(i % 23));
+    f.rec.setArrive(1);
     f.core.notice(Core.upgrade_by, "lists", said, false);
-    for ([_]u32{ 1, 0, 1, 1 }) |n| {
+    for ([_]u32{ 0, 1, 1 }) |n| {
         f.rec.setArrive(n);
         f.core.deliverNotices();
     }
