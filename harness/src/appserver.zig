@@ -3864,7 +3864,12 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // pointer; from the keyboard its new place comes into view, and what that
     // moves is held. Every such move of the chat and the items goes this way
     try expectHas(js, "  e.focus({ preventScroll: true });");
-    try expectHas(js, "  if (keyed || (next && !anchors().some((x) => !e.contains(x)))) heldRows(() => frameOf(e).scrollIntoView({ block: \"nearest\" }), true);");
+    try expectHas(js, "  if (keyed || next) intoView(e);");
+    try expectHas(js, "const intoView = (e) => heldRows(() => frameOf(e).scrollIntoView({ block: \"nearest\" }), true);");
+    // after an answer with the mouse: brought into view only for a pointer that hasn't moved since; else the next key does it, and nothing besides
+    try expectHas(js, "  if (at && from ? Math.hypot(at[0] - from[0], at[1] - from[1]) > 6 : at || from) rested.gone = true;");
+    try expectHas(js, "  if (e.key !== \"Tab\" && Math.abs(box.getBoundingClientRect().top - top) >= 2) e.preventDefault();");
+    try expectHas(js, "    next = same || near.find((x) => !x.matches(\".gone\")) || near[0];");
     // a field that gets the focus or is typed into comes into view with its whole ring; one that is pressed, once the press is over; zoomed in, the view is the owner's
     try expectHas(js, "const frameOf = (e) => e.closest(\"#compose .field\") ? $(\"compose\") : e;");
     try expectHas(js, "(globalThis.visualViewport && visualViewport.scale > 1.01)) return;\n  const frame = frameOf(e);\n  if (frame.offsetHeight > innerHeight || ringInView(frame)) return;\n");
@@ -3878,7 +3883,8 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "return r.top - 4 >= clear.under && r.bottom + 4 <= clear.foot;");
     try expectHas(js, "  if (keyed && e.target !== fieldLeft) fieldShown();");
     try expectHas(js, "addEventListener(\"click\", (e) => { if (e.target === document.activeElement) fieldShown(); });\naddEventListener(\"input\", fieldShown);");
-    try expectHas(js, "goTo(next || (list === $(\"needs\") ? $(\"needsH\") : $(\"msg\")), !!next && (!on || on === box));");
+    try expectHas(js, "goTo(next || (list === $(\"needs\") ? $(\"needsH\") : $(\"msg\")), !!next && !gone);");
+    try expectHas(js, "  aside = next && gone && !keyed ? keyOf(next.it) : \"\";");
     try expectHas(js, "      else goTo(input);");
     try t.expect(std.mem.indexOf(u8, js, "$(\"msg\").focus(") == null);
     try t.expect(std.mem.indexOf(u8, js, "querySelector(\".choices button, .choices input\")") == null);

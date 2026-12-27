@@ -867,6 +867,10 @@ under `harness-vVERSION`.
   it keeps its place in the window. It moved up by the height of the other
   one, often out of view, and a click meant for the one that went could open
   what had come there, a conversation or an app.
+- Under Needs you the next open item comes into view when you answer one with
+  the mouse and leave it there. After the last of the list the others stood
+  out of view above it. With the mouse gone on, nothing moves under it. A box
+  that says "Answered elsewhere." is passed over while an item is open.
 - A page or a side panel you hadn't scrolled is at its top again once the
   window is as high as before: after a phone's keyboard, or a low window. It
   stayed where the low window had put it, with the live session, the avatar

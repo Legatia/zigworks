@@ -149,13 +149,34 @@ addEventListener("keyup", (e) => {
  * nothing is scrolled for it: what is under the hand stays there. From the
  * keyboard `e` comes into view, and every row of answers that moves by it is
  * held as any other that moves (heldRows). So does the item that is `next`
- * after one was answered, with the pointer too, unless that is on something
- * else, or was on another item already (letGo).
+ * after one was answered with a pointer that hasn't moved since (letGo).
  */
 function goTo(e, next) {
   e.focus({ preventScroll: true });
-  if (keyed || (next && !anchors().some((x) => !e.contains(x)))) heldRows(() => frameOf(e).scrollIntoView({ block: "nearest" }), true);
+  if (keyed || next) intoView(e);
 }
+const intoView = (e) => heldRows(() => frameOf(e).scrollIntoView({ block: "nearest" }), true);
+// The last press on an item, where the pointer was at its end, and whether it
+// has gone on since. (A hand at rest trembles by a few pixels.)
+let rested = { it: null, at: null, gone: false };
+addEventListener("click", (e) => {
+  const box = e.target.closest?.(".item");
+  rested = { it: box && box.it, at: pointerAt, gone: false };
+}, true);
+// The item the focus went to without a scroll, that pointer having gone on: it
+// may stand out of view, and the next key brings it there before that does
+// anything. One that scrolls or presses does only this.
+let aside = "";
+addEventListener("keydown", (e) => {
+  if (!aside || /^(Shift|Control|Alt|Meta|CapsLock)$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
+  const box = document.activeElement;
+  const its = box.matches(".item") && box.it && keyOf(box.it) === aside;
+  aside = "";
+  if (!its) return;
+  const top = box.getBoundingClientRect().top;
+  intoView(box);
+  if (e.key !== "Tab" && Math.abs(box.getBoundingClientRect().top - top) >= 2) e.preventDefault();
+}, true);
 /** What wears a field's ring: the message field's box, else the field itself. */
 const frameOf = (e) => e.closest("#compose .field") ? $("compose") : e;
 /**
@@ -575,6 +596,8 @@ let pointerAt = null;
 for (const on of ["pointermove", "pointerover"]) addEventListener(on, (e) => { pointerTo(e.pointerType === "touch" ? null : [e.clientX, e.clientY]); }, true);
 document.documentElement.addEventListener("pointerleave", () => pointerTo(null));
 function pointerTo(at) {
+  const from = rested.at;
+  if (at && from ? Math.hypot(at[0] - from[0], at[1] - from[1]) > 6 : at || from) rested.gone = true;
   pointerAt = at;
   pointerLeft();
 }
@@ -1781,38 +1804,45 @@ const twins = (box) => [...document.querySelectorAll('.item[data-item="' + box.d
 
 /**
  * The box's row let go and the lists drawn again: an answered item's box
- * goes. Had it the focus, the focus goes to the box of the item that took
- * its place (never to one of its answers: a key already on its way presses
- * nothing), to the "Needs you" heading when none is left, or, from the
- * chat, to the message field.
+ * goes. Had it the focus, the focus goes to the box of the open item that
+ * took its place (never to one of its answers: a key already on its way
+ * presses nothing), to a closed one only when no other is there, to the
+ * "Needs you" heading when none is left, or, from the chat, to the message
+ * field. The item comes into view with it, but not when the pointer that
+ * answered has gone on: then nothing moves under it (goTo).
  */
 function letGo(box) {
   const row = rowOf(box);
   const list = row.parentNode;
   const had = row.contains(document.activeElement);
-  const keys = () => (list ? [...list.children].map((x) => x.dataset.key) : []);
-  const above = keys().slice(0, Math.max(0, keys().indexOf(row.dataset.key)));
+  // (a box that has closed meanwhile has another key, and is the same item)
+  const boxes = () => (list ? [...list.children].filter((x) => x.it) : []);
+  const above = boxes().slice(0, Math.max(0, boxes().indexOf(row))).map((x) => keyOf(x.it));
   // An item harness still has is drawn anew, here and in the other list: its
   // answers are a new row, held as every new row is (settled).
   for (const r of [row, ...twins(box).map(rowOf).filter((x) => !x.dataset.hold)]) r.dataset.sig = "";
   delete row.dataset.hold;
   // (the focus is on what was pressed: it must not be carried over to an answer of the box made anew)
   if (had) document.activeElement.blur();
-  // (the hand that has gone on to another item is on that one: it isn't moved away under it)
-  const hand = pointerAt && document.elementFromPoint(pointerAt[0], pointerAt[1]);
-  const on = hand && hand.closest(".item");
+  const gone = rested.gone && !!rested.it && keyOf(rested.it) === keyOf(box.it);
   renderNeeds();
   const read = readKept && readKept.read ? readKept.box : null;
   renderChat();
   if (!had) return;
   let next = null;
-  // (closed boxes above it may have gone with it)
-  const at = keys().filter((k) => above.includes(k)).length;
-  if (list === $("needs")) next = row.isConnected ? row : [...list.children].find((x) => x.dataset.key === row.dataset.key) || list.children[at] || list.children[at - 1];
+  if (list === $("needs")) {
+    const all = boxes();
+    const same = row.isConnected ? row : all.find((x) => x.dataset.key === row.dataset.key);
+    // (closed boxes above it may have gone with it)
+    const at = all.filter((x) => above.includes(keyOf(x.it))).length;
+    const near = [...all.slice(at), ...all.slice(0, at).reverse()];
+    next = same || near.find((x) => !x.matches(".gone")) || near[0];
+  }
   if (next) next.tabIndex = -1;
   // (the one being read stays where it is)
   if (next && next === read) next.focus({ preventScroll: true });
-  else goTo(next || (list === $("needs") ? $("needsH") : $("msg")), !!next && (!on || on === box));
+  else goTo(next || (list === $("needs") ? $("needsH") : $("msg")), !!next && !gone);
+  aside = next && gone && !keyed ? keyOf(next.it) : "";
 }
 
 /**
