@@ -300,6 +300,11 @@ async function api(path, opts = {}) {
     reenter();
     throw new SignedOut("signed out");
   }
+  const now = r.headers.get("x-harness-built") || serves;
+  if (now !== serves) {
+    serves = now;
+    renderUpdated();
+  }
   return readAnswer(r, ANSWERS[path.split("?")[0]]);
 }
 
@@ -989,7 +994,42 @@ function setLink(to, why) {
   }
   renderOff();
   renderCard();
+  renderUpdated();
 }
+
+// Harness was replaced while this page was open (an update, another build):
+// the page goes on with the scripts of the files it was served. Which version
+// of them that is stands in its head, and every answer tells which one harness
+// has now (see api). The top bar says it, in the place of what is wrong with
+// the connection and of a live session, which both go first: the bar is as
+// tall with it as without, so nothing moves. The page never reloads by itself.
+const BUILT = document.querySelector('meta[name="built"]')?.content || "";
+let serves = BUILT;
+let updatedAt = Infinity;
+function renderUpdated() {
+  const top = document.querySelector(".top");
+  const on = !!BUILT && serves !== BUILT && link === "ok" && !top.classList.contains("live-on");
+  if (on === top.classList.contains("updated")) return;
+  top.classList.toggle("updated", on);
+  hide($("updatedNote"), !on);
+  // (words written into what is shown are read out, and once: they stay)
+  if (on) put($("updatedSaid"), "harness was updated.");
+  // (a press that began before it was there, or right after, was meant for something else)
+  updatedAt = Infinity;
+  if (on) requestAnimationFrame(() => { updatedAt = Date.now(); });
+}
+// (what is typed comes back after it: see `leaving`; an answer that is on its
+// way is waited for, 3 s at most: the page loaded anew couldn't tell that it
+// was this one's)
+$("updatedBtn").addEventListener("click", () => {
+  if (tooSoon(updatedAt)) return;
+  const until = Date.now() + 3000;
+  const go = () => {
+    if (Date.now() < until && [...answered.values()].some((x) => x.at === Infinity)) setTimeout(go, 50);
+    else location.reload();
+  };
+  go();
+});
 
 /**
  * What is off while harness isn't there. Before anything has loaded the lists
@@ -1383,6 +1423,7 @@ function renderLive() {
   top.classList.toggle("live-on", on);
   top.classList.toggle("refused", !!liveSaid);
   hide($("liveStrip"), !on);
+  renderUpdated();
   if (on) fitLive(top, l);
   if (liveSaid) barSays($("liveLast"), liveSaid);
   else $("liveLast").says = null;

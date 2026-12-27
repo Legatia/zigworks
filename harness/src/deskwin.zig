@@ -270,12 +270,19 @@ pub const Note = struct {
     to: []const u8 = "",
     /// It answers the owner's words.
     answer: bool = false,
+    /// Its first messages arrived, the rest did not.
+    part: bool = false,
     /// The inbox item it is kept as; 0: none. Never sent to the page.
     kept: u64 = 0,
 
     /// "The answer is not delivered to Telegram yet."; "": nothing to say.
     pub fn words(n: Note, a: std.mem.Allocator) ![]const u8 {
         const to = if (n.to.len > 0) try std.fmt.allocPrint(a, " to {s}", .{n.to}) else "";
+        if (n.part) return switch (n.state) {
+            .none => "",
+            .yet => std.fmt.allocPrint(a, "Only the first part is delivered{s} yet.", .{to}),
+            .lost => std.fmt.allocPrint(a, "Only the first part was delivered{s}.", .{to}),
+        };
         return switch (n.state) {
             .none => "",
             .yet => if (n.answer) std.fmt.allocPrint(a, "The answer is not delivered{s} yet.", .{to}) else std.fmt.allocPrint(a, "Not delivered{s} yet.", .{to}),
@@ -477,7 +484,7 @@ pub const History = struct {
     pub const Went = union(enum) {
         /// It did not take it. One harness sends again keeps its note: that
         /// was one more try.
-        lost: struct { to: []const u8, answer: bool },
+        lost: struct { to: []const u8, answer: bool, part: bool = false },
         /// Kept, as inbox item `item` (0: elsewhere); `again`: harness
         /// sends it again.
         kept: struct { item: u64, again: bool },
@@ -499,8 +506,11 @@ pub const History = struct {
             }) continue;
             const was = m.note;
             switch (how) {
+                // (what arrived once has arrived, whatever this try brought)
                 .lost => |l| if (was.kept == 0 and was.state != .yet) {
-                    m.note = .{ .state = .lost, .to = l.to, .answer = l.answer };
+                    m.note = .{ .state = .lost, .to = l.to, .answer = l.answer, .part = was.part or l.part };
+                } else {
+                    m.note.part = was.part or l.part;
                 },
                 .kept => |k| {
                     m.note.state = if (k.again) .yet else .lost;
@@ -512,7 +522,7 @@ pub const History = struct {
                     m.note.kept = 0;
                 },
             }
-            if (m.note.state == was.state and std.mem.eql(u8, m.note.to, was.to)) return null;
+            if (m.note.state == was.state and m.note.part == was.part and std.mem.eql(u8, m.note.to, was.to)) return null;
             return .{ .conv = try a.dupe(u8, c.name), .msg = try copyMsg(a, m.*) };
         };
         return null;
@@ -996,6 +1006,31 @@ test "an_items_message_shows_no_reply_hint_on_the_desk" {
     out.clearRetainingCapacity();
     try msgJson(&out, a, .{ .id = 4, .from = .you, .text = "(Reply with text to answer.)", .at = 1 });
     try t.expectEqualStrings("{\"id\":4,\"from\":\"you\",\"text\":\"(Reply with text to answer.)\",\"at\":1}", out.items);
+}
+
+test "a_note_says_what_of_a_message_arrived" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { Note, []const u8 }{
+        .{ .{ .to = "Telegram", .answer = true, .part = true }, "" },
+        .{ .{ .state = .yet, .to = "Telegram", .answer = true }, "The answer is not delivered to Telegram yet." },
+        .{ .{ .state = .lost, .to = "Telegram", .answer = true }, "The answer was not delivered to Telegram." },
+        .{ .{ .state = .yet, .to = "Telegram", .answer = true, .part = true }, "Only the first part is delivered to Telegram yet." },
+        .{ .{ .state = .lost, .to = "WhatsApp", .part = true }, "Only the first part was delivered to WhatsApp." },
+        .{ .{ .state = .lost, .part = true }, "Only the first part was delivered." },
+    }) |c| try t.expectEqualStrings(c[1], try c[0].words(a));
+    // what arrived has arrived, whatever a later try brings
+    var h: History = .init(t.allocator, t.io);
+    defer h.deinit();
+    const id = try h.add("main", .{ .from = .harness, .text = "A long one.", .at = 100 });
+    const first = (try h.went(a, .{ .id = id }, .{ .lost = .{ .to = "Telegram", .answer = true, .part = true } })).?;
+    try t.expectEqualStrings("Only the first part was delivered to Telegram.", try first.msg.note.words(a));
+    _ = try h.went(a, .{ .id = id }, .{ .kept = .{ .item = 7, .again = true } });
+    try t.expect(try h.went(a, .{ .kept = 7 }, .{ .lost = .{ .to = "Telegram", .answer = true, .part = false } }) == null);
+    try t.expectEqualStrings("Only the first part is delivered to Telegram yet.", try (try h.list(a, "main"))[0].note.words(a));
+    _ = try h.went(a, .{ .kept = 7 }, .through);
+    try t.expectEqualStrings("", try (try h.list(a, "main"))[0].note.words(a));
 }
 
 test "long_replies_speak_two_sentences" {

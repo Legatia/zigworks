@@ -27,6 +27,8 @@ function node(doc, tag) {
     tagName: String(tag || 'div').toUpperCase(), className: '', children: [], parentNode: null, attrs: {}, listeners: {},
     hidden: false, disabled: false, value: '', open: false, text: '',
     style: { setProperty(k, v) { this[k] = v; } }, scrollTop: 0, offsetHeight: 0, getBoundingClientRect() { return doc.placeOf ? doc.placeOf(this) : doc.place; },
+    get firstChild() { return this.children[0] || null; },
+    get lastChild() { return this.children[this.children.length - 1] || null; },
     get textContent() { return this.text + this.children.map((c) => c.textContent).join(''); },
     set textContent(v) { for (const c of this.children) c.parentNode = null; this.children = []; this.text = String(v); },
     classList: {
@@ -82,7 +84,8 @@ function node(doc, tag) {
 // `search`: the page's address after its "?". `more`: what else the script
 // finds (`window`, `sessionStorage`), `frame`, the app in the bar's page,
 // `code`, the script itself where it is no file of its own, and `ready(p)`,
-// what is on the page before the script runs.
+// what is on the page before the script runs. (`p.serves`: the version of its
+// files harness says it has, in the head of every answer.)
 function page(file, hidden = false, answer = () => ({ items: [] }), search = '', { code = '', frame = null, ready = null, ...more } = {}) {
   const p = { fetched: [], posted: [], timers: [], timeouts: [], frames: [], asked: 0, drawn: [], still: false, listeners: {}, hidden, answer, held: false, waiting: [] };
   p.draw = (f) => { p.drawn.push(f); try { f.fn(); } finally { p.drawn.pop(); } };
@@ -145,7 +148,7 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     const status = got && got.status ? got.status : 200;
     // (a plain line, as harness sends one, isn't JSON)
     const body = got && got.status ? got.body : got, text = typeof body === 'string' ? body : JSON.stringify(body);
-    return Promise.resolve({ never: !!(got && got.never), ok: status >= 200 && status < 300, status, json: () => Promise.resolve(JSON.parse(text)), text: () => Promise.resolve(text) });
+    return Promise.resolve({ never: !!(got && got.never), headers: { get: (k) => (k === 'x-harness-built' && p.serves) || null }, ok: status >= 200 && status < 300, status, json: () => Promise.resolve(JSON.parse(text)), text: () => Promise.resolve(text) });
   };
   const ctx = {
     document,
@@ -1718,6 +1721,110 @@ await check('shell.js: signed out, the app is told so; signed in again elsewhere
   }
 });
 
+// an app's page as harness serves it: with the version of harness's files it was served (`built`)
+// (`main`: the page's own part, where it has no app's frame)
+const servedPage = async (built, attrs, main = null) => {
+  const frame = main ? null : frameOf(attrs);
+  const p = await appPage(frame, null, { getComputedStyle: () => ({ lineHeight: '20px' }), ready: (q) => {
+    q.serves = 'one';
+    q.document.currentScript = { getAttribute: (k) => (k === 'data-built' ? built : null) };
+    const find = q.document.querySelector;
+    q.document.querySelector = (sel) => (main && sel === 'body > .under > main' ? (q.ground = node(q.document, 'main')) : find(sel));
+    if (frame) q.ground = frame;
+    else q.el('header').append(node(q.document, 'h1'));
+  } });
+  const read = p.answer;
+  p.version = 3;
+  p.answer = (url, opts) => (url.startsWith('/shell/api/app/') ? { version: p.version } : read(url, opts));
+  return p;
+};
+await check('shell.js: harness replaced while the page is open is said once, over an app\'s new version, and "Reload" waits half a second', async () => {
+  const notes = { 'data-app': 'notes', 'data-version': '3' };
+  for (const [attrs, name] of [[notes, 'an owner\'s app'], [{}, 'Log']]) {
+    const p = await servedPage('one', attrs);
+    await p.poll();
+    await p.poll();
+    await p.poll();
+    eq(p.newer(), '', name + ', the same version:');
+    p.serves = 'two';
+    await p.poll();
+    eq(p.newer(), 'harness was updated.Reload', name + ', another one:');
+    const line = p.el('header').querySelector('.newer'), n = p.fetched.length;
+    p.version = 4;
+    await p.poll();
+    await p.poll();
+    eq(p.newer() + ' ' + p.el('header').querySelectorAll('.newer').length + ' ' + (p.el('header').querySelector('.newer') === line), 'harness was updated.Reload 1 true', name + ', once:');
+    eq(p.fetched.slice(n).join(' '), '/shell/api/inbox /shell/api/inbox', name + ', nothing is asked for it:');
+    eq(!!p.reloaded, false, name + ', the page is never loaded anew by itself:');
+  }
+  const p = await servedPage('one', notes);
+  p.version = 4;
+  await p.poll();
+  eq(p.newer(), 'This app has a new version.Reload', 'the app\'s new version:');
+  p.serves = 'two';
+  await p.poll();
+  eq(p.newer() + ' ' + p.el('header').querySelectorAll('.newer').length, 'harness was updated.Reload 1', 'harness\'s own in its place:');
+  const q = await servedPage('one', notes);
+  q.serves = 'two';
+  await q.poll();
+  const again = q.el('header').querySelector('.newer').querySelector('button');
+  again.click();
+  eq(!!q.reloaded, false, 'a press as it comes:');
+  q.press(again);
+  eq(!!q.reloaded, true, 'and after half a second:');
+  // a page, or a harness, that names no version
+  const none = await servedPage('', notes), old = await servedPage('one', notes);
+  none.serves = 'two';
+  old.serves = '';
+  await none.poll();
+  await old.poll();
+  eq(none.newer() + old.newer(), '', 'no version, nothing to say:');
+  // stopped and started again as another build: signed in again, the page says why it is to be loaded anew
+  for (const attrs of [notes, {}]) {
+    const w = await servedPage('one', attrs);
+    restarted(w, { session: 'new' });
+    w.serves = 'two';
+    await w.poll();
+    eq(w.newer(), 'harness was updated.Reload', 'a new start with other files:');
+  }
+  // at once with the new link, before the list came by it
+  const w = await servedPage('one', notes);
+  restarted(w, { session: 'new' });
+  const read = w.answer;
+  w.answer = (url, opts) => { if (url.startsWith('/s/two/api/inbox')) throw new Error('gone'); return read(url, opts); };
+  w.serves = 'two';
+  await w.poll();
+  eq(w.newer(), 'harness was updated.Reload', 'and no word of an earlier start before it:');
+});
+
+await check('shell.js: the strip at the foot has its room from the app, or from the page\'s own part where there is no app', async () => {
+  for (const main of [false, true]) {
+    const p = await servedPage('one', {}, main);
+    p.document.placeOf = (e) => (e.className === 'newer' ? { top: 768, bottom: 800, height: 32, left: 0, right: 390 } : p.document.place);
+    p.serves = 'two';
+    await p.poll();
+    eq(p.newer() + ' ' + p.ground.style.marginBottom, 'harness was updated.Reload 32px', main ? 'the page\'s own part:' : 'the app:');
+  }
+});
+
+await check('shell.js: "Reload" waits for the reply of an answer that is on its way, three seconds at most', async () => {
+  for (const slow of [false, true]) {
+    const p = await servedPage('one', {});
+    p.serves = 'two';
+    await p.poll();
+    p.held = true;
+    p.toggle().click();
+    p.press(p.parts(p.rows()[0]).buttons[1]);
+    p.press(p.el('header').querySelector('.newer').querySelector('button'));
+    await p.elapse();
+    eq(p.posted.length + ' ' + !!p.reloaded, '1 false', 'on its way:');
+    if (slow) p.later(3000);
+    else await p.release();
+    await p.elapse();
+    eq(!!p.reloaded, true, slow ? 'no reply in three seconds:' : 'the reply is there:');
+  }
+});
+
 await check('shell.js: the app gets its new address also where it was never told "signed out.", and as it asks or is loaded after that', async () => {
   const at = { at: '#run-9', state: { words: '', typed: '', all: false } };
   // the owner signed in again before this page asked (it was out of view)
@@ -3170,6 +3277,10 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'inbox', event: 'open', item: 3, type: 'approval', conversation: 'house-search', rid: 19, title: title + ':' }, 'Item 3 opened: ' + title + ' · type: approval · in House search | Inbox · Run 19'],
     [{ kind: 'inbox', event: 'answered', item: 3, title, answer: 'Allow once', key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: Allow once · from the desk | Inbox'],
     [{ kind: 'inbox', event: 'answered', item: 3, key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered · from the desk · answer: once | Inbox'],
+    // (a kept message, dropped after its first messages arrived)
+    [{ kind: 'inbox', event: 'answered', item: 7, title: 'Not delivered', answer: 'Drop', key: 'drop', via: 'bar', bytes: 4, rest: 4904 }, 'Item 7 answered: Not delivered · answer: Drop · from the desk · only the first part was delivered | Inbox'],
+    [{ kind: 'inbox', event: 'expired', item: 7, title: 'Not delivered', why: null, rest: 4904 }, 'Item 7 expired: Not delivered · only the first part was delivered | Inbox'],
+    [{ kind: 'inbox', event: 'expired', item: 7, title: 'Not delivered', why: null, rest: null }, 'Item 7 expired: Not delivered | Inbox'],
     [{ kind: 'inbox', event: 'answered', item: 5, title, answer: 'Allow once', key: 'once', via: 'whatsapp', bytes: 9 }, 'Item 5 answered: ' + title + ' · answer: Allow once · from WhatsApp | Inbox'],
     [{ kind: 'inbox', event: 'answered', item: 6, title, answer: 'Work', key: 'work', via: 'fallback', bytes: 9 }, 'Item 6 answered: ' + title + ' · answer: Work · by harness, as nobody answered | Inbox'],
     // (an item that harness's end took with it)
@@ -3194,13 +3305,17 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'send', event: 'sent', text: { bytes: 44 }, after: { bytes: 40 }, to: 'main' }, 'Sent: Private, 44 bytes\n· added by harness: Private, 40 bytes | Send'],
     // (a message that didn't get through: what became of it, and the item it is kept as)
     [{ kind: 'send', event: 'kept', text: 'And bring the bowl.', bytes: 19, to: 'family', final: false, implicit: false, delivered: false, message: 0, parts: 0, why: 'ConnectionRefused', item: 12 }, 'Not sent yet: And bring the bowl · why: ConnectionRefused · to: family · item: 12 | Send'],
+    // (its first messages arrived: `rest` is what did not, in bytes)
+    [{ kind: 'send', event: 'kept', text: 'The whole list.', bytes: 9000, to: 'family', delivered: false, message: 5, parts: 1, rest: 4904, why: 'ConnectionRefused', item: 15 }, 'Sent in part: The whole list · why: ConnectionRefused · to: family · item: 15 | Send'],
+    [{ kind: 'send', event: 'failed', text: 'The whole list.', bytes: 9000, to: 'main', delivered: false, message: 5, parts: 2, rest: 808, why: 'the chat is gone', item: 16 }, 'Sent in part: The whole list · why: the chat is gone · item: 16 | Send'],
+    [{ kind: 'send', event: 'sent', text: 'The whole list.', bytes: 9000, to: 'main', delivered: true, message: 5, parts: 3, rest: 0 }, 'Sent: The whole list. | Send'],
     [{ kind: 'send', event: 'failed', text: 'Dinner at 7.', to: 'family', delivered: false, parts: 0, why: 'the chat is gone', item: 13 }, 'Failed: Dinner at 7 · why: the chat is gone · to: family · item: 13 | Send'],
     [{ kind: 'send', event: 'held', text: 'Dinner at 7.', to: 'family', delivered: false, parts: 0, why: '20 posts this hour', item: 14 }, 'Held: Dinner at 7 · why: 20 posts this hour · to: family · item: 14 | Send'],
     [{ kind: 'send', event: 'sent', text: 'Dinner at 7.', to: 'family', delivered: true, item: 13 }, 'Sent: Dinner at 7 · to: family · item: 13 | Send'],
     // (its words arrived, a file of it didn't)
     // in the form harness writes: `files` is one string, and how many of them arrived stands beside it
     // (src/core.zig, the_log_says_how_many_files_of_a_message_arrived)
-    [JSON.parse('{"kind":"send","to":"main","event":"failed","bytes":20,"tag":null,"text":"Here are the quotes.","after":null,"files":"a.pdf, b.pdf, c.pdf","files_sent":1,"files_total":3,"buttons":null,"final":false,"implicit":false,"delivered":false,"message":5,"parts":1,"why":"b.pdf was not delivered (TelegramRefused)","item":null,"changed":null}'), 'Sent with 1 of 3 files: Here are the quotes · why: b.pdf was not delivered (TelegramRefused) · files: a.pdf, b.pdf, c.pdf | Send'],
+    [JSON.parse('{"kind":"send","to":"main","event":"failed","bytes":20,"tag":null,"text":"Here are the quotes.","after":null,"files":"a.pdf, b.pdf, c.pdf","files_sent":1,"files_total":3,"buttons":null,"final":false,"implicit":false,"delivered":false,"message":5,"parts":1,"rest":null,"why":"b.pdf was not delivered (TelegramRefused)","item":null,"changed":null}'), 'Sent with 1 of 3 files: Here are the quotes · why: b.pdf was not delivered (TelegramRefused) · files: a.pdf, b.pdf, c.pdf | Send'],
     [{ kind: 'send', event: 'failed', text: 'Here is the quote.', files: 'b.pdf', files_sent: 0, files_total: 1, to: 'main', delivered: false, message: 5, parts: 1, why: 'b.pdf was not delivered (TelegramRefused)' }, 'Sent without its file: Here is the quote · why: b.pdf was not delivered (TelegramRefused) · files: b.pdf | Send'],
     [{ kind: 'send', event: 'failed', text: 'Here are the quotes.', files: 'a.pdf, b.pdf', files_sent: 0, files_total: 2, to: 'main', delivered: false, message: 5, parts: 1, why: 'a.pdf was not delivered (TelegramRefused)' }, 'Sent without its files: Here are the quotes · why: a.pdf was not delivered (TelegramRefused) · files: a.pdf, b.pdf | Send'],
     [{ kind: 'send', event: 'failed', text: { bytes: 20 }, files: { bytes: 12 }, files_sent: 1, files_total: 2, to: 'diary', delivered: false, message: 5, parts: 1, why: 'b.pdf was not delivered (TelegramRefused)' }, 'Sent with 1 of 2 files: Private, 20 bytes · why: b.pdf was not delivered (TelegramRefused) · files: Private, 12 bytes · to: diary | Send'],
@@ -3264,7 +3379,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 8], ['kept bowl', 1], ['item answered', 5], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 9], ['kept bowl', 1], ['item answered', 6], ['sent in part', 2], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });

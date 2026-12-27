@@ -623,7 +623,9 @@ pub const Server = struct {
     /// `telegram/no-topics` exists). With
     /// `telegram/fail.json` (`{"status":429,"retry_after":1,"count":N}`)
     /// the first N other calls of the server's life answer that error
-    /// instead, and are not recorded.
+    /// instead, and are not recorded; with `"after":M` the N after the
+    /// first M (a long text's second message), and with `"in":TEXT` only
+    /// calls with TEXT in their body count.
     fn telegram(s: *Server, a: std.mem.Allocator, req: *std.http.Server.Request, route: []const u8, body: []const u8) !void {
         const slash = std.mem.indexOfScalarPos(u8, route, 1, '/') orelse return json(req, .not_found, "{\"ok\":false}");
         const method = route[slash + 1 ..];
@@ -642,10 +644,13 @@ pub const Server = struct {
                 waited += 50;
             }
         }
-        if (s.readScript(a, &.{ "telegram", "fail.json" })) |script| {
+        if (s.readScript(a, &.{ "telegram", "fail.json" })) |script| fails: {
             const v = jv.parse(a, script);
+            if (jv.str(jv.get(v, "in"))) |x| if (std.mem.indexOf(u8, body, x) == null) break :fails;
             const count = jv.int(jv.get(v, "count")) orelse 1;
-            if (s.tg_failed.fetchAdd(1, .acq_rel) < count) {
+            const after = jv.int(jv.get(v, "after")) orelse 0;
+            const nth = s.tg_failed.fetchAdd(1, .acq_rel);
+            if (nth >= after and nth < after + count) {
                 const st = jv.int(jv.get(v, "status")) orelse 500;
                 const status: std.http.Status = @fromBackingInt(@as(u10, @intCast(st)));
                 const out = if (jv.int(jv.get(v, "retry_after"))) |r|
@@ -722,14 +727,16 @@ pub const Server = struct {
     /// its body (`{"target":…,"key":…,"wamid":…,"body":{…}}`). With
     /// `whatsapp/fail.json` (`{"status":400,"code":131047,"count":N}`) the
     /// first N calls of the server's life answer that error instead, and are
-    /// not recorded.
+    /// not recorded; with `"after":M` the N after the first M.
     fn whatsapp(s: *Server, a: std.mem.Allocator, req: *std.http.Server.Request, method: std.http.Method, route: []const u8, body: []const u8, key: []const u8) !void {
         if (method != .POST or !std.mem.endsWith(u8, route, "/messages"))
             return json(req, .bad_request, "{\"error\":{\"message\":\"Unsupported request\",\"type\":\"GraphMethodException\",\"code\":100}}");
         if (s.readScript(a, &.{ "whatsapp", "fail.json" })) |script| {
             const v = jv.parse(a, script);
             const count = jv.int(jv.get(v, "count")) orelse 1;
-            if (s.wa_failed.fetchAdd(1, .acq_rel) < count) {
+            const after = jv.int(jv.get(v, "after")) orelse 0;
+            const nth = s.wa_failed.fetchAdd(1, .acq_rel);
+            if (nth >= after and nth < after + count) {
                 const st = jv.int(jv.get(v, "status")) orelse 400;
                 const code = jv.int(jv.get(v, "code")) orelse 100;
                 return json(req, @fromBackingInt(@as(u10, @intCast(st))), try std.fmt.allocPrint(a, "{{\"error\":{{\"message\":\"scripted\",\"type\":\"OAuthException\",\"code\":{d}}}}}", .{code}));

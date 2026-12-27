@@ -194,7 +194,11 @@ held down presses once, a choice or a link. Another item that comes or goes
 behind the one shown takes no press away; where it moves the choices, the
 press gives nothing and the line under them says "The answers moved. Press
 again." A live session's line names its app and its end,
-and opens the desk, where it is stopped. The item's title is shown whole
+and opens the desk, where it is stopped. When harness was updated while the
+window was open, the window loads its new page by itself, but only when it has
+nothing open: no item, no answer on its way, no reply or outcome still to
+read. Otherwise the line says "harness was updated." with "Reload", and the
+window loads the page once the item is closed. The item's title is shown whole
 (one harness cut goes on in the text under it, as on the desk),
 and without one its kind stands there ("Approval"); its text, and the
 draft an answer would send, show eight lines and scroll in themselves past

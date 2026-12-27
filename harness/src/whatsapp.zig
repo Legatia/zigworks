@@ -973,16 +973,24 @@ pub const Bridge = struct {
     /// `text` to number `n` in messages of at most 4,096 bytes; nothing
     /// past its window (error.OutsideWindow).
     pub fn sendText(b: *Bridge, n: u64, text: []const u8) !Sent {
+        return b.sendTextTold(n, text, null);
+    }
+
+    /// `sendText`; `got`: how much of it arrived (`core.Place.got`).
+    fn sendTextTold(b: *Bridge, n: u64, text: []const u8, got: ?*telegram.Arrived) !Sent {
         if (b.stopping.load(.acquire)) return b.notSent(error.Stopping);
         if (!b.windowOpen(n)) return b.notSent(error.OutsideWindow);
         var arena: std.heap.ArenaAllocator = .init(b.gpa);
         defer arena.deinit();
         const a = arena.allocator();
         var sent: Sent = .{};
-        for (try telegram.split(a, if (text.len > 0) try util.validUtf8(a, text) else "(empty)", max_text)) |part| {
+        const words = if (text.len > 0) try util.validUtf8(a, text) else "(empty)";
+        for (try telegram.split(a, words, max_text)) |part| {
             const id = b.api.text(a, n, part) catch |e| return b.notSent(e);
             if (sent.count == 0) sent.first = msgId(id);
             sent.count += 1;
+            // (bytes of no text put right count elsewhere)
+            if (got) |g| if (words.ptr == text.ptr) g.note(msgId(id), part.len);
         }
         return sent;
     }
@@ -995,6 +1003,11 @@ pub const Bridge = struct {
     /// choices are /inbox's Show buttons, which don't); null when it
     /// didn't go.
     pub fn sendButtons(b: *Bridge, n: u64, text_in: []const u8, bs: []const [2][]const u8) ?i64 {
+        return b.sendButtonsTold(n, text_in, bs, null);
+    }
+
+    /// `sendButtons`; `got`: how much of the text arrived without them.
+    fn sendButtonsTold(b: *Bridge, n: u64, text_in: []const u8, bs: []const [2][]const u8, got: ?*telegram.Arrived) ?i64 {
         if (b.stopping.load(.acquire)) {
             _ = b.notSent(error.Stopping) catch {};
             return null;
@@ -1010,10 +1023,11 @@ pub const Bridge = struct {
         const f = fit(a, bs) catch return null;
         const parts = lastPart(text, max_body);
         if (parts.head.len > 0) for (telegram.split(a, parts.head, max_text) catch return null) |part| {
-            _ = b.api.text(a, n, part) catch |e| {
+            const id = b.api.text(a, n, part) catch |e| {
                 _ = b.notSent(e) catch {};
                 return null;
             };
+            if (got) |g| if (text.ptr == text_in.ptr) g.note(msgId(id), part.len);
         };
         if (!f.list) {
             const id = b.api.buttons(a, n, parts.tail, f.items) catch |e| {
@@ -1070,26 +1084,26 @@ pub const Bridge = struct {
 
     fn send(ctx: *anyopaque, place: Place, text: []const u8) anyerror!Sent {
         const b = of(ctx);
-        if (numberOf(place.chat)) |n| return b.sendText(n, text);
+        if (numberOf(place.chat)) |n| return b.sendTextTold(n, text, place.got);
         return b.inner.send(b.inner.ctx, place, text);
     }
 
     fn rich(ctx: *anyopaque, place: Place, text: []const u8, ents: []const telegram.Entity) anyerror!Sent {
         const b = of(ctx);
         // WhatsApp gets the words (a link's address is in them or lost)
-        if (numberOf(place.chat)) |n| return b.sendText(n, text);
+        if (numberOf(place.chat)) |n| return b.sendTextTold(n, text, place.got);
         return b.inner.rich.?(b.inner.ctx, place, text, ents);
     }
 
     fn buttons(ctx: *anyopaque, place: Place, text: []const u8, bs: []const [2][]const u8) ?i64 {
         const b = of(ctx);
-        if (numberOf(place.chat)) |n| return b.sendButtons(n, text, bs);
+        if (numberOf(place.chat)) |n| return b.sendButtonsTold(n, text, bs, place.got);
         return b.inner.buttons(b.inner.ctx, place, text, bs);
     }
 
     fn buttonsRich(ctx: *anyopaque, place: Place, text: []const u8, ents: []const telegram.Entity, bs: []const [2][]const u8) ?i64 {
         const b = of(ctx);
-        if (numberOf(place.chat)) |n| return b.sendButtons(n, text, bs);
+        if (numberOf(place.chat)) |n| return b.sendButtonsTold(n, text, bs, place.got);
         return b.inner.buttons_rich.?(b.inner.ctx, place, text, ents, bs);
     }
 
@@ -1684,6 +1698,49 @@ test "whatsapp_a_long_reply_is_split_at_4096" {
     try t.expect(std.mem.endsWith(u8, whole.items, "line 399 of a long answer\nend of it"));
 }
 
+test "whatsapp_a_long_reply_that_broke_off_is_finished_without_the_part_that_arrived" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    var reply: std.ArrayList(u8) = .empty;
+    for (0..400) |i| try reply.print(f.a, "line {d} of a long answer\\n", .{i});
+    try f.e.script(1, try std.fmt.allocPrint(f.a, "{{\"content\":[{{\"type\":\"text\",\"text\":\"{s}end of it\"}}],\"stop_reason\":\"end_turn\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":3}}}}", .{reply.items}));
+    // its first message arrives, the second doesn't
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "whatsapp/fail.json", .data = "{\"status\":500,\"after\":1,\"count\":1}" });
+    try f.text(owner_a, "tell me everything");
+    var waited: u32 = 0;
+    const id = while (waited < 10_000) : (waited += 20) {
+        {
+            f.core.inbox.mutex.lockUncancelable(t.io);
+            defer f.core.inbox.mutex.unlock(t.io);
+            if (f.core.inbox.items.items.len > 0) {
+                const p = f.core.inbox.items.items[0].post.?;
+                try t.expect(p.rest.len > 0 and p.rest.len < p.text.len);
+                break f.core.inbox.items.items[0].id;
+            }
+        }
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    } else return error.TestTimedOut;
+    try t.expectEqual(1, (try f.lines(owner_a, "\"type\":\"text\"")).len);
+    // after a restart it is on the desk, with Telegram off too, and is sent
+    // all the same
+    try f.restart();
+    try t.expectEqual(core_mod.Core.Took.taken, f.core.answerItem(id, "again", null, .bar));
+    try f.waitOut("end of it");
+    var whole: std.ArrayList(u8) = .empty;
+    for (try f.lines(owner_a, "\"type\":\"text\"")) |l| try whole.appendSlice(f.a, jv.str(jv.at(jv.parse(f.a, l).?, &.{ "body", "text", "body" })).?);
+    try t.expectEqualStrings(try std.fmt.allocPrint(f.a, "{s}end of it", .{try std.mem.replaceOwned(u8, f.a, reply.items, "\\n", "\n")}), whole.items);
+    // a question whose words arrived in part before its buttons failed
+    const long = try f.a.alloc(u8, max_body + 100);
+    @memset(long, 'x');
+    const calls = f.e.server.wa_failed.load(.acquire);
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "whatsapp/fail.json", .data = try std.fmt.allocPrint(f.a, "{{\"status\":500,\"after\":{d},\"count\":1}}", .{calls + 1}) });
+    var got: telegram.Arrived = .{};
+    try t.expect(f.bridge.sendButtonsTold(owner_a, long, &.{.{ "Yes", "i9-0123456789abcdef:once" }}, &got) == null);
+    try t.expectEqual(1, got.count);
+    try t.expect(got.bytes > 0 and got.bytes < long.len);
+}
+
 test "whatsapp_past_the_window_posts_and_questions_go_to_main" {
     var f: Fix = undefined;
     try f.init("");
@@ -1907,6 +1964,13 @@ test "whatsapp_a_question_with_more_than_ten_choices_sends_them_all" {
     }
     try t.expectEqual(12, rows);
     for (1..13) |i| try t.expect(std.mem.indexOf(u8, try outbox(&f.e), try std.fmt.allocPrint(f.a, "\"id\":\"s{d}\"", .{i})) != null);
+    // the second list refused: the first has arrived, so the question has
+    // too, and its caller sends none of it again
+    const calls = f.e.server.wa_failed.load(.acquire);
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "whatsapp/fail.json", .data = try std.fmt.allocPrint(f.a, "{{\"status\":500,\"after\":{d},\"count\":1}}", .{calls + 1}) });
+    try t.expect(f.bridge.sendButtons(owner_a, "Once more:", &many) != null);
+    try t.expectEqual(1, (try f.lines(owner_a, "Once more:")).len);
+    try t.expectEqual(ls.len + 1, (try f.lines(owner_a, "\"type\":\"list\"")).len);
 }
 
 test "whatsapp_a_member_joins_with_a_code_and_gets_a_shared_conversation" {

@@ -56,6 +56,7 @@ async function api(path, opts = {}) {
     throw new NoAnswer(AWAY);
   }
   if (r.status === 401) throw new SignedOut("signed out");
+  learn(r);
   try {
     text = await r.text();
   } catch (_) {
@@ -69,6 +70,19 @@ async function api(path, opts = {}) {
   const plain = (r.headers.get("content-type") || "").startsWith("text/plain") && /^[^<\n]{1,300}\.$/.test(text);
   const own = body && typeof body.error === "string" ? body.error : plain ? text : "";
   throw Object.assign(new Error((!r.ok && own) || "It didn't work" + (r.ok ? "." : " (" + r.status + ").")), { own: !r.ok && !!own });
+}
+
+// The version of harness's own files: what this page is from, and what
+// harness serves now, as its last answer named it (desk.js has the same).
+const BUILT = document.querySelector('meta[name="built"]').content;
+let serves = BUILT;
+const updated = () => !!BUILT && !!serves && serves !== BUILT;
+function learn(r) {
+  const now = r.headers.get("x-harness-built");
+  if (!now || now === serves) return;
+  serves = now;
+  // (an answer that brings no news draws nothing by itself)
+  setTimeout(render);
 }
 
 const post = (path, data) => api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
@@ -160,8 +174,10 @@ function lineNow(st) {
 let offBefore = false;
 let liveTimer = 0;
 function render() {
+  if (going) return;
   // (the box first: the line says what waits behind it)
   renderNeed();
+  if (renew()) return;
   const st = stateNow();
   document.body.dataset.state = st;
   const name = $("name");
@@ -170,9 +186,12 @@ function render() {
   // a long name is cut short: whole on hover (and only then: no tooltip repeats what is on screen)
   name.title = name.scrollWidth > name.clientWidth ? bidi.line(who(), "name") : "";
   $("state").textContent = S.out ? "Signed out" : S.lost ? "Not connected" : labels[st];
-  const text = lineNow(st);
+  // (what can't wait goes first: no connection, urgent items behind the one in the box, the way to a live session)
+  const news = updated() && S.loaded && st !== "lost" && st !== "live" && !(st === "urgent" && behind());
+  const text = news ? UPDATED + " Reload" : lineNow(st);
   const line = $("line");
-  sayLine(line, text, st === "live" || S.out);
+  if (news) sayUpdated(line);
+  else sayLine(line, text, st === "live" || S.out);
   line.hidden = !text;
   line.classList.toggle("urg", st === "urgent" && behind());
   // (harness isn't answering: in the error's colour, and whole)
@@ -193,10 +212,57 @@ function render() {
 /** The names in the line that someone gave (the live session's app, the run's label): each runs its own way. */
 const named = () => [S.live && S.live.app, S.runs && S.runs[0] && S.runs[0].label];
 
+// Harness was replaced while the window was open. With nothing to lose the
+// window takes the new page itself: nothing is typed in it, so nothing in the
+// box, no answer on its way, nothing to read and no press under way. Else the
+// line says it, with "Reload" beside it.
+const UPDATED = "harness was updated.";
+let going = false;
+let updatedAt = 0;
+function renew() {
+  if (!updated() || !S.loaded || S.out || S.lost) return false;
+  if (!$("need").hidden || !$("said").hidden || answering || hold || outcomes.size) return false;
+  if (pressing.size) {
+    setTimeout(render, 700);
+    return false;
+  }
+  // (once for a version: a page that comes back as it was says it instead)
+  try {
+    if (sessionStorage.getItem("float.renewed") === serves) return false;
+    sessionStorage.setItem("float.renewed", serves);
+  } catch (_) {
+    return false;
+  }
+  going = true;
+  location.reload();
+  return true;
+}
+
+/** What "Reload" does: an answer that is on its way is waited for, until `until`. */
+function loadAnew(until) {
+  if (answering && Date.now() < until) setTimeout(() => loadAnew(until), 50);
+  else location.reload();
+}
+
+function sayUpdated(line) {
+  if (line.classList.contains("upd")) return;
+  const had = line.contains(document.activeElement);
+  line.classList.remove("live");
+  line.classList.add("upd");
+  line.textContent = UPDATED + " ";
+  // (a press that was meant for what stood there does nothing)
+  updatedAt = Infinity;
+  whenShown();
+  line.append(link("reload", "", "Reload", (e) => { if (!early(e, updatedAt)) loadAnew(Date.now() + 3000); }));
+  if (had) focusOn($("face"));
+}
+
 /** The line's words. A live session's are pressed to open the desk, where it is stopped. */
 function sayLine(line, text, live) {
+  const was = line.classList.contains("upd");
+  line.classList.remove("upd");
   const b = line.querySelector("button");
-  if (live && b) {
+  if (live && b && !was) {
     if (b.textContent === text) return;
     b.firstChild.textContent = text;
     bidi.text(b.firstChild, "label", named());
@@ -257,6 +323,7 @@ function nowShown() {
   toShow = false;
   const now = Date.now();
   if (endedAt === Infinity) endedAt = now;
+  if (updatedAt === Infinity) updatedAt = now;
   if (movedAt === Infinity) movedAt = now;
   if (drawnAt !== Infinity) return;
   drawnAt = now;
@@ -276,6 +343,10 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return;
   if (Date.now() - endedAt < 500) {
     endedAt = Infinity;
+    whenShown();
+  }
+  if (Date.now() - updatedAt < 500) {
+    updatedAt = Infinity;
     whenShown();
   }
   if (fresh()) settle();
@@ -1038,6 +1109,8 @@ function endSaid() {
   else {
     $("said").hidden = true;
     fitHeight();
+    // (it was all that kept the window from the new page)
+    if (updated()) render();
   }
 }
 
