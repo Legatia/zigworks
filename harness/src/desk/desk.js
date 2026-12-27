@@ -149,7 +149,8 @@ addEventListener("keyup", (e) => {
  * nothing is scrolled for it: what is under the hand stays there. From the
  * keyboard `e` comes into view, and every row of answers that moves by it is
  * held as any other that moves (heldRows). So does the item that is `next`
- * after one was answered, with the pointer too, unless that is on something else.
+ * after one was answered, with the pointer too, unless that is on something
+ * else, or was on another item already (letGo).
  */
 function goTo(e, next) {
   e.focus({ preventScroll: true });
@@ -1777,6 +1778,9 @@ function letGo(box) {
   delete row.dataset.hold;
   // (the focus is on what was pressed: it must not be carried over to an answer of the box made anew)
   if (had) document.activeElement.blur();
+  // (the hand that has gone on to another item is on that one: it isn't moved away under it)
+  const hand = pointerAt && document.elementFromPoint(pointerAt[0], pointerAt[1]);
+  const on = hand && hand.closest(".item");
   renderNeeds();
   const read = readKept && readKept.read ? readKept.box : null;
   renderChat();
@@ -1788,7 +1792,7 @@ function letGo(box) {
   if (next) next.tabIndex = -1;
   // (the one being read stays where it is)
   if (next && next === read) next.focus({ preventScroll: true });
-  else goTo(next || (list === $("needs") ? $("needsH") : $("msg")), !!next);
+  else goTo(next || (list === $("needs") ? $("needsH") : $("msg")), !!next && (!on || on === box));
 }
 
 /**

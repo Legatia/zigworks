@@ -128,6 +128,8 @@ first half second there either.
 When an open item is answered or withdrawn, here or anywhere else, the one
 you are reading under it keeps its place in the window. Where the list has
 become too short for that, it stands at the top of what you see of the list.
+Answered with the mouse, the next one comes into view; with the pointer
+already on another item nothing moves.
 A press that was on its way to the item that went does nothing to what lies
 in its place now (another item, a conversation, an app) for half a second.
 
