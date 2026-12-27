@@ -944,6 +944,10 @@ under `harness-vVERSION`.
   list and on its own page after the next start, also in a page left open
   meanwhile; it had no end there. Its line names the `/restore` that puts the
   files back, and which folders differ from the snapshot of before the run.
+- In the bar over an app and in the Inbox an answer at the foot of a long list
+  takes the first press wherever it looks ready. Just over the foot a press
+  said "The answer wasn't in view." while the whole answer was to be seen. One
+  that is cut by more than that is dimmed until you scroll on.
 
 ### Times
 

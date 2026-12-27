@@ -409,6 +409,39 @@ await check('shell.js: a text is read by what the reader scrolls over, not by wh
   eq(p.posted.length, 1, 'POSTs:');
 });
 
+await check('shell.js: at the foot of the list an answer looks ready where a press on it is taken, and only there; the letters under the fade aren\'t read', async () => {
+  // the list is 600 px high and fades over its last 40: of an answer 44 px high, half is in sight down to 22 px over the middle of the fade
+  const at = async (top) => {
+    const p = await bar([approval(31), approval(32)], () => ({ took: 'open', said: 'Not now.' }), true);
+    drawnAt(p, [[[0, 20], [[20, 1000]], [1040, 1084]], [[1500, 1520], [[1520, 1540]], [1560, 1604]]]);
+    p.toggle().click();
+    p.later(600);
+    for (const y of [200, 400, 500, 560]) p.scroll(y);
+    p.later(600);
+    const [once, deny] = p.parts(p.rows()[0]).buttons;
+    p.scroll(1040 - top);
+    p.later(600);
+    const look = [once, deny].map((x) => (p.off(x) ? 'off' : x.classList.contains('far') ? 'far' : 'ready')).join(' ');
+    p.document.scrolled = [];
+    once.click();
+    await p.settle();
+    return look + ', ' + (p.posted.length ? 'sent' : p.parts(p.rows()[0]).note.textContent + (p.document.scrolled[0] === once ? ' Brought into view.' : ''));
+  };
+  for (const top of [400, 516, 536, 556, 558]) eq(await at(top), 'ready ready, sent', 'its head at ' + top + ' of 600:');
+  for (const top of [559, 570, 590]) eq(await at(top), "far ready, The answer wasn't in view. Brought into view.", 'its head at ' + top + ' of 600:');
+  // the last line of its text: under the fade, wherever in it, it isn't read
+  const read = async (y) => {
+    const p = await bar([approval(33), approval(34)], () => ({ took: 'open', said: 'Not now.' }), true);
+    drawnAt(p, [[[0, 20], [[20, 1000]], [1010, 1054]], [[1500, 1520], [[1520, 1540]], [1560, 1604]]]);
+    p.toggle().click();
+    p.later(600);
+    for (const v of [100, 200, 300, y]) p.scroll(v);
+    p.later(600);
+    return p.off(p.parts(p.rows()[0]).buttons[0]) ? 'not read' : 'read';
+  };
+  eq([await read(405), await read(425), await read(436), await read(441)].join(', '), 'not read, not read, not read, read', 'its last line 5, 25, 36 and 41 px over the foot:');
+});
+
 await check('shell.js: what allows something is taken once the first and the last line of each text were in view, and while it is in view itself', async () => {
   const items = () => [approval(11, { draft: 'Dear Mr Nowak,\nno.' }), approval(12, { choices: [...approval(12).choices, { key: 'cancel', label: 'Cancel it' }] })];
   const p = await bar(items(), () => ({ took: 'open', said: 'Not now.' }), true);

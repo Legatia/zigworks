@@ -233,6 +233,7 @@
   // would take much of the little that is in view.)
   function fade() {
     bar.classList.toggle("more", bar.clientHeight >= 160 && bar.scrollTop + bar.clientHeight < bar.scrollHeight - 2);
+    every(nears);
   }
 
   // A box is new, was made again, or went and those under it moved up, or
@@ -325,8 +326,10 @@
 
   // What is in view of the list, from its head to its foot: not what lies
   // outside the window, under the line at the page's foot or under the
-  // list's fade (shell.css: 40 px, above the strip where there is one).
-  function view() {
+  // list's fade (shell.css: 40 px, above the strip where there is one). For
+  // an `answer` the upper half of the fade, which covers less than half of
+  // what lies under it, is in view; letters there aren't read.
+  function view(answer) {
     var r = bar.getBoundingClientRect();
     // (a page zoomed with two fingers shows a part of its window, sideways too)
     var v = window.visualViewport || { offsetTop: 0, offsetLeft: 0, height: window.innerHeight, width: window.innerWidth };
@@ -334,14 +337,14 @@
     var off = bar.classList.contains("off");
     var line = strip();
     if (line) foot = Math.min(foot, topOf(line));
-    if (bar.classList.contains("more")) foot = Math.min(foot, r.bottom - (off ? 72 : 40));
+    if (bar.classList.contains("more")) foot = Math.min(foot, r.bottom - (off ? 72 : 40) + (answer ? 20 : 0));
     return { head: Math.max(r.top, v.offsetTop), foot: foot, left: Math.max(r.left, v.offsetLeft), right: Math.min(r.right, v.offsetLeft + v.width) };
   }
   // Whether `part` of what has the place `r` is in view: of what is taller or
   // wider than the room there is, that much of the room. (A letter may have
   // no width of its own: an accent.)
-  function inView(r, part) {
-    var v = view();
+  function inView(r, part, answer) {
+    var v = view(answer);
     var high = upright(r, v);
     var broad = Math.min(r.right - r.left, v.right - v.left);
     var wide = Math.min(r.right, v.right) - Math.max(r.left, v.left);
@@ -353,6 +356,17 @@
     var tall = Math.min(r.bottom - r.top, v.foot - v.head);
     var high = Math.min(r.bottom, v.foot) - Math.max(r.top, v.head);
     return tall <= 0 || high < 1 ? 0 : high / tall;
+  }
+
+  // Whether an answer that allows something is itself in sight, at least half
+  // of it: only then is a press on it taken, and only then does it look so.
+  function near(x) {
+    return inView(x.getBoundingClientRect(), 0.5, true);
+  }
+  function nears(b) {
+    b.allows.forEach(function (x) {
+      x.classList.toggle("far", !sent(b) && !bar.hidden && !near(x));
+    });
   }
 
   // One of the item's texts: its `words` as they stand in the page's `nodes`
@@ -466,6 +480,7 @@
       // (what the browser has just scrolled isn't the reader's)
       shown();
       if (!bar.hidden && !document.hidden) every(reads);
+      every(nears);
     });
   }
   function reads(b) {
@@ -808,7 +823,7 @@
       });
       if (hit && !sent(b) && !away() && p.at - Math.max(moved, rolled.at, b.since) >= 500) p.item = b;
       b.allows.forEach(function (x) {
-        if (x.contains(e.target)) p.hid = !inView(x.getBoundingClientRect(), 0.5);
+        if (x.contains(e.target)) p.hid = !near(x);
       });
     });
     return p;
@@ -1239,6 +1254,7 @@
       else c.removeAttribute("title");
       c.classList.toggle("pressed", over && c === b.pressed);
     });
+    nears(b);
   }
 
   // Returns where the focus goes that was in it: to the box that takes its
@@ -1386,15 +1402,15 @@
     // the press began too (a key or a screen reader presses it where it isn't:
     // it is brought there)
     if (b.allows.indexOf(pressed) >= 0) {
-      var near = inView(pressed.getBoundingClientRect(), 0.5) && !atWork(e).some(function (p) {
+      var seen = near(pressed) && !atWork(e).some(function (p) {
         return p.hid;
       });
-      if (!near || !b.read) say(b, b.read ? OUT : UNSEEN, false);
-      if (!near) {
+      if (!seen || !b.read) say(b, b.read ? OUT : UNSEEN, false);
+      if (!seen) {
         bring(pressed);
         pause(b);
       }
-      if (!near || !b.read) return;
+      if (!seen || !b.read) return;
     }
     b.busy = true;
     b.unsure = false;
@@ -1845,6 +1861,10 @@
     if (line) line.classList.toggle("in", wide);
     if (wide && line.offsetHeight > 44) line.classList.remove("in");
     bar.classList.toggle("off", !!strip());
+    // (the strip takes from what is in sight of the list)
+    requestAnimationFrame(function () {
+      every(nears);
+    });
     lies();
     if (!newer) return;
     var room = "";

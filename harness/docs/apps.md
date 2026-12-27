@@ -38,8 +38,11 @@ urgent ones first, then the oldest, each whole and none folded: its text,
 and the draft an answer would send, with its choices and a text box where
 the item takes text. An answer that allows something is taken only once the
 item's title, its text and its draft have been in view from the first line to
-the last, and while the answer itself is; "Show all" leads to the lines
-not seen yet. "Deny" and its like answer at once. The list never opens by
+the last, and while the answer itself is, at least half of it; "Show all"
+leads to the lines not seen yet. Where the list fades over its last 40 px,
+a line isn't read, while an answer still counts in the upper half of the
+fade. An answer lower than that is dimmed as one that is off; a press on it
+brings it into view. "Deny" and its like answer at once. The list never opens by
 itself and pushes nothing, so the app keeps its place. Escape closes it
 and keeps the words; a press in the app doesn't close it while a field
 holds text. The keyboard goes to the app only by a press on it or with
