@@ -153,6 +153,9 @@ pub const Restored = struct {
     deleted: []const []const u8,
     /// Files that could not be written or deleted, and why.
     failed: []const Failed,
+    /// One of `failed` isn't as it was all the same: what stood in its place
+    /// is gone, or it was begun.
+    begun: bool = false,
     /// Files there now that the snapshot had left out (a `skip` pattern of
     /// then, a file too big then): they stay.
     left_out: usize = 0,
@@ -168,7 +171,7 @@ pub const UndoFolder = struct {
     /// The folder as the store names it (`/`, `notes`).
     name: []const u8,
     /// The snapshot taken before it wrote (restoring it takes the undo
-    /// back); 0: none, nothing was put back.
+    /// back); 0: nothing was put back, or begun.
     snapshot: u64 = 0,
     /// The files put back (old content, made again, or removed), from the
     /// workspace (`notes/a.md`).
@@ -250,6 +253,8 @@ pub const Undone = struct {
     already: usize = 0,
     /// An undo before this one put some of it back, or all.
     partly: bool = false,
+    /// One did, and a restore since brought the run's changes again.
+    once: bool = false,
 };
 
 /// The files that go with a database file: SQLite's write-ahead log, its
@@ -296,6 +301,19 @@ pub fn sourceFor(arena: std.mem.Allocator, io: Io, s: *const Store, workspace: [
         .base = rel,
         .skip = if (f) |fs| try skipsFor(fs.*, arena, rel) else &.{},
     };
+}
+
+/// Whether `folder`, which `sourceFor` took for one outside the workspace,
+/// is a link in it that leads to nothing. For the owner alone: it tells what
+/// is there outside.
+pub fn leadsNowhere(arena: std.mem.Allocator, io: Io, workspace: []const u8, folder: []const u8) bool {
+    var parts = std.mem.tokenizeAny(u8, folder, "/\\");
+    while (parts.next()) |p| if (std.mem.eql(u8, p, "..")) return false;
+    if (std.fs.path.isAbsolute(folder)) return false;
+    const abs = std.fs.path.join(arena, &.{ workspace, native(arena, folder) catch return false }) catch return false;
+    if (!isLink(io, abs)) return false;
+    _ = Io.Dir.cwd().statFile(io, abs, .{}) catch |e| return e == error.FileNotFound;
+    return false;
 }
 
 /// The store's folder name for `name`: the first 16 hex digits of its
@@ -752,7 +770,7 @@ pub const Store = struct {
             res.refused = try cantMake(arena, e);
             return res;
         };
-        res.snapshot = first.id;
+        var begun = false;
         var undone: std.ArrayList([]const u8) = .empty;
         var removed: std.ArrayList([]const u8) = .empty;
         var failed: std.ArrayList(Failed) = .empty;
@@ -775,7 +793,7 @@ pub const Store = struct {
                 try left.append(arena, try shownPath(arena, base, w.path));
                 continue;
             }
-            s.writeBack(arena, root, file) catch |e| {
+            s.writeBack(arena, root, file, &begun) catch |e| {
                 try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = whyNot(e) });
                 continue;
             };
@@ -785,6 +803,7 @@ pub const Store = struct {
         res.undone = try sorted(arena, undone.items);
         res.removed = try sorted(arena, removed.items);
         res.failed = failed.items;
+        if (undone.items.len > 0 or begun) res.snapshot = first.id;
         return res;
     }
 
@@ -1200,6 +1219,7 @@ pub const Store = struct {
         var written: std.ArrayList([]const u8) = .empty;
         var deleted: std.ArrayList([]const u8) = .empty;
         var failed: std.ArrayList(Failed) = .empty;
+        var begun = false;
         // what `id` has no place for goes first, so a file can become a folder
         var looks: Looks = .{};
         for (deletes.items) |p| {
@@ -1223,7 +1243,7 @@ pub const Store = struct {
                     continue;
                 },
             };
-            s.writeBack(arena, src.path, f) catch |e| {
+            s.writeBack(arena, src.path, f, &begun) catch |e| {
                 try failed.append(arena, .{ .path = f.path, .why = whyNot(e) });
                 continue;
             };
@@ -1231,7 +1251,7 @@ pub const Store = struct {
         }
         const stays = try keptList(arena, &kept);
         s.logLine(.{ .event = "restore", .folder = src.name, .id = id, .before_id = first.id, .written = written.items.len, .deleted = deleted.items.len, .left = keptFiles(stays), .going = if (going.len > 0) going else null });
-        return .{ .before_id = first.id, .written = try sorted(arena, written.items), .deleted = try sorted(arena, deleted.items), .failed = failed.items, .left_out = left_out, .kept = stays };
+        return .{ .before_id = first.id, .written = try sorted(arena, written.items), .deleted = try sorted(arena, deleted.items), .failed = failed.items, .begun = begun, .left_out = left_out, .kept = stays };
     }
 
     const There = enum { none, same, other };
@@ -1533,20 +1553,28 @@ pub const Store = struct {
         try Io.Dir.cwd().deleteFile(s.io, abs);
     }
 
-    /// Writes file `f` of a snapshot back under `root`.
-    fn writeBack(s: *Store, arena: std.mem.Allocator, root: []const u8, f: File) !void {
+    /// Writes file `f` of a snapshot back under `root`. Nothing there is
+    /// touched before the kept copy is open; `begun`: something was, whether
+    /// all of it came to its end or not.
+    fn writeBack(s: *Store, arena: std.mem.Allocator, root: []const u8, f: File, begun: *bool) !void {
+        var in = Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, f.sha), .{}) catch |e| return if (e == error.FileNotFound) error.NotKept else e;
+        defer in.close(s.io);
         try s.checkWay(arena, root, f.path, true);
         const abs = try std.fs.path.join(arena, &.{ root, try native(arena, f.path) });
         // a link where the file was is replaced by the file; a folder there
         // only when no file is in it
         if (Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false })) |st| switch (st.kind) {
             .file => {},
-            .sym_link => try Io.Dir.cwd().deleteFile(s.io, abs),
-            .directory => try s.deleteEmpty(arena, abs),
+            .sym_link => {
+                try Io.Dir.cwd().deleteFile(s.io, abs);
+                begun.* = true;
+            },
+            .directory => {
+                try s.deleteEmpty(arena, abs);
+                begun.* = true;
+            },
             else => return error.NotAFile,
         } else |e| if (e != error.FileNotFound) return e;
-        var in = Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, f.sha), .{}) catch |e| return if (e == error.FileNotFound) error.NotKept else e;
-        defer in.close(s.io);
         // in place where it exists, so it keeps what it was given
         var out = Io.Dir.cwd().createFile(s.io, abs, .{ .exclusive = true, .read = true }) catch |e| switch (e) {
             error.PathAlreadyExists => try Io.Dir.cwd().openFile(s.io, abs, .{ .mode = .read_write, .follow_symlinks = false, .allow_directory = false }),
@@ -1554,6 +1582,7 @@ pub const Store = struct {
         };
         defer out.close(s.io);
         if ((try out.stat(s.io)).kind != .file) return error.NotAFile;
+        begun.* = true;
         try out.setLength(s.io, 0);
         var buf: [64 * 1024]u8 = undefined;
         while (true) {
@@ -2824,6 +2853,82 @@ test "undo_where_a_file_became_a_folder_or_a_folder_a_file" {
     try t.expectEqualStrings("a file", try f.get("notes"));
     try t.expectEqualStrings("1", try f.get("plans/one.md"));
     try t.expectEqualStrings("2", try f.get("plans/deep/two.md"));
+}
+
+test "a_file_whose_kept_copy_is_gone_costs_nothing_that_stands_in_its_place" {
+    // an empty folder there, or a link
+    for ([_]bool{ false, true }) |link| {
+        if (link and !posix) continue;
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        try f.put("e.md", "the plan");
+        try f.put("g.md", "1");
+        const before = try runSnap(&f, .before, 41, 0);
+        try f.tmp.dir.deleteFile(t.io, "src/e.md");
+        if (link) try f.tmp.dir.symLink(t.io, "g.md", "src/e.md", .{}) else try f.tmp.dir.createDirPath(t.io, "src/e.md");
+        _ = try runSnap(&f, .after, 41, 0);
+        const object = try keptAt(&f, "the plan");
+        try Io.Dir.cwd().deleteFile(t.io, object);
+        // no undo and no restore takes it away before the copy is open, and
+        // there is nothing to take back
+        const u = try f.store.undo(a, 41, f.root, null);
+        try t.expectEqual(0, u.folders[0].undone.len);
+        try t.expectEqual(0, u.folders[0].snapshot);
+        const r = try f.store.restore(a, f.source(), before.id, .{});
+        try t.expectEqual(1, r.failed.len);
+        try t.expectEqualStrings("e.md", r.failed[0].path);
+        try t.expectEqualStrings("its kept copy is gone", r.failed[0].why);
+        try t.expectEqual(0, r.written.len + r.deleted.len);
+        try t.expect(!r.begun);
+        const st = try f.tmp.dir.statFile(t.io, "src/e.md", .{ .follow_symlinks = false });
+        try t.expectEqual(@as(Io.File.Kind, if (link) .sym_link else .directory), st.kind);
+        // one that is there and can't be read: what stood there is gone by
+        // then, so there is a way back
+        if (!posix) continue;
+        try Io.Dir.cwd().createDirPath(t.io, object);
+        const half = try f.store.restore(a, f.source(), before.id, .{});
+        try t.expectEqual(1, half.failed.len);
+        try t.expectEqual(0, half.written.len + half.deleted.len);
+        try t.expect(half.begun);
+        try t.expectEqualStrings("", try f.get("e.md"));
+    }
+}
+
+test "an_undo_that_broke_off_in_a_file_has_a_way_back_and_one_that_wrote_nothing_has_none" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "the plan");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("a.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    const object = try keptAt(&f, "the plan");
+    try Io.Dir.cwd().deleteFile(t.io, object);
+    const none = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(1, none.failed.len);
+    try t.expectEqual(0, none.undone.len);
+    try t.expectEqual(0, none.snapshot);
+    try t.expectEqualStrings("the run's", try f.get("a.md"));
+    if (!posix) return;
+    // it is there and can't be read: the file is empty by then
+    try Io.Dir.cwd().createDirPath(t.io, object);
+    const half = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(1, half.failed.len);
+    try t.expectEqual(0, half.undone.len);
+    try t.expectEqualStrings("", try f.get("a.md"));
+    try t.expect(half.snapshot > 0);
+    _ = try f.store.restore(a, f.source(), half.snapshot, .{});
+    try t.expectEqualStrings("the run's", try f.get("a.md"));
+}
+
+/// Where the store keeps the text `data`.
+fn keptAt(f: *Fx, data: []const u8) ![]const u8 {
+    var sum: [32]u8 = undefined;
+    Sha256.hash(data, &sum, .{});
+    return f.store.objectPath(f.arena.allocator(), std.fmt.bytesToHex(sum, .lower));
 }
 
 /// The name of the folder a drive is mounted at, in `testPlace`; "" for none.

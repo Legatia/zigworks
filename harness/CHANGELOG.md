@@ -193,8 +193,8 @@ under `harness-vVERSION`.
 - "Nothing more of run 41 was undone." says "more" only where some of it was
   undone before.
 - Undo says "notes/e is a link now; not undone." of a file a run put a symbolic
-  link in the place of, with the `/restore` that puts it back, no longer
-  "changed since".
+  link in the place of, with the `/restore` that puts the whole folder back, no
+  longer "changed since".
 - `/undo` of a run harness was killed in says "Not known what run 42 changed: no
   snapshot was taken after it." where its folders were found as before it, as
   the log does, with the `/restore` that puts them back. It said that the run

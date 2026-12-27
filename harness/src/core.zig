@@ -7223,6 +7223,8 @@ pub const Core = struct {
             // (none of its snapshots may be left)
             if (w.whole) res.found = true;
             if (w.whole and res.already == 0) res.already = 1;
+        } else {
+            res.once = true;
         };
         if (log) |*l| try c.readCut(a, rid, &res, l);
         if (res.folders.len > 0) _ = c.snaps.prune(a, c.folderRoles()) catch {};
@@ -22966,7 +22968,7 @@ pub const Core = struct {
     fn snapSource(c: *Core, a: std.mem.Allocator, folder: []const u8) !SnapSource {
         const src = snapshots_mod.sourceFor(a, c.io, &c.snaps, c.workspace, c.folderRoles(), folder) catch |e| return .{ .say = switch (e) {
             error.NoSuchEnv => try std.fmt.allocPrint(a, "No environment {s}.", .{folder["env:".len..]}),
-            error.OutsideWorkspace => try std.fmt.allocPrint(a, "{s} is outside the workspace.", .{folder}),
+            error.OutsideWorkspace => try std.fmt.allocPrint(a, "{s} is {s}.", .{ folder, if (snapshots_mod.leadsNowhere(a, c.io, c.workspace, folder)) "a link that leads nowhere" else "outside the workspace" }),
             else => try std.fmt.allocPrint(a, "Can't read {s}: {s}.", .{ folder, snapshots_mod.whyNot(e) }),
         } };
         return .{ .src = src };
@@ -23110,7 +23112,7 @@ pub const Core = struct {
             try undo_mod.asItIs(&out, a, r.kept);
         }
         if (r.left_out > 0) try out.print(a, " {d} file{s} the snapshot had left out stay{s}.", .{ r.left_out, if (r.left_out == 1) "" else "s", if (r.left_out == 1) "s" else "" });
-        if (r.written.len + r.deleted.len > 0) try out.print(a, " /restore {s} {d} undoes it.", .{ src.name, r.before_id });
+        if (r.written.len + r.deleted.len > 0 or r.begun) try out.print(a, " /restore {s} {d} undoes it.", .{ src.name, r.before_id });
         if (log) |*l| try out.appendSlice(a, try l.snaps.goingText(going));
         return out.items;
     }
@@ -36258,6 +36260,77 @@ test "nothing_more_of_a_run_was_undone_only_where_some_of_it_was" {
     try at.write(&f, notes, "b.md", "x");
     try expectHas(try f.core.command(a, "/undo 41"), "Undid run 41: removed notes/b.md.\nnotes/c.md changed since; left as it is.");
     try t.expectEqualStrings("Nothing more of run 41 was undone.\nnotes/c.md changed since; left as it is.", try f.core.command(a, "/undo 41"));
+}
+
+test "a_run_undone_once_and_restored_says_so_where_nothing_is_undone_now" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const n1 = try std.fs.path.join(a, &.{ notes, "n1.md" });
+    try runInNotes(&f, notes, 41, &.{.{ "n1.md", "one" }}); // 1, 2
+    try t.expectEqualStrings("Undid run 41: removed notes/n1.md.\n/restore notes 3 takes the undo back.", try f.core.command(a, "/undo 41"));
+    try expectHas(try f.core.command(a, "/restore notes 3"), "Restored notes to 3: wrote n1.md.");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = n1, .data = "mine" });
+    for (0..2) |n| {
+        if (n > 0) try reopenAlone(&f, null);
+        try t.expectEqualStrings("Nothing of run 41 was undone now; an undo of it before was taken back.\nnotes/n1.md changed since; left as it is.", try f.core.command(a, "/undo 41"));
+    }
+    // as the run left it again, it is undone as at first
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = n1, .data = "one" });
+    try expectHas(try f.core.command(a, "/undo 41"), "Undid run 41: removed notes/n1.md.");
+    try t.expect(!isIn(&f, notes, "n1.md"));
+}
+
+test "an_undo_or_a_restore_that_changed_nothing_offers_no_way_back" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try runInNotes(&f, notes, 41, &.{.{ "old.md", "the run's" }}); // 1, 2
+    // the kept copy of "old" is gone
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash("old", &sum, .{});
+    const sha = std.fmt.bytesToHex(sum, .lower);
+    const object = try std.fs.path.join(a, &.{ f.core.paths.snapshots, "objects", sha[0..2], &sha });
+    try Io.Dir.cwd().deleteFile(t.io, object);
+    try t.expectEqualStrings("Nothing of run 41 was undone.\nNot put back: notes/old.md (its kept copy is gone).", try f.core.command(a, "/undo 41"));
+    try t.expectEqualStrings("Restored notes to 1: nothing was written. Not put back: old.md (its kept copy is gone).", try f.core.command(a, "/restore notes 1"));
+    const old = try std.fs.path.join(a, &.{ notes, "old.md" });
+    try t.expectEqualStrings("the run's", try Io.Dir.cwd().readFileAlloc(t.io, old, a, .unlimited));
+    if (builtin.os.tag == .windows) return;
+    // one that broke off in a file does: it is there and can't be read
+    try Io.Dir.cwd().createDirPath(t.io, object);
+    const said = try f.core.command(a, "/restore notes 1");
+    try expectHas(said, "Restored notes to 1: nothing was written. Not put back: old.md (");
+    try expectHas(said, " undoes it.");
+    const way = said[std.mem.indexOf(u8, said, "/restore notes ") orelse return error.TestUnexpectedResult .. std.mem.indexOf(u8, said, " undoes it.").?];
+    try t.expectEqualStrings("", try Io.Dir.cwd().readFileAlloc(t.io, old, a, .unlimited));
+    try expectHas(try f.core.command(a, way), ": wrote old.md.");
+    try t.expectEqualStrings("the run's", try Io.Dir.cwd().readFileAlloc(t.io, old, a, .unlimited));
+}
+
+test "a_folder_that_is_a_link_to_nothing_is_not_said_to_be_outside" {
+    if (builtin.os.tag == .windows) return;
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try runInNotes(&f, notes, 41, &.{.{ "a.md", "x" }});
+    const cwd = Io.Dir.cwd();
+    try cwd.deleteTree(t.io, notes);
+    try cwd.symLink(t.io, "../nowhere", notes, .{});
+    for ([_][]const u8{ "/restore notes 1", "/snapshot notes" }) |x| try t.expectEqualStrings("notes is a link that leads nowhere.", try f.core.command(a, x));
+    // one that leads to a folder out there, and a path that goes out
+    const out = try std.fs.path.join(a, &.{ f.home, "elsewhere" });
+    try cwd.createDirPath(t.io, out);
+    try cwd.deleteFile(t.io, notes);
+    try cwd.symLink(t.io, out, notes, .{ .is_directory = true });
+    try t.expectEqualStrings("notes is outside the workspace.", try f.core.command(a, "/restore notes 1"));
+    for ([_][]const u8{ "/restore ../nowhere 1", "/snapshot ../nowhere" }) |x| try t.expectEqualStrings("../nowhere is outside the workspace.", try f.core.command(a, x));
 }
 
 /// folders.ini as `text`, applied, and the workspace's `notes` with one

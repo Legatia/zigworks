@@ -150,7 +150,7 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
             return out.items;
         }
         return std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{rid});
-    } else try out.print(a, "Nothing{s} of run {d} was undone.", .{ if (res.partly) " more" else "", rid });
+    } else try out.print(a, "Nothing{s} of run {d} was undone{s}.", .{ if (res.partly) " more" else "", rid, if (res.once) " now; an undo of it before was taken back" else "" });
     if (left.items.len > 0 and shared) {
         const n = left.items.len;
         try out.print(a, "\n{d} file{s} changed since; left as {s}.", .{ n, plural(n), if (n == 1) "it is" else "they are" });
@@ -159,7 +159,11 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
         try names(&out, a, left.items);
         try out.appendSlice(a, if (left.items.len == 1) " changed since; left as it is." else " changed since; left as they are.");
     }
-    for (res.folders) |uf| try linksSaid(&out, a, uf, shared);
+    // the ways back that take the whole folder
+    var n_ways: usize = 0;
+    for (res.folders) |uf| if (try linksSaid(&out, a, uf, shared)) {
+        n_ways += 1;
+    };
     if (kept.items.len > 0 and shared) {
         var n: usize = 0;
         for (kept.items) |k| n += k.files;
@@ -173,7 +177,6 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
     } else if (failed.items.len > 0) try out.print(a, "\nNot put back: {s}.", .{failed.items});
     for (res.folders) |uf| if (uf.refused) |why| try out.print(a, "\n{s}: not undone, {s}.", .{ shown(uf.name), why });
     for (res.pruned) |p| try out.print(a, "\n{s}: too old to undo, its snapshots were pruned.", .{shown(p)});
-    var n_ways: usize = 0;
     for (res.cut) |x| {
         try out.print(a, "\n{s}: can't be undone, {s}.", .{ shown(x.name), try cutWhy(a, x.why) });
         const at = x.way orelse continue;
@@ -296,8 +299,9 @@ pub fn maybe(a: std.mem.Allocator, list: []const snapshots.Maybe) ![]const u8 {
 
 /// The files of folder `uf` the run left links in the place of, and the way
 /// back of those a `/restore` writes: not what lay in a folder that is a
-/// link now.
-fn linksSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, uf: snapshots.UndoFolder, shared: bool) !void {
+/// link now. Whether it named that way.
+fn linksSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, uf: snapshots.UndoFolder, shared: bool) !bool {
+    var way = false;
     for ([_]bool{ true, false }) |file| {
         var list: std.ArrayList([]const u8) = .empty;
         for (uf.links) |x| if (x.file == file) try list.append(a, x.path);
@@ -309,8 +313,12 @@ fn linksSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, uf: snapshots.UndoFo
             try folderNames(out, a, &.{uf.name});
         } else try names(out, a, list.items);
         try out.appendSlice(a, if (n == 1) " is a link now; not undone." else " are links now; not undone.");
-        if (file) try out.print(a, " /restore {s} {d} puts {s} back.", .{ uf.name, uf.before, if (shared) (if (n == 1) "it" else "them") else if (n == 1) "the file" else "the files" });
+        if (!file) continue;
+        try out.append(a, ' ');
+        try wayBack(out, a, uf.name, uf.before, "");
+        way = true;
     }
+    return way;
 }
 
 fn refusedAny(res: snapshots.Undone) bool {
@@ -548,15 +556,18 @@ test "a_file_that_is_a_link_now_is_named_with_its_way_back" {
     defer arena.deinit();
     const a = arena.allocator();
     const one: snapshots.UndoFolder = .{ .name = "notes", .before = 7, .links = &.{.{ .path = "notes/e", .file = true }} };
+    // all of the folder goes back, not the file alone
+    const back = "/restore notes 7 puts the whole folder back as it was before the run.\nEverything changed there since goes back too; files made since are deleted.";
     try t.expectEqual(.rest, did(.{ .found = true, .folders = &.{one} }));
-    try t.expectEqualStrings("Nothing of run 41 was undone.\nnotes/e is a link now; not undone. /restore notes 7 puts the file back.", try outcome(a, 41, .{ .found = true, .folders = &.{one} }, true));
-    try t.expectEqualStrings("Nothing of run 41 was undone.\n1 file in notes/ is a link now; not undone. /restore notes 7 puts it back.", try outcomeFor(a, 41, .{ .found = true, .folders = &.{one} }, true, true));
+    try t.expectEqualStrings("Nothing of run 41 was undone.\nnotes/e is a link now; not undone. " ++ back, try outcome(a, 41, .{ .found = true, .folders = &.{one} }, true));
+    try t.expectEqualStrings("Nothing of run 41 was undone.\n1 file in notes/ is a link now; not undone. " ++ back, try outcomeFor(a, 41, .{ .found = true, .folders = &.{one} }, true, true));
     // what lies behind a linked folder no /restore writes
     const more: snapshots.UndoFolder = .{ .name = "/", .before = 3, .snapshot = 9, .undone = &.{"a"}, .links = &.{ .{ .path = "d", .file = false }, .{ .path = "e", .file = true }, .{ .path = "f", .file = true } } };
     try t.expectEqualStrings(
         \\Undid run 41: put back a.
-        \\e and f are links now; not undone. /restore / 3 puts the files back.
+        \\e and f are links now; not undone. /restore / 3 puts the whole workspace back as it was before the run.
         \\d is a link now; not undone.
+        \\Everything changed there since goes back too; files made since are deleted.
         \\/restore / 9 takes the undo back.
     , try outcome(a, 41, .{ .found = true, .folders = &.{more} }, true));
 }
