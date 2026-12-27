@@ -8869,6 +8869,28 @@ pub const Core = struct {
         return std.fmt.allocPrint(a, "{s} (withheld)", .{w.word}) catch "(withheld)";
     }
 
+    /// The owner's words `text` as the desk's chat keeps them: `/answer 14
+    /// (withheld)` for an answer to a question that asks for a secret, taken
+    /// or not. So too while one waits and no item has the number, or none
+    /// comes first. (Such an answer on the item's card stands nowhere.)
+    fn withoutSecret(c: *Core, a: std.mem.Allocator, text: []const u8) []const u8 {
+        const w = util.splitWord(text);
+        if (w.rest.len == 0 or !std.mem.eql(u8, c.commandWord(a, w.word), "/answer")) return text;
+        const to = util.splitWord(w.rest);
+        const id = std.fmt.parseInt(u64, to.word, 10) catch null;
+        if (id != null and to.rest.len == 0) return text;
+        const secret = secret: {
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            if (id) |n| if (c.inbox.find(n)) |it| break :secret it.asksSecret();
+            for (c.inbox.items.items) |it| if (it.status == .open and it.asksSecret()) break :secret true;
+            break :secret false;
+        };
+        if (!secret) return text;
+        if (id == null) return "/answer (withheld)";
+        return std.fmt.allocPrint(a, "/answer {s} (withheld)", .{to.word}) catch "/answer (withheld)";
+    }
+
     /// `/inbox`: a line per open item, oldest first, each with a Show
     /// button that posts it again here (the oldest 20, R9); posted here,
     /// so the reply is empty, unless nothing waits.
@@ -23990,8 +24012,11 @@ pub const Core = struct {
     /// terminal): into the desk's history, and its feed.
     fn deskOwner(c: *Core, conv: []const u8, text_in: []const u8, via: []const u8) void {
         words_via = "";
-        const text = std.mem.trim(u8, text_in, " \t\r\n");
-        if (text.len == 0 or !c.deskShows(conv)) return;
+        const sent = std.mem.trim(u8, text_in, " \t\r\n");
+        if (sent.len == 0 or !c.deskShows(conv)) return;
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const text = c.withoutSecret(arena.allocator(), sent);
         _ = c.deskRecord(conv, .{ .from = .you, .text = text, .at = c.now(), .via = via }) catch return;
         words_via = if (text[0] == '/') "" else via;
     }
@@ -62011,6 +62036,35 @@ test "words_answered_by_command_to_a_private_question_or_one_for_a_secret_are_in
     try t.expectEqual(6, f.core.inbox.find(4).?.hidden.?.answer.?.bytes);
     // (the one for a password was read at once: only its size)
     try t.expectEqual(6, f.core.inbox.find(2).?.hidden.?.answer.?.bytes);
+}
+
+test "desk_alone_an_answer_by_command_to_a_question_for_a_secret_stands_without_its_words" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const from = f.core.desk_feed.last();
+    try t.expectEqual(1, try openQuestion(&f, "main", "Which colour?"));
+    try deskSends(&f, "main", "/answer 1 green");
+    try t.expectEqual(2, try openQuestion(&f, "main", "What is the password of the router?"));
+    // a slip of the number while it waits
+    try deskSends(&f, "main", "/answer 33 wordsA");
+    try deskSends(&f, "main", "/answer wordsB of mine");
+    // typed on the desk, then once more in the terminal, when it has its answer
+    try deskSends(&f, "main", "/Answer\n2\nwordsC of mine");
+    try f.core.handleTextIn("main", "/answer 2 wordsD");
+    // none waits now
+    try deskSends(&f, "main", "/answer 44 blue");
+    const h = try deskHistory(&f, "main");
+    for ([_][]const u8{ "/answer 1 green", "/answer 33 (withheld)", "/answer (withheld)", "/answer 2 (withheld)", "/answer 44 blue" }) |x| {
+        try expectHas(h, try std.fmt.allocPrint(a, "\"from\":\"you\",\"text\":\"{s}\"", .{x}));
+    }
+    const fed = try deskwin.sinceJson(a, try f.core.desk_feed.since(a, from, 0, null));
+    try expectHas(fed, "/answer 2 (withheld)");
+    for ([_][]const u8{ "wordsA", "wordsB", "wordsC", "wordsD" }) |x| {
+        try expectNot(h, x);
+        try expectNot(fed, x);
+    }
 }
 
 /// `text` sent from `conv`'s message field, naming no item.

@@ -443,7 +443,8 @@ under `harness-vVERSION`.
 - An answer sent with `/answer N` stays out of the log, and out of the
   desk's "You, on the desk: …" in Telegram, where the conversation or the
   item is private or the item asks for a password or a code, and where the
-  number is missing or no item has it.
+  number is missing or no item has it. The desk's chat shows "/answer 14
+  (withheld)" too for a password or a code.
 - A password or a code an agent asks you for is given to that agent and not
   written down: the log, the Inbox, the conversation's file and summaries say
   "(withheld)" for it, and `state/inbox` keeps only its size. All had the
