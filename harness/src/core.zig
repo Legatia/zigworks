@@ -13080,7 +13080,7 @@ pub const Core = struct {
         // its definition as it is now; the settings checked at start and on
         // /reload that there is one
         const def = (try c.defs.get(a, tk.agent)) orelse {
-            try c.log.write(.task, false, .{ .name = tk.name, .event = "not run", .why = "its agent is not defined", .agent = tk.agent });
+            try c.log.write(.task, false, .{ .name = tk.name, .event = if (goal != null) "goal run failed" else "not run", .why = "its agent is not defined", .agent = tk.agent });
             if (goal) |g| {
                 g.fail("its agent is not defined");
                 return .done;
@@ -13140,7 +13140,8 @@ pub const Core = struct {
         run.context_note = c.contextNote(a, tk.to) catch "";
         var conv: agent.Conversation = .init(c.gpa);
         defer conv.deinit();
-        try c.log.write(.task, false, .{ .name = tk.name, .event = "start" });
+        try c.log.write(.task, false, .{ .name = tk.name, .event = if (goal != null) "goal run started" else "start" });
+        const over = overOf(goal != null);
         const res = try agent.turn(&run, &conv, tk.do);
         defer agent.freeResult(&run, res);
         if (res.stopped) return if (!res.replied and c.stoppedSays(&run)) c.taskMessage(&run, tk, keep, try std.fmt.allocPrint(a, "[{s}] Stopped.", .{tk.name})) else .done;
@@ -13149,7 +13150,7 @@ pub const Core = struct {
             // a goal pauses in its own state, and says so itself
             if (goal) |g| {
                 g.budget = true;
-                try c.log.write(.task, false, .{ .name = tk.name, .event = "paused", .why = why });
+                try c.log.write(.task, false, .{ .name = tk.name, .event = "goal run failed", .why = why });
                 return .done;
             }
             {
@@ -13172,23 +13173,29 @@ pub const Core = struct {
             }
             // NOTHING, with nothing skipped: no post at all
             if (c.shapeReply(a, &out, &sched, res.text) == null) {
-                try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = false, .why = "the answer was NOTHING" });
+                try c.log.write(.task, false, .{ .name = tk.name, .event = over, .sent = false, .why = "the answer was NOTHING" });
                 return .done;
             }
             const got = try agent.postReplyWith(&run, a, res.text, res.cutLine());
             if (got.refused) |why| {
-                try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = false, .why = why });
+                try c.log.write(.task, false, .{ .name = tk.name, .event = over, .sent = false, .why = why });
                 c.say(try std.fmt.allocPrint(a, "The answer of {s} {s} was not posted: {s}.", .{ kind, tk.name, why }));
                 return .done;
             }
         }
         // how its reply went, a final send's or harness's post of its text
         switch (sched.outcome) {
-            .sent => try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = true }),
-            .silent => try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = false, .why = "the answer was NOTHING" }),
-            else => try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = false, .why = sched.why }),
+            .sent => try c.log.write(.task, false, .{ .name = tk.name, .event = over, .sent = true }),
+            .silent => try c.log.write(.task, false, .{ .name = tk.name, .event = over, .sent = false, .why = "the answer was NOTHING" }),
+            else => try c.log.write(.task, false, .{ .name = tk.name, .event = over, .sent = false, .why = sched.why }),
         }
         return if (sched.outcome == .kept) .undelivered else .done;
+    }
+
+    /// The log's word for a run that is over: a goal's isn't a schedule's,
+    /// and `goal done` is a goal that is reached (the goal tool's `done`).
+    fn overOf(goals: bool) []const u8 {
+        return if (goals) "goal run done" else "done";
     }
 
     /// A schedule's `say`: its line, `[NAME] ` in front, posted to its
@@ -15091,12 +15098,13 @@ pub const Core = struct {
     /// a delivery item when it did not get through.
     fn taskMessage(c: *Core, run: *agent.Run, tk: config.Task, keep: ?Keep, msg: []const u8) !Outcome {
         const where = if (c.isShared(tk.to)) "main" else tk.to;
+        const over = overOf(std.mem.startsWith(u8, run.who.by, "goal:"));
         c.sendRunEnd(run, where, msg) catch |e| {
-            try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = false, .why = whyUndelivered(e) });
+            try c.log.write(.task, false, .{ .name = tk.name, .event = over, .sent = false, .why = whyUndelivered(e) });
             c.keepRunEnd(run, where, msg, keep, e);
             return if (worthRetry(e)) .undelivered else .done;
         };
-        try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = true });
+        try c.log.write(.task, false, .{ .name = tk.name, .event = over, .sent = true });
         return .done;
     }
 
@@ -21064,7 +21072,7 @@ pub const Core = struct {
                 for (butler.all) |r| if (c.workflowText(a, r.name()) != null) {
                     on += 1;
                 };
-                c.sayIn(conv, try std.fmt.allocPrint(a, "That's all the routines: {d} on. /workflows lists them; /setup routines offers the others again.", .{on}));
+                c.sayIn(conv, if (on == 0) "No routine is on. /setup routines offers them again." else try std.fmt.allocPrint(a, "That's all the routines: {d} on. /workflows lists them; /setup routines offers the others again.", .{on}));
                 return;
             };
             const name = list[0..nl];
@@ -26883,7 +26891,15 @@ const InstRun = struct {
     /// `newItem`, ringing in quiet hours when `ring`.
     fn newItemHow(r: *InstRun, n: inbox_mod.New, ring: bool) !u64 {
         r.c.withdrawWorkflowItems(r.id, "a later item took its place");
-        return r.c.addItemHow(n, ring);
+        var mine = n;
+        mine.by_hand = r.byHand();
+        return r.c.addItemHow(mine, ring);
+    }
+
+    /// The owner started it (`/workflow start`, its phrase, a button): its
+    /// steps' runs and items say so. The gate goes by `by`, as before.
+    fn byHand(r: *const InstRun) bool {
+        return std.mem.eql(u8, r.st.by, "owner");
     }
 
     /// It ends (`done`, `failed` with no item, `stopped`): written,
@@ -27619,6 +27635,7 @@ const InstRun = struct {
     /// `to`; the gate's questions go through `asker` to the inbox.
     fn stepRun(r: *InstRun, client: *model.Client, s: workflows.Step, ask: *WfAsker) agent.Run {
         var run = r.c.runIn(client, r.label(s.name), .{ .by = r.by(s.name), .agent = "" }, r.w.to, r.flag);
+        run.who.by_hand = r.byHand();
         // the outside text the instance's steps have passed on
         run.start_marks = r.st.outside;
         // where its commands run, unless a pin says
@@ -27727,6 +27744,7 @@ const InstRun = struct {
         r.c.register(r.flag, def.name);
         defer r.c.unregister(r.flag);
         var run = r.c.runIn(&client, r.label(s.name), .{ .by = r.by(s.name), .agent = def.name }, r.w.to, r.flag);
+        run.who.by_hand = r.byHand();
         run.useDefinition(def);
         if (s.env.len > 0) run.step_env = s.env;
         run.holds_place = true;
@@ -38567,6 +38585,42 @@ test "a_clean_goal_run_adds_a_fitting_trigger_under_standing_and_one_that_read_a
     try f.rec.waitFor("[seed] Skipped (needs approval): Change a trigger (trigger): add news");
     try t.expect(f.core.findTrigger("news") == null);
     try t.expectEqual(1, f.rec.count("under your standing permission"));
+}
+
+test "a_goals_run_that_ends_and_a_goal_that_is_reached_are_two_lines_in_the_log" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try setGoals(&f, "[garden]\ngoal = Plan the garden.\nevery = 1d\n");
+    const line = struct {
+        fn count(x: *Fix, event: []const u8) !usize {
+            const a = x.e.arena.allocator();
+            return std.mem.count(u8, try logText(x), try std.fmt.allocPrint(a, "\"kind\":\"task\",\"name\":\"garden\",\"event\":\"{s}\"", .{event}));
+        }
+    }.count;
+    // a run ends, and the goal goes on
+    try f.e.script(1, model.textReply("Beds first."));
+    try runGoal(&f, "garden");
+    try t.expectEqual(1, try line(&f, "goal run started"));
+    try t.expectEqual(1, try line(&f, "goal run done"));
+    try t.expectEqual(0, try line(&f, "goal done"));
+    // nothing to say, and a reply that ended on an error: runs that are over
+    try f.e.script(2, model.textReply("NOTHING"));
+    try runGoal(&f, "garden");
+    try f.e.script(3, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"no\"}}");
+    try runGoal(&f, "garden");
+    try t.expectEqual(3, try line(&f, "goal run done"));
+    try t.expectEqual(0, try line(&f, "goal done"));
+    // a run says that the goal is reached: that is another line, before its end
+    try f.e.script(4, model.toolReply("d1", "goal", "{\"action\":\"done\",\"name\":\"garden\",\"text\":\"The plan is written.\"}"));
+    try f.e.script(5, model.textReply("NOTHING"));
+    try runGoal(&f, "garden");
+    try t.expectEqual(1, try line(&f, "goal done"));
+    try t.expectEqual(4, try line(&f, "goal run started"));
+    try t.expectEqual(4, try line(&f, "goal run done"));
+    // never a schedule's words
+    try t.expectEqual(0, try line(&f, "start"));
+    try t.expectEqual(0, try line(&f, "done"));
 }
 
 test "a_goals_note_and_done_are_its_own_runs_or_the_owners_and_bounded" {
@@ -52708,7 +52762,8 @@ test "setup_offers_the_evening_and_the_butler" {
     // then topics: Keep everything in main
     try f.rec.waitFor("BUTTONS Topics: House, Travel, Errands, Mail and diary, and Work");
     try f.press("later");
-    try f.rec.waitFor("That's all the routines: 0 on.");
+    try f.rec.waitFor("No routine is on. /setup routines offers them again.");
+    try t.expectEqual(0, f.rec.count("That's all the routines"));
 }
 
 test "the_butler_preset_asks_how_to_address_you_once" {
@@ -62538,6 +62593,36 @@ test "what_a_run_by_hand_leaves_open_is_the_owners" {
     waitIdle(f.core);
     try expectHas(appCall(&f, "inbox", .GET, "inbox", "", "").body, "\"by\":\"schedule:watch\"");
 }
+test "a_workflow_the_owner_started_is_said_to_be_started_by_the_owner" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try writeTriggers(&f, "[early]\nevery = 5m\nstart = workflow boiler\n");
+    // (not due by itself while this goes)
+    f.core.markRan("task:early", f.core.now());
+    try setWorkflow(&f, "boiler", "workflow boiler\nstart owner, schedule:early\nstep look\ndo:\n  Look at the boiler.\nstep ask\napprove Is it warm?\n");
+    try f.e.script(1, model.textReply("It hums."));
+    try t.expectEqualStrings("Started boiler#1.", try f.core.command(a, "/workflow start boiler"));
+    runWorkflows(&f);
+    // the Log's list, its run and its lines; the question it leaves open
+    const mine = appCall(&f, "log", .GET, "log/runs", "", "").body;
+    try expectHas(mine, "\"by\":\"owner\"");
+    try expectNot(mine, "\"by\":\"workflow:boiler/look\"");
+    try expectHas(appCall(&f, "inbox", .GET, "inbox", "", "").body, "\"by\":\"owner\"");
+    try expectNot(appCall(&f, "inbox", .GET, "inbox", "", "").body, "\"by\":\"workflow:boiler/ask\"");
+    // what the gate and a permission go by stays
+    try expectHas(try logText(&f), "\"by\":\"workflow:boiler/look\"");
+    try expectHas(fileText(&f, f.core.paths.inbox), "\"by\":\"workflow:boiler/ask\"");
+    // started by a schedule it is the workflow's, as before
+    _ = try f.core.command(a, "/workflow stop boiler#1");
+    try f.e.script(2, model.textReply("It hums again."));
+    try t.expect(try f.core.startInstance(a, "boiler", .{ .at = f.core.now(), .by = "schedule:early", .input = "" }) == .started);
+    runWorkflows(&f);
+    try expectHas(appCall(&f, "log", .GET, "log/runs", "", "").body, "\"by\":\"workflow:boiler/look\"");
+    try expectHas(appCall(&f, "inbox", .GET, "inbox", "", "").body, "\"by\":\"workflow:boiler/ask\"");
+}
+
 test "a_cases_run_is_called_by_the_case" {
     var f: Fix = undefined;
     try f.init("", "", "");

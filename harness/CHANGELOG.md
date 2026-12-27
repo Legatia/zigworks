@@ -346,6 +346,13 @@ under `harness-vVERSION`.
 - A question after a case's or a job's note names it: "This run read outside
   text first: the case “Boiler”." or "the report of job 3". It said "job" for
   both.
+- The Log says "Goal run started: garden" and "Goal run done: garden" of a
+  goal's run, which read "Schedule started" and "Schedule done". "Goal done:
+  garden" stays for a goal that is reached.
+- A workflow you started is "started by you" in the Log, on its questions
+  and in Needs you, where it read "started by the workflow “boiler”".
+- `/setup routines` with every offer left ends with "No routine is on."
+  It said "That's all the routines: 0 on."
 - A card of a routine, of `/setup` or of `/upkeep` says its name or its
   question once: "Leaving" over "When everyone has gone out, ...", where it
   had "Leaving: when everyone has gone out, ..." under it. "Reply with it"

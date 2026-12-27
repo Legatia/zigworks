@@ -162,7 +162,8 @@ stored secret's value masked as it was when the message came; "Private
 message" in a private one), a case's by the case ("Case 2: Lost parcel"),
 a helper's by its number and its task's first
 words. One you started yourself
-with `/trigger run`, `/brief` or `/goal run` is by the owner there, in the
+with `/trigger run`, `/brief` or `/goal run`, and each step's of a workflow
+you started (`/workflow start`), is by the owner there, in the
 lines about the files it changed and in its questions too; in the log its
 lines keep `"by":"schedule:morning"`, by which the gate goes, and its first
 one adds `"started_by":"owner"`. In the terminal every post is

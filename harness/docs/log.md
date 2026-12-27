@@ -39,6 +39,12 @@ end it itself, `ended_by` (`limit_s`: the time limit it reached, in
 seconds). A turn that ends in an error has a last line `failed` (`why`) in
 place of its answer. `harness log tail` and the Log app then show the later
 line only; the file keeps both.
+A goal's lines are of kind `task`, with its `name`: `goal run started` and
+`goal run done` (`sent`, `why`) for each of its runs, `goal run failed`
+(`why`) for one that could not run or found the model budget used up;
+`goal note`, and `goal done` when it is reached; `goal paused` and `goal
+resumed`. (Before 0.5.2 its runs had `start` and `done`, as a schedule's
+have.)
 A post is a line of kind `send`: `to`, `event` (`sent`, `refused`,
 `held`, `kept`, `failed`), `bytes`, `tag` (what stands in front of the
 text, "[check]"), `text` (what the agent wrote; where a schedule or trigger
