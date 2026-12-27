@@ -8381,7 +8381,7 @@ pub const Core = struct {
         if (post) |p| if (std.mem.eql(u8, key, "again")) {
             // sent again now: it closes only once it got through
             if (at_desk and c.againLater(a, id, p.conversation, via)) return .sending;
-            if (!c.sendAgain(a, id, p, post_private)) return .failed;
+            if (!c.sendAgain(a, id, p, post_private, via)) return .failed;
         };
         // its brief or task counts as run once the post went, or is dropped
         if (post) |p| if (p.of.len > 0) c.markRan(p.of, p.ran);
@@ -8422,20 +8422,35 @@ pub const Core = struct {
     }
 
     /// "Send again" on delivery item `id`, being answered (`settling`):
-    /// whether its post got through. Else it is open again, and says why.
-    fn sendAgain(c: *Core, a: std.mem.Allocator, id: u64, p: inbox_mod.Post, private: bool) bool {
+    /// whether its post got through. Else it is open again, and says why on
+    /// its card and under the desk's message; pressed in a channel (`via`),
+    /// in main there too (the terminal prints it: `tookText`).
+    fn sendAgain(c: *Core, a: std.mem.Allocator, id: u64, p: inbox_mod.Post, private: bool, via: inbox_mod.Via) bool {
         c.sendKept(id, p) catch |e| {
+            const still = stillNot(e);
+            var part = false;
             {
                 c.inbox.mutex.lockUncancelable(c.io);
                 defer c.inbox.mutex.unlock(c.io);
                 if (c.inbox.find(id)) |it| {
                     it.settling = false;
                     it.sending = false;
-                    if (it.post) |*q| q.tries += 1;
+                    if (it.post) |*q| {
+                        q.tries += 1;
+                        q.still = still;
+                        part = q.rest.len > 0;
+                    }
                 }
                 c.saveInbox();
             }
-            c.say(std.fmt.allocPrint(a, "Item {d}: still not delivered ({s}).", .{ id, whyUndelivered(e) }) catch "Still not delivered.");
+            c.deskWent(.{ .kept = id }, .{ .still = still });
+            switch (via) {
+                .bar, .terminal => {},
+                else => {
+                    const said = still.words(a, c.channelName(p.conversation), part) catch return false;
+                    _ = c.sendTextDrawn("main", said, null, false, 0) catch {};
+                },
+            }
             return false;
         };
         c.logDelivered(id, p, private);
@@ -8477,7 +8492,7 @@ pub const Core = struct {
             private = it.private;
             break :blk copyPost(a, post) catch null;
         } orelse return c.unsettle(id);
-        if (!c.sendAgain(a, id, p, private)) return;
+        if (!c.sendAgain(a, id, p, private, via)) return;
         if (p.of.len > 0) c.markRan(p.of, p.ran);
         _ = c.settle(id, .answered, .{ .key = "again", .at = c.now(), .via = via });
     }
@@ -9390,7 +9405,10 @@ pub const Core = struct {
             .closed => inbox_mod.already(a, it, c.zone()) catch "It is closed.",
             .buttons_only => std.fmt.allocPrint(a, "Item {d} takes the buttons only.", .{id}) catch "It takes the buttons only.",
             .not_offered => std.fmt.allocPrint(a, "Item {d} does not take that answer.", .{id}) catch "It does not take that answer.",
-            .failed => std.fmt.allocPrint(a, "Item {d} is still open.", .{id}) catch "It is still open.",
+            .failed => {
+                if (it.post) |p| if (p.still != .none) return p.still.words(a, c.channelName(p.conversation), p.rest.len > 0) catch "Still not delivered.";
+                return std.fmt.allocPrint(a, "Item {d} is still open.", .{id}) catch "It is still open.";
+            },
             .sending => std.fmt.allocPrint(a, "Item {d} is being sent again.", .{id}) catch "It is being sent again.",
         };
     }
@@ -13558,6 +13576,9 @@ pub const Core = struct {
             }
             const stop = !worthRetry(e);
             if (stop) c.deskWent(.{ .kept = id }, .{ .kept = .{ .item = id, .again = false } });
+            // what "Send again" said why, says why now
+            const still = stillNot(e);
+            var says = false;
             {
                 c.inbox.mutex.lockUncancelable(c.io);
                 defer c.inbox.mutex.unlock(c.io);
@@ -13566,10 +13587,13 @@ pub const Core = struct {
                     if (it.post) |*q| {
                         q.tries += 1;
                         q.next = if (stop) 0 else c.now() + retryWait(q.tries);
+                        says = q.still != .none;
+                        if (says) q.still = still;
                     }
                 }
                 c.saveInbox();
             }
+            if (says) c.deskWent(.{ .kept = id }, .{ .still = still });
             if (stop) {
                 if (p.of.len > 0) c.markRan(p.of, p.ran);
                 _ = c.showItem(id, "main");
@@ -26702,7 +26726,7 @@ pub const Core = struct {
                 // a post that did not get through: to which channel, and
                 // whether it is tried again
                 if (it.post) |p| if (std.mem.eql(u8, it.kind, "delivery")) {
-                    const note: deskwin.Note = .{ .state = if (p.next != 0) .yet else .lost, .to = c.channelName(p.conversation), .answer = std.mem.eql(u8, it.run orelse "", "chat"), .part = p.rest.len > 0 };
+                    const note: deskwin.Note = .{ .state = if (p.next != 0) .yet else .lost, .to = c.channelName(p.conversation), .answer = std.mem.eql(u8, it.run orelse "", "chat"), .part = p.rest.len > 0, .still = p.still };
                     items.items.len -= 1;
                     try items.appendSlice(a, ",\"note\":");
                     try util.jsonString(&items, a, try note.words(a));
@@ -29444,6 +29468,22 @@ fn whyUndelivered(e: anyerror) []const u8 {
         error.NoChannel => "nothing to send it through",
         error.TelegramOff => "Telegram is off",
         else => @errorName(e),
+    };
+}
+
+/// The same in the owner's words, of a post sent again.
+fn stillNot(e: anyerror) inbox_mod.Still {
+    return switch (e) {
+        error.NotPaired => .unpaired,
+        error.NoChannel => .no_channel,
+        error.TelegramOff => .off,
+        // (`asked_s`: one longer than anything waits for)
+        error.RateLimited => blk: {
+            const s = Core.asked_wait orelse telegram_mod.asked_s;
+            break :blk if (s > 0) .{ .wait = s } else .answers;
+        },
+        error.TelegramRefused, error.WhatsAppRefused, error.OutsideWindow, error.MessagesRefused, error.MayNotControlMessages, error.MessageGone, error.BadReply, error.BadResponse, error.TooLarge => .answers,
+        else => .unreached,
     };
 }
 
@@ -62601,11 +62641,68 @@ test "send_again_on_the_desk_waits_for_no_channel" {
         }
         f.rec.hang = null;
         f.rec.setFail(null);
-        if (!through) try expectHas(try deskSays(&f, "main"), "harness: Item 1: still not delivered (");
+        // why not, on its card; the chat has no line of it
+        if (!through) try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"note\":\"Still not delivered to Telegram: it answers with an error.\"");
+        try expectLacks(try deskSays(&f, "main"), "till not delivered");
     }
     try t.expectEqual(1, std.mem.count(u8, try logText(&f), "\"delivered\":true"));
     try t.expect(f.core.inbox.find(1).?.status == .answered);
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"items\":[],\"closed\":[{\"id\":1,");
+}
+
+test "send_again_that_fails_says_why_once_until_it_got_through" {
+    // through by "Send again", and by harness's own next try
+    for ([_]bool{ true, false }) |pressed| try sentAgainInVain(pressed);
+}
+
+fn sentAgainInVain(pressed: bool) !void {
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = off\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.core.startWorker();
+    try f.e.script(1, model.textReply("The tide is out."));
+    f.rec.setFail(error.TelegramRefused);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    _ = try waitNotes(&f, "main", "harness: The tide is out. [The answer is not delivered to Telegram yet.]");
+    waitIdle(f.core);
+    const again = "{\"id\":1,\"key\":\"again\"}";
+    for ([_]?anyerror{ error.TelegramRefused, error.ConnectionClosed, null, error.TelegramRefused, null }, [_][]const u8{ "it answers with an error.", "it can't be reached.", "it asks to wait 20 s.", "it answers with an error.", "" }, 0..) |e, why, i| {
+        f.rec.setFail(e);
+        if (std.mem.startsWith(u8, why, "it asks")) f.rec.limits.store(1, .release);
+        if (pressed or i < 3) {
+            _ = deskCall(&f, .POST, "answer", "", again);
+            outDone(&f);
+        } else f.core.resendItem(1);
+        // one line, under the answer and on its card; none of its own
+        const says = try std.fmt.allocPrint(a, "Still not delivered to Telegram: {s}", .{why});
+        const notes = try deskNotes(&f, "main");
+        const state = deskCall(&f, .GET, "state", "", "").body;
+        try t.expectEqualStrings(if (why.len == 0) "you: M1\nharness: The tide is out.\n" else try std.fmt.allocPrint(a, "you: M1\nharness: The tide is out. [{s}]\n", .{says}), notes);
+        if (why.len == 0) try expectHas(state, "\"items\":[]") else try expectHas(state, try std.fmt.allocPrint(a, "\"note\":\"{s}\"", .{says}));
+    }
+    try t.expectEqual(1, f.rec.count("The tide is out."));
+}
+
+test "send_again_from_telegram_or_the_terminal_says_there_why_it_failed" {
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = off\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try t.expectEqual(1, f.core.keepDelivery(.{ .to = "main", .text = "The boiler is off.", .retry = false }));
+    const why = "Still not delivered to Telegram: it asks to wait 20 s.";
+    f.rec.limits.store(1, .release);
+    try t.expectEqual(.failed, f.core.answerItem(1, "again", null, .telegram));
+    try f.rec.waitIn("main", why);
+    // the desk has it on the card alone
+    try expectLacks(try deskSays(&f, "main"), "till not delivered");
+    f.rec.limits.store(1, .release);
+    try t.expectEqual(.failed, f.core.answerItem(1, "again", null, .terminal));
+    try t.expectEqual(1, f.rec.count(why));
+    try t.expectEqualStrings(why, f.core.tookText(a, 1, .failed));
+    // of one that arrived in part the rest
+    f.core.keepRest(1, "is off.");
+    try t.expectEqualStrings("The rest is still not delivered to Telegram: it asks to wait 20 s.", f.core.tookText(a, 1, .failed));
 }
 
 /// Until the log has `needle` `n` times (5 s).

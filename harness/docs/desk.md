@@ -165,8 +165,11 @@ was delivered to Telegram.", and only the rest is sent again. Its card under
 Needs you says the same. Once it got through, the line goes. The answer to a command is not
 sent again: neither an item it opens, nor `/overview`, nor a topic's
 `/card`. "Send again" on the card says "Sending to Telegram." and the item
-is off the list; when it doesn't get through it is there again, and a line
-in main says why. Each chat gets what the desk left for it in its order; one that
+is off the list. When it doesn't get through it is there again, and the line
+on it and under the answer says why: "Still not delivered to Telegram: it
+answers with an error.", "... it can't be reached." or "... it asks to wait
+30 s." Pressed in Telegram, that is said there too. Each chat gets what the
+desk left for it in its order; one that
 hangs holds up no other, and an urgent trigger's alert goes ahead of what
 waits, as does each further step of it. Reminders, notices and the other
 lines harness says at their time wait 15 seconds at most, then they go

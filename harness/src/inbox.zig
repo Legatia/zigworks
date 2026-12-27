@@ -56,6 +56,39 @@ pub const Shown = struct {
     short: bool = false,
 };
 
+/// Why a post did not get through either when it was sent again.
+pub const Still = union(enum) {
+    /// Not sent again yet, or not at the owner's word.
+    none,
+    /// Its channel answers with an error.
+    answers,
+    unreached,
+    /// It asks to wait so many seconds.
+    wait: u32,
+    off,
+    unpaired,
+    /// Nothing to send it through.
+    no_channel,
+
+    /// "Still not delivered to Telegram: it answers with an error."; `to`:
+    /// its channel's name, "" for none; `part`: its first messages arrived.
+    /// "": nothing to say.
+    pub fn words(s: Still, a: std.mem.Allocator, to: []const u8, part: bool) ![]const u8 {
+        const head = if (part) "The rest is still not delivered" else "Still not delivered";
+        const it = if (to.len > 0) to else "it";
+        const at = if (to.len > 0) try std.fmt.allocPrint(a, " to {s}", .{to}) else "";
+        return switch (s) {
+            .none => "",
+            .answers => std.fmt.allocPrint(a, "{s}{s}: it answers with an error.", .{ head, at }),
+            .unreached => std.fmt.allocPrint(a, "{s}{s}: it can't be reached.", .{ head, at }),
+            .wait => |n| std.fmt.allocPrint(a, "{s}{s}: it asks to wait {d} s.", .{ head, at, n }),
+            .off => std.fmt.allocPrint(a, "{s}: {s} is off.", .{ head, it }),
+            .unpaired => std.fmt.allocPrint(a, "{s}: {s} is not paired yet.", .{ head, it }),
+            .no_channel => std.fmt.allocPrint(a, "{s}: nothing to send it through.", .{head}),
+        };
+    }
+};
+
 /// A delivery's post, to be sent again as it was.
 pub const Post = struct {
     conversation: []const u8,
@@ -75,6 +108,8 @@ pub const Post = struct {
     tries: u32 = 0,
     /// When harness sends it again; 0: it does not (the owner decides).
     next: i64 = 0,
+    /// Why it did not get through after "Send again" (in memory only).
+    still: Still = .none,
 };
 
 /// The grant "Allow for this task" writes: the tool (`shell@host` for a

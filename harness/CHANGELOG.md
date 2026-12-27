@@ -88,8 +88,13 @@ under `harness-vVERSION`.
   what `/setup` asks stand there at once too.
 - A channel that asks to wait (Telegram's "Too Many Requests") holds up no
   turn. The next message on the desk is answered at once; it stood in line
-  until the answer before it had got through, 4 minutes once. What goes to
-  that chat follows in its order when the wait is over.
+  until the answer before it had got through. What goes to that chat follows
+  in its order when the wait is over.
+- "Send again" that fails says why in one line, under the answer and on its
+  card: "Still not delivered to Telegram: it answers with an error." (or: it
+  can't be reached, it asks to wait 30 s). It was a message of its own, with
+  the item's number and an error's name in it, and it stayed when the answer
+  got through. The line goes with that.
 - A notice of an upgrade that a change made on the desk brings up is sent
   again when Telegram didn't take it. It was said to be sent, and lost.
 - A question Telegram didn't take is answered on the desk, where it says "Not
