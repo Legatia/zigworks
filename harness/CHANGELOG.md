@@ -460,9 +460,9 @@ under `harness-vVERSION`.
   the window changes its size, or because a letter or Tab moves the view of
   a page zoomed with two fingers. Before, a click could land on the answer
   beside it.
-- The floating window zoomed with two fingers: a message that comes over an
-  item no longer moves its answers, and Tab pressed just as the window
-  changes its size no longer lets a moved answer take a press at once.
+- The floating window zoomed with two fingers: a new message no longer moves
+  the answers, and an answer that a new window size has moved waits half a
+  second before it takes a press.
 - In "Needs you" on the pages of the apps, answers that another size of the
   window moves are held for their half second also when a key, a letter or a
   new list reached the page before it was told of the new size. A press right
