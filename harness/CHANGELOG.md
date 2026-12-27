@@ -395,6 +395,10 @@ under `harness-vVERSION`.
   undone later (a file changed since), also for a run that changed one
   file. It goes once a part was undone (`/undo RUN` tries the rest) or the
   run is too old, and the message says so.
+- What came of an Undo or a quick reply is in view when it is there, and so
+  is why nothing was undone. It lay below the chat's edge, or behind "Show
+  all" of a long reply. The keyboard's focus stays with the message; it was
+  at the top of the page.
 - A mail sign-in's renewed token reaches mailmcp as soon as nothing runs.
   One renewed while a turn went on never did: mail stopped for up to an
   hour, and the next change made to a settings file by hand wasn't told.

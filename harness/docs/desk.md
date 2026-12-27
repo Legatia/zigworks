@@ -102,7 +102,11 @@ the fold opens it too, and the page moves no further than the link takes).
 An open item never folds: its text stands there whole, in the chat and
 under Needs you, and its title stays in view while the rest of the item
 scrolls beneath it. A new item too tall for the chat is shown from its
-title on.
+title on. What came of a message's button you pressed (Undo, a quick reply)
+is brought into view under the message, or from its first line on where the
+chat is too low for all of it; so is why an Undo did nothing. If you have
+scrolled away from the message meanwhile, the chat stays where it is. A
+button that had the keyboard's focus leaves it to its message.
 
 When the window changes its size, or a phone is turned, what you are at
 stays in view: the field or button with the focus, or else the item or line

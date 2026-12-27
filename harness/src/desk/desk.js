@@ -447,7 +447,10 @@ function sync(list, rows) {
         x.dispatchEvent(new Event("input"));
       });
       const at = old.contains(active) ? marks(old).indexOf(active) : -1;
-      if (at >= 0) refocus = { made, at, range: active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null };
+      // (a message's own button gives way to what came of it: the focus goes to that message, and stays on it when it is drawn again)
+      const own = (old === active && old.matches(".msg")) || (at >= 0 && !!old.of && !made.of && !!active.closest(".choices"));
+      if (own) refocus = { made };
+      else if (at >= 0) refocus = { made, at, range: active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null };
     }
     return made;
   });
@@ -461,7 +464,8 @@ function sync(list, rows) {
     else list.insertBefore(n, at);
   }
   if (refocus) {
-    const to = marks(refocus.made)[refocus.at];
+    const to = refocus.at === undefined ? refocus.made : marks(refocus.made)[refocus.at];
+    if (to === refocus.made) to.tabIndex = -1;
     if (to) {
       to.focus({ preventScroll: true });
       if (refocus.range && to.setSelectionRange) to.setSelectionRange(refocus.range[0], refocus.range[1]);
@@ -577,14 +581,15 @@ const under = (e) => !!pointerAt && e.contains(document.elementFromPoint(pointer
 function anchors() {
   const out = [];
   const a = document.activeElement;
-  // (the log is no such place: its rows move in it; nor is an item's box
-  // the page put the focus on after a press of the mouse: nothing shows it)
+  // (the log is no such place: its rows move in it, one that has the focus
+  // too; nor is an item's box the page put the focus on after a press of the
+  // mouse: nothing shows it)
   const unseen = a && a.matches(".item") && !a.matches(":focus-visible");
-  if (a && a !== document.body && a !== $("log") && !unseen) out.push(a);
+  if (a && a !== document.body && !a.matches("#log, .msg") && !unseen) out.push(a);
   const hit = pointerAt && document.elementFromPoint(pointerAt[0], pointerAt[1]);
   // (answers that take no press now let the pointer through: their row, or the closed item's box, is what it is on)
   // (and the text of an item that is being read is what it is on, as a control is)
-  const on = hit && (hit.closest("button, a, input, textarea, select, summary, label, [tabindex]:not(#log, .item)") || hit.closest(".choices, .actions, .item.sent, .item.gone, .item.waits, .item.covers, .msg.sent"));
+  const on = hit && (hit.closest("button, a, input, textarea, select, summary, label, [tabindex]:not(#log, .msg, .item)") || hit.closest(".choices, .actions, .item.sent, .item.gone, .item.waits, .item.covers, .msg.sent"));
   if (on && !out.includes(on)) out.push(on);
   // (what is held at the top of its list stands for the box it is in: that is what moves)
   return out.map((e) => (e.closest(".title-foot") ? e.closest(".item") : e));
@@ -3088,6 +3093,51 @@ function idlePressOver() {
   if (row) say(row, "");
 }
 
+const msgRow = (id) => [...$("log").children].find((x) => x.dataset.key === "m" + id);
+
+/** Whether the owner still has the pressed row of the message in `li` before them: it is in view, or the log went on by itself to stay at its end (`sent`: the press). */
+function pressSeen(li, sent) {
+  if (gliding()) return false;
+  const [r, l, v] = [(li.querySelector(":scope > .choices") || li.lastElementChild).getBoundingClientRect(), $("log").getBoundingClientRect(), pane()];
+  return (sent.end && logNear()) || (r.bottom > Math.max(l.top + 16, v.top) && r.top < Math.min(l.top + logRoom(), v.foot));
+}
+
+/**
+ * What came of a press on a message's own button, `what` (an element or a
+ * range), comes into view whole, or from its start where the log is lower
+ * than it: in the log, and in one column in the window.
+ */
+function outcomeShown(what) {
+  const log = $("log");
+  const off = (top, foot) => {
+    const r = what.getBoundingClientRect();
+    return Math.min(Math.max(0, r.bottom - foot), r.top - top);
+  };
+  heldRows(() => {
+    const l = log.getBoundingClientRect();
+    log.scrollTop += off(l.top + 16, Math.min(l.top + logRoom(), l.bottom - 16));
+    const v = pane();
+    window.scrollBy(0, off(v.top + 8, v.foot - 8));
+  }, true);
+}
+
+/** Where the words stand in `li` that the message `m` has now and didn't have as `was`. */
+function wordsNew(li, m, was) {
+  const now = words(m), before = words({ ...m, text: was });
+  let n = 0;
+  while (n < before.length && before[n] === now[n]) n++;
+  let left = now.slice(n).replace(/\s/g, "").length;
+  const range = document.createRange(), texts = [];
+  range.selectNodeContents(li.querySelector(".text"));
+  const all = document.createTreeWalker(range.startContainer, NodeFilter.SHOW_TEXT);
+  while (all.nextNode()) texts.push(all.currentNode);
+  // (counted from the end: the marks of its forms aren't drawn)
+  for (let i = texts.length - 1; i >= 0 && left > 0; i--) {
+    for (let at = texts[i].data.length - 1; at >= 0 && left > 0; at--) if (/\S/.test(texts[i].data[at]) && --left === 0) range.setStart(texts[i], at);
+  }
+  return range;
+}
+
 /**
  * A message's own button. The pressed one stays lit and the row goes off
  * until harness changes the message (its outcome takes the buttons' place),
@@ -3097,7 +3147,7 @@ function idlePressOver() {
 async function press(m, n, pressed) {
   const of = buttonsOf(m);
   if (link !== "ok" || pushed.has(of) || unsettled(pressed)) return;
-  const sent = { n, said: "", back: false };
+  const sent = { n, said: "", back: false, was: m.text, end: logStood() };
   const conv = S.conv;
   let last = lastMsg();
   if (idlePress) {
@@ -3123,6 +3173,8 @@ async function press(m, n, pressed) {
     said = e instanceof SignedOut ? refusal(e, "Not pressed. ") : e instanceof BrokeOff ? AWAY : e instanceof NoAnswer ? UNPRESSED : "Not pressed: " + ended(e.message);
   }
   clearTimeout(slow);
+  const li = S.conv === conv && msgRow(m.id);
+  const seen = !!li && pressSeen(li, sent);
   tell(said, true);
   // (taken: the row stays off until harness changes the message)
   if (!said) return;
@@ -3133,10 +3185,12 @@ async function press(m, n, pressed) {
     if (idlePress && S.conv === conv && S.msgs.some((x) => x.id === m.id && buttonsOf(x) !== of)) {
       pushed.delete(of);
       renderChat();
+      if (seen && msgRow(m.id)) outcomeShown(saidOf(msgRow(m.id)));
       announce({ from: "harness", text: said });
     }
     return;
   }
+  if (seen) outcomeShown(saidOf(row()));
   pushed.delete(of);
   still(row(), false);
 }
@@ -3353,6 +3407,13 @@ function renderChat(mine) {
   const one = (sig, make) => [{ key: "state", sig, make }];
   const today = dayOf(Date.now() / 1000);
   const msgs = msgsNow();
+  // what came of a press here, in place of the button: it comes into view, and doesn't lie in the fold of a long reply
+  const came = S.hist !== "ok" ? [] : msgs.flatMap((m) => {
+    const li = pushed.size ? msgRow(m.id) : null;
+    const sent = li && li.of && li.of !== buttonsOf(m) && pushed.get(li.of);
+    return sent && !sent.back && m.text !== sent.was && pressSeen(li, sent) ? [[m, sent.was]] : [];
+  });
+  for (const [m] of came) shownWhole.add(m.id);
   const waiting = S.pending.filter((x) => x.conv === S.conv).map((x) => ({ key: "p" + x.n, sig: x.text, make: () => pendingEl(x) }));
   const rows = (S.hist === "loading" ? (S.histSlow ? one("loading", () => el("li", "empty", "Loading…")) : [])
     : S.hist === "failed" ? one("failed", failedRow)
@@ -3378,6 +3439,7 @@ function renderChat(mine) {
     wordsLeft.push(...wordsOf(going.flatMap((li) => [...li.querySelectorAll(".item")])));
     sync(log, rows);
   }, () => mine === true || (atEnd && !(unseen && tail.isConnected && tail.nextSibling))));
+  for (const [m, was] of came) outcomeShown(wordsNew(msgRow(m.id), m, was));
   if (wordsLeft.length && S.data) renderNeeds();
   // what came in below the place being read
   const last = S.hist === "ok" && msgs.length ? msgs[msgs.length - 1].id : null;
@@ -7978,7 +8040,7 @@ function reading(a) {
   return handInSide && v.far > 0 && !stepped(v) && !document.querySelector(".side").contains(a) && !document.querySelector("dialog[open]");
 }
 /** Whether it is `a`. */
-const holds = (a) => !!a && a !== document.body && !a.matches(".item, #log, [role=tabpanel], dialog") && midSeen(a) && !reading(a);
+const holds = (a) => !!a && a !== document.body && !a.matches(".item, .msg, #log, [role=tabpanel], dialog") && midSeen(a) && !reading(a);
 function spotNow() {
   const side = document.querySelector(".side");
   const a = document.activeElement;
