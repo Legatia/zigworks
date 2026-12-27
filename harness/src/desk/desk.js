@@ -1875,6 +1875,37 @@ function answersOver(asked) {
 }
 
 /**
+ * The words in the field of `box` were sent, as the answer to a question for
+ * a secret: from then on they don't stand in clear. `ms`: nobody said what
+ * came of them, harness's facts do, asked for that much later (withheldOver).
+ */
+function withhold(box, ms) {
+  const i = box.it.secret && box.querySelector(".answer input");
+  if (!i) return;
+  i.classList.add("withheld");
+  if (!ms) return;
+  i.known = performance.now() + ms;
+  setTimeout(() => link === "ok" && loadState(), ms + 10);
+}
+/** Nothing came of them, or they are in another field now: this one shows what is in it. */
+function inClear(box) {
+  const i = box.querySelector(".answer input.withheld");
+  if (i) i.classList.remove("withheld");
+}
+/** The question is closed: nothing is kept of them. */
+function forget(box) {
+  const i = box.querySelector(".answer input.withheld");
+  if (!i) return;
+  i.value = "";
+  inClear(box);
+  worded(box);
+}
+/** harness's facts, asked for at `asked`, are in: what is still open wasn't answered. */
+function withheldOver(asked) {
+  for (const i of document.querySelectorAll(".item:not(.sent):not(.gone) .answer input.withheld")) if (asked >= i.known) i.classList.remove("withheld");
+}
+
+/**
  * Closed, but not by a press on this box (answered in Telegram, in the
  * terminal, in the bar; or run out): a box with typed text or the focus in
  * it, or with the pointer on its answers, does not go by itself: another
@@ -1901,6 +1932,7 @@ function keepUsed(list, stays) {
   for (const box of list.querySelectorAll(".item.sent:not(.gone)")) if (!stays(box) && typed(box) && answered.has(keyOf(box.it)) && !wasTaken(box.it)) rowOf(box).dataset.hold = "1";
   for (const box of list.querySelectorAll(".item:not(.gone):not(.sent)")) {
     if (stays(box)) continue;
+    forget(box);
     const had = box.contains(document.activeElement);
     const used = had || typed(box);
     const between = !used && sides(box).every(Boolean);
@@ -1996,7 +2028,10 @@ async function answer(box, it, key, text, pressed) {
   const all = (text, bad) => copies(it).forEach((x) => say(x, text, bad));
   answered.set(keyOf(it), sent);
   sayDenies();
-  for (const x of copies(it)) still(x, true, pressed);
+  for (const x of copies(it)) {
+    still(x, true, pressed);
+    if (text && x.contains(pressed)) withhold(x);
+  }
   all("");
   rowOf(box).dataset.hold = "1";
   // a slow answer says it is on its way
@@ -2047,6 +2082,7 @@ async function answer(box, it, key, text, pressed) {
   answered.delete(keyOf(it));
   sayDenies();
   if (d && (d.took === "closed" || d.took === "unknown")) {
+    forget(box);
     row.dataset.hold = "1";
     gone(box, d.said || "It is closed.");
   } else {
@@ -2057,6 +2093,8 @@ async function answer(box, it, key, text, pressed) {
     delete rowOf(x).dataset.hold;
     x.unsure = unsure;
     still(x, false);
+    if (!unsure) inClear(x);
+    else if (x.querySelector(".answer input.withheld")) withhold(x, 2000);
   }
   // (unless harness has closed it meanwhile: its number may be another
   // item's by now, which these answers must not reach)
@@ -2750,9 +2788,13 @@ function giveWords(list) {
     const input = box && box.querySelector(".answer input");
     if (input) {
       input.value = (input.value ? input.value + " " : "") + w.words;
+      // (sent before the page was loaded anew, or on their way still)
+      if (w.held) withhold(box, 5000);
       worded(box);
       continue;
     }
+    // (sent, and closed: nothing is kept of a secret)
+    if (w.held) continue;
     const old = itemBox(w.it, false, true);
     if (!old.querySelector(".answer input")) continue;
     old.querySelector(".answer input").value = w.words;
@@ -3543,10 +3585,13 @@ function logDrawn(change, stick) {
   return [() => draw(false), () => draw(true)];
 }
 
+/** How the message `x` on its way reads in the chat: as harness's row of it will. (Withheld once it stays so: the answer itself closes the question.) */
+const shownOf = (x) => (x.shown = x.shown && x.shown !== x.text ? x.shown : withoutSecret(x.text));
+
 /** A message on its way to harness: the owner's row, marked, at the log's end. */
 function pendingEl(p) {
   const li = el("li", "msg you pending");
-  li.append(el("span", "who", "You, sending…"), bidi.text(optionsWhole(el("div", "text", p.text))));
+  li.append(el("span", "who", "You, sending…"), bidi.text(optionsWhole(el("div", "text", shownOf(p)))));
   return li;
 }
 
@@ -3594,7 +3639,7 @@ function renderChat(mine) {
     return sent && !sent.back && m.text !== sent.was && pressSeen(li, sent) ? [[m, sent.was]] : [];
   });
   for (const [m] of came) shownWhole.add(m.id);
-  const waiting = S.pending.filter((x) => x.conv === S.conv).map((x) => ({ key: "p" + x.n, sig: x.text, make: () => pendingEl(x) }));
+  const waiting = S.pending.filter((x) => x.conv === S.conv).map((x) => ({ key: "p" + x.n, sig: shownOf(x), make: () => pendingEl(x) }));
   const rows = (S.hist === "loading" ? (S.histSlow ? one("loading", () => el("li", "empty", "Loading…")) : [])
     : S.hist === "failed" ? one("failed", failedRow)
     : msgs.length + waiting.length === 0 ? one("none", () => el("li", "empty", "No messages yet."))
@@ -3636,6 +3681,7 @@ function handWords() {
   wordsLeft.push(...wordsOf(boxes));
   for (const box of boxes) {
     box.querySelector(".answer input").value = "";
+    inClear(box);
     // (a closed one stood for its words alone)
     if (!box.classList.contains("gone")) continue;
     rowOf(box).dataset.sig = "";
@@ -3701,6 +3747,8 @@ narrow.addEventListener("change", (e) => {
     if (from && field) {
       field.value = from.value;
       from.value = "";
+      if (from.matches(".withheld")) withhold(card, 2000);
+      inClear(box);
       worded(card);
     }
     heldRows(() => { document.querySelector(".side").scrollTop = came.side; }, S.drawn);
@@ -3945,14 +3993,14 @@ const LEFT = "desk.unsent";
 // The conversation the tab was on, for "Desk" in an app's header (shell.js:
 // deskLink): its name alone, put there as the page is left.
 const CAME = "desk.conv";
-// the words of items that came with the tab, until harness's facts say what became of the items, and those of rows that have just gone from the log: { it, words, said, sent }
+// the words of items that came with the tab, until harness's facts say what became of the items, and those of rows that have just gone from the log: { it, words, said, sent, held }
 const wordsLeft = [];
-/** The words typed in the fields of `boxes`, as wordsLeft has them: `said`, what a closed box's line says. */
+/** The words typed in the fields of `boxes`, as wordsLeft has them: `said`, what a closed box's line says; `held`, sent and withheld. */
 function wordsOf(boxes) {
   const closed = (box) => box.classList.contains("gone");
   // (harness has taken it: nothing is unsent)
   return [...boxes].filter((box) => typed(box) && (closed(box) || !wasTaken(box.it)))
-    .map((box) => ({ it: box.it, words: box.querySelector(".answer input").value, said: closed(box) ? saidOf(box).firstChild.data : "", sent: box.classList.contains("sent") }));
+    .map((box) => ({ it: box.it, words: box.querySelector(".answer input").value, said: closed(box) ? saidOf(box).firstChild.data : "", sent: box.classList.contains("sent"), held: !!box.querySelector(".answer input.withheld") }));
 }
 // what this page itself has put under the key, as it was left last
 let putAway = null;
@@ -3969,7 +4017,7 @@ function leaving() {
     items: [...wordsLeft, ...wordsOf(document.querySelectorAll("#needs .item, #log .item"))],
     own: ownLeft(),
     // (on their way: whether harness has them isn't known here)
-    way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after]),
+    way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after, shownOf(x)]),
   };
   const r = recKept && recKept.why && recKept.data ? recKept : null;
   const rec = r && { conv: r.conv, title: titleOf(r.conv), type: r.type, full: r.full, why: r.why, data: r.data };
@@ -4014,9 +4062,9 @@ function takeBack() {
       titles.set(conv, title);
       showLost(conv, lost);
     }
-    for (const [conv, title, text, after] of list("way")) {
+    for (const [conv, title, text, after, shown] of list("way")) {
       titles.set(conv, title);
-      S.pending.push({ n: ++pendingN, conv, text, after, sent: false, left: true });
+      S.pending.push({ n: ++pendingN, conv, text, after, shown, sent: false, left: true });
     }
     if (list("way").length) setTimeout(wayLooked, 1500, 4);
     wordsLeft.push(...list("items").filter((w) => w.it.id && w.words));
@@ -4027,6 +4075,23 @@ function takeBack() {
     recKept = { ...r, blob: new Blob([Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0))], { type: r.type }) };
     recSay();
   } catch (_) {}
+}
+
+// whether the items seen here ask for a secret, by their numbers (harness says it of open ones only)
+const secrets = new Map();
+/**
+ * The message `text` as harness will keep it: of an answer by command to a
+ * question for a secret no more than "/answer 14 (withheld)", as while such
+ * a question is open and no item has the number, or none is given. What a
+ * number this page hasn't seen asked for isn't known here: withheld as well,
+ * until harness's own row says.
+ */
+function withoutSecret(text) {
+  const [, command, first, rest] = /^(\S+)\s+(\S+)\s*([^]*)$/.exec(text) || [];
+  if (!command || !/^\/answer(@|$)/i.test(command)) return text;
+  const id = /^\d+$/.test(first) ? Number(first) : null;
+  if (id === null) return S.data && !S.items.some((it) => it.secret) ? text : "/answer (withheld)";
+  return !rest || secrets.get(id) === false ? text : "/answer " + first + " (withheld)";
 }
 
 /**
@@ -4061,13 +4126,13 @@ const isRow = (x, m) => m.from === "you" && (x.row ? m.id === x.row : m.id > (x.
 /** It is: another one still on its way with the same words is a later one. */
 function ownRow(x, m) {
   x.row = m.id;
-  for (const y of S.pending) if (y !== x && y.conv === x.conv && y.text === x.text && !(y.after >= m.id)) y.after = m.id;
+  for (const y of S.pending) if (y !== x && y.conv === x.conv && shownOf(y) === shownOf(x) && !(y.after >= m.id)) y.after = m.id;
 }
 
 /**
  * What became of the messages that were on their way as the last desk in
  * this tab was left: its own request ended with it, so harness's history
- * says. One that isn't there after `looks` looks was not sent: back in its
+ * says; as of an answer that is withheld, when the reply to it was lost. One that isn't there after `looks` looks was not sent: back in its
  * field or draft. (Harness writes a message down before it says it has it.)
  */
 async function wayLooked(looks) {
@@ -4101,7 +4166,7 @@ async function wayLooked(looks) {
       if (!S.pending.includes(x)) continue;
       S.pending = S.pending.filter((y) => y !== x);
       renderChat();
-      unsent(x.conv, x.text, "the page was reloaded before harness had it");
+      unsent(x.conv, x.text, x.why || "the page was reloaded before harness had it");
     }
   } else setTimeout(wayLooked, 2000, all ? looks - 1 : looks);
 }
@@ -4314,10 +4379,16 @@ async function sendMessage() {
       if (S.pending.includes(mine)) loadHistory(false).then(() => drop() && renderChat());
     }, 3000);
   } catch (err) {
-    drop();
-    renderChat();
     // (signed out: the bar says why)
     const out = err instanceof SignedOut;
+    // (the words of an answer that is withheld don't come back while harness may have them: its history says)
+    if (!out && !err.own && shownOf(mine) !== text) {
+      Object.assign(mine, { left: true, why: err.message });
+      setTimeout(wayLooked, 500, 2);
+      return;
+    }
+    drop();
+    renderChat();
     // (only harness's own words say that nothing came of it)
     if (to && !out && !err.own) resend = { conv: mine.conv, text, to };
     unsent(mine.conv, text, out ? "" : err.message);
@@ -4898,6 +4969,7 @@ function addPortrait(on) {
 function take(d) {
   S.data = d;
   S.items = d.items || [];
+  for (const it of S.items) secrets.set(it.id, !!it.secret);
   S.closed = d.closed || [];
   S.alerts = d.alerts || 0;
   S.runs = d.runs || [];
@@ -4973,6 +5045,7 @@ async function loadState() {
   ensureAvatar();
   sayFloat();
   answersOver(asked);
+  withheldOver(asked);
   awayOver(asked);
   if (moved) loadHistory(true).then(markSeen);
   return true;

@@ -4033,7 +4033,7 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // (nor in a message: its words, its code in a line and its blocks)
     try expectHas(js, "  for (const e of [text, ...text.querySelectorAll(\"*\")]) paths(e, true);");
     try expectHas(js, "    li.append(bidi.text(optionsWhole(text)));");
-    try expectHas(js, "bidi.text(optionsWhole(el(\"div\", \"text\", p.text)))");
+    try expectHas(js, "bidi.text(optionsWhole(el(\"div\", \"text\", shownOf(p))))");
     const all = std.mem.indexOf(u8, js, "function titleFoot(box) {").?;
     const all_end = std.mem.indexOfPos(u8, js, all, "\n}").?;
     try expectHas(js[all..all_end], "box.focus({ preventScroll: true });");
@@ -4980,10 +4980,16 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     // "Your own words" of Settings not saved are such a text
     // a message still on its way as the page is left goes with the tab too; the next desk looks for it in harness's
     // history by its number, never sends it again, and gives it back where harness doesn't have it
-    try expectHas(js, "way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after]),");
+    try expectHas(js, "way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after, shownOf(x)]),");
     try expectHas(js, "const i = has.findIndex((m) => isRow(x, m));");
     try expectHas(js, "(x.row ? m.id === x.row : m.id > (x.after || 0)) && sameWords(m.text, x.text);");
-    try expectHas(js, "      unsent(x.conv, x.text, \"the page was reloaded before harness had it\");");
+    // an answer to a question for a secret stands withheld from its first frame, and is back in the field only when harness hasn't got it
+    try expectHas(js, "sig: shownOf(x), make: () => pendingEl(x)");
+    try expectHas(js, "if (!out && !err.own && shownOf(mine) !== text) {");
+    // nor do its words stand in the card's field once they are sent
+    try expectHas(js, "if (text && x.contains(pressed)) withhold(x);");
+    try expectHas(deskFile("desk.css").?, ".item .answer input.withheld { -webkit-text-security: disc; }");
+    try expectHas(js, "      unsent(x.conv, x.text, x.why || \"the page was reloaded before harness had it\");");
     try t.expectEqual(1, std.mem.count(u8, js, "post(\"send\", { conv: mine.conv, text, ...(to && to.names) });"));
     // the address names the open conversation, and another one named there is opened
     try expectHas(js, "if (to && to !== S.conv && (!S.data || listed(to))) openConv(to);\n  else address();");
