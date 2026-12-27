@@ -12856,7 +12856,7 @@ pub const Core = struct {
         if (got.len == 0) return said;
         var out: std.ArrayList(u8) = .empty;
         const any = for (got) |x| {
-            if (x.how != .unsure) break true;
+            if (x.how == .ended or x.how == .stays) break true;
         } else false;
         if (!any or !std.mem.eql(u8, said, nothing_running)) try out.print(a, "{s} ", .{said});
         for (got, 0..) |x, i| {
@@ -12866,11 +12866,13 @@ pub const Core = struct {
                 .ended => try out.print(a, "Ended run {d}'s {s}.", .{ x.left.run, name }),
                 .stays => try out.print(a, "Run {d}'s {s} is still going: it couldn't be ended.", .{ x.left.run, name }),
                 .unsure => try out.print(a, "Run {d}'s {s} may still be going. Harness can't tell which process it is, so it ended none.", .{ x.left.run, name }),
+                .own => try out.print(a, "Run {d}'s {s} {s}. " ++ commands_mod.leaves_it, .{ x.left.run, name, if (x.left.sure) "is still going" else "may still be going" }),
             }
             const why: ?[]const u8 = switch (x.how) {
                 .ended => null,
                 .stays => "still going after it was ended",
                 .unsure => "not known which process it is",
+                .own => "harness was started from it",
             };
             c.log.write(.chat, false, .{ .event = if (why == null) "command ended" else "command not ended", .run = x.left.run, .conversation = x.left.conversation, .why = why }) catch {};
         }
@@ -12881,10 +12883,11 @@ pub const Core = struct {
     fn leftStatus(c: *Core, a: std.mem.Allocator, conv: []const u8) ![]const u8 {
         const all = c.commands.going(a);
         var out: std.ArrayList(u8) = .empty;
-        for ([_]bool{ true, false }) |sure| {
+        for ([_][2]bool{ .{ true, false }, .{ false, false }, .{ true, true }, .{ false, true } }) |of| {
+            const sure, const own = of;
             var names: std.ArrayList(u8) = .empty;
             var n: usize = 0;
-            for (all) |x| if (x.sure == sure) {
+            for (all) |x| if (x.sure == sure and x.own == own) {
                 n += 1;
                 const name = try x.named(a, !c.isShared(conv));
                 const words = std.mem.trimStart(u8, name["command".len..], " ");
@@ -12892,7 +12895,8 @@ pub const Core = struct {
             };
             if (n == 0) continue;
             try out.print(a, "\n{s} from before harness stopped: {d} command{s} ({s}).", .{ if (sure) "Still going" else "May still be going", n, if (n == 1) "" else "s", names.items });
-            if (sure) try out.print(a, " /stop ends {s}.", .{if (n == 1) "it" else "them"});
+            const it = if (n == 1) "it" else "them";
+            if (own) try out.print(a, " This harness was started from {s}, so /stop leaves {s}.", .{ it, it }) else if (sure) try out.print(a, " /stop ends {s}.", .{it});
         }
         return out.items;
     }
@@ -25358,10 +25362,15 @@ pub const Core = struct {
         fn goingText(u: *const RunSnaps, runs: []const u64) ![]const u8 {
             var out: std.ArrayList(u8) = .empty;
             for (runs) |rid| {
-                const sure = for (u.commands) |x| {
-                    if (x.run == rid and x.sure) break true;
-                } else false;
-                try out.print(u.a, " A command of run {d} {s}.", .{ rid, if (sure) "is still going there; /stop ends it" else "may still be going there" });
+                var words: []const u8 = "may still be going there";
+                for (u.commands) |x| {
+                    if (x.run != rid or !x.sure) continue;
+                    words = "is still going there";
+                    if (x.own) continue;
+                    words = "is still going there; /stop ends it";
+                    break;
+                }
+                try out.print(u.a, " A command of run {d} {s}.", .{ rid, words });
             }
             return out.items;
         }
@@ -25948,7 +25957,8 @@ pub const Core = struct {
             for (u.snaps.commands) |x| {
                 if (x.run != rid) continue;
                 const name = x.named(u.a, !u.c.isShared(conv)) catch continue;
-                out.print(u.a, "\n\nIts {s} {s}.", .{ name, if (x.sure) "is still going; /stop ends it" else "may still be going" }) catch {};
+                const ends = x.sure and !x.own;
+                out.print(u.a, "\n\nIts {s} {s}{s}.{s}", .{ name, if (x.sure) "is still going" else "may still be going", if (ends) "; /stop ends it" else "", if (x.own) " " ++ commands_mod.leaves_it else "" }) catch {};
             }
             return out.items;
         }
@@ -61476,6 +61486,33 @@ test "stop_leaves_alone_a_command_harness_isn_t_sure_of" {
     _ = try f.core.commands.note(a, .{ .run = 5, .text = "sleep 30", .pid = child.pid, .start = is.start, .boot = commands_mod.bootOf(t.io, a), .harness = 2_000_000_000 });
     try t.expectEqualStrings("Nothing was running.", try f.core.command(a, "/stop"));
     try t.expectEqualStrings(now_is.start, commands_mod.look(t.io, a, child.pid).here.start);
+}
+
+test "desk_alone_stop_leaves_a_command_this_harness_was_started_from" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try writingNow(&f, 1, 1, "b");
+    const run = try lastBefore(&f);
+    var child: commands_mod.Child = undefined;
+    try leaveCommand(&f, &child, run.rid, "sh again.sh; sleep 30");
+    defer child.stop();
+    commands_mod.stand_in = child.pid;
+    defer commands_mod.stand_in = 0;
+    _ = try killedNow(&f);
+    const own = "This harness was started from it, so /stop leaves it.";
+    try expectHas(try deskSays(&f, "main"), "Not answered: harness stopped.||Its command `sh again.sh; sleep 30` is still going. " ++ own ++ "||");
+    const counted = try std.fmt.allocPrint(a, "\nStill going from before harness stopped: 1 command (run {d}: `sh again.sh; sleep 30`). " ++ own, .{run.rid});
+    try expectHas(try f.core.command(a, "/status"), counted);
+    const undo = try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{run.rid}));
+    try t.expect(std.mem.endsWith(u8, undo, try std.fmt.allocPrint(a, " A command of run {d} is still going there.", .{run.rid})));
+    for (0..2) |_| try t.expectEqualStrings(try std.fmt.allocPrint(a, "Nothing was running. Run {d}'s command `sh again.sh; sleep 30` is still going. " ++ own, .{run.rid}), try f.core.command(a, "/stop"));
+    try expectHas(try logText(&f), "\"why\":\"harness was started from it\"");
+    try expectHas(try f.core.command(a, "/status"), counted);
+    try t.expect(commands_mod.look(t.io, a, child.pid) == .here);
 }
 
 test "a_run_s_command_is_noted_under_its_run_while_it_goes" {

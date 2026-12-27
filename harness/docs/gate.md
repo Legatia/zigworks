@@ -343,7 +343,9 @@ chat says "Its command `sleep 25` is still going; /stop ends it.",
 knows the command by its process number, when that process started and the
 boot, as it noted them while the command ran (`state/commands/`). Where it
 can't be sure, it says that the command may still be going and ends
-nothing. `/new` starts a fresh
+nothing. A command that this harness was itself started from (it ended
+harness and started it again) is left too, since its end would be harness'
+own: "This harness was started from it, so /stop leaves it." `/new` starts a fresh
 conversation; memory stays. Ctrl-C or a kill (SIGINT, SIGTERM; on Windows
 Ctrl-C or closing the console) does what `/stop` does, logs it, and ends
 harness; another instance can start at once.

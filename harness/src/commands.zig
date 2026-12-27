@@ -9,7 +9,8 @@
 //! unless both are as written, looked up right before. A command whose
 //! process can't be told for sure (the system doesn't say, or only
 //! processes it started are left) may still be going: that is said, and it
-//! is left alone.
+//! is left alone. So is one that harness itself was started from (a run
+//! that restarted harness): its signals would reach harness too.
 //!
 //! On Windows a command is in a job that ends with harness (proc.zig), so
 //! nothing is noted there.
@@ -54,6 +55,8 @@ pub const Left = struct {
     /// Its process is the one that was started. False: it may still be
     /// going, and is never signalled.
     sure: bool,
+    /// This harness was started from it, and it is never signalled.
+    own: bool = false,
     pid: i64,
     start: []const u8,
     boot: []const u8,
@@ -78,9 +81,12 @@ pub const Left = struct {
 };
 
 /// What `/stop` came to: a command's processes are gone, still there
-/// though ended (what it runs as another user), or not to be told apart
-/// from another's and so left alone.
-pub const Ended = struct { left: Left, how: enum { ended, stays, unsure } };
+/// though ended (what it runs as another user), or left alone: not to be
+/// told apart from another's, or what this harness was started from.
+pub const Ended = struct { left: Left, how: enum { ended, stays, unsure, own } };
+
+/// Of a command that is `own`.
+pub const leaves_it = "This harness was started from it, so /stop leaves it.";
 
 pub const Store = struct {
     io: Io,
@@ -142,7 +148,7 @@ pub const Store = struct {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
         try Io.Dir.cwd().createDirPath(s.io, s.dir);
-        try Io.Dir.cwd().writeFile(s.io, .{ .sub_path = try std.fs.path.join(a, &.{ s.dir, name.buf[0..name.len] }), .data = text });
+        try util.writeReplace(s.io, try std.fs.path.join(a, &.{ s.dir, name.buf[0..name.len] }), text);
         return name;
     }
 
@@ -160,7 +166,9 @@ pub const Store = struct {
         defer d.close(s.io);
         var names: std.ArrayList([]const u8) = .empty;
         var it = d.iterate();
-        while (try it.next(s.io)) |e| if (std.mem.endsWith(u8, e.name, ".json")) try names.append(a, try a.dupe(u8, e.name));
+        while (try it.next(s.io)) |e| {
+            if (std.mem.endsWith(u8, e.name, ".json")) try names.append(a, try a.dupe(u8, e.name)) else s.half(d, e.name);
+        }
         if (names.items.len == 0) return &.{};
         const boot = bootOf(s.io, a);
         var out: std.ArrayList(Left) = .empty;
@@ -171,15 +179,16 @@ pub const Store = struct {
                 continue;
             };
             if (s.harnessThere(a, n)) continue;
-            const sure = switch (stateOf(s.io, a, n.pid, n.start, n.boot, boot)) {
-                .same => true,
-                .maybe => false,
+            const is = stateOf(s.io, a, self(), n.pid, n.start, n.boot, boot);
+            switch (is) {
+                .same, .own, .maybe => {},
                 .gone => {
                     d.deleteFile(s.io, name) catch {};
                     continue;
                 },
-            };
-            try out.append(a, .{ .run = n.run, .conversation = n.conversation, .text = n.text, .sure = sure, .pid = n.pid, .start = n.start, .boot = n.boot, .file = name });
+            }
+            const own = is == .own or (is == .maybe and startedFrom(s.io, self(), n.pid) == .yes);
+            try out.append(a, .{ .run = n.run, .conversation = n.conversation, .text = n.text, .sure = is != .maybe, .own = own, .pid = n.pid, .start = n.start, .boot = n.boot, .file = name });
         }
         std.mem.sort(Left, out.items, {}, struct {
             fn lt(_: void, x: Left, y: Left) bool {
@@ -187,6 +196,14 @@ pub const Store = struct {
             }
         }.lt);
         return out.items;
+    }
+
+    /// A note a kill cut short stands beside the others under another name.
+    /// (One of the last minute may be another harness' at work.)
+    fn half(s: *Store, d: Io.Dir, name: []const u8) void {
+        if (std.mem.indexOf(u8, name, ".json.tmp-") == null) return;
+        const st = d.statFile(s.io, name, .{}) catch return;
+        if (Io.Clock.real.now(s.io).nanoseconds - st.mtime.nanoseconds > 60 * std.time.ns_per_s) d.deleteFile(s.io, name) catch {};
     }
 
     /// Whether the harness that started it still runs: this one, or one
@@ -200,14 +217,15 @@ pub const Store = struct {
     }
 
     /// Ends the commands an earlier harness left, each with its process
-    /// group; those it isn't sure of get no signal.
+    /// group; those it isn't sure of, or was started from, get no signal.
     pub fn end(s: *Store, a: std.mem.Allocator) []const Ended {
         if (is_windows) return &.{};
         var out: std.ArrayList(Ended) = .empty;
         for (s.going(a)) |l| {
-            const how: @FieldType(Ended, "how") = if (!l.sure) .unsure else switch (endGroup(s.io, a, l)) {
+            const how: @FieldType(Ended, "how") = if (l.own) .own else if (!l.sure) .unsure else switch (endGroup(s.io, a, self(), l)) {
                 .gone => .ended,
                 .same => .stays,
+                .own => .own,
                 .maybe => .unsure,
             };
             if (how == .ended) {
@@ -220,23 +238,29 @@ pub const Store = struct {
     }
 };
 
-const State = enum { same, maybe, gone };
+/// `same`: its group may be signalled, and only then.
+const State = enum { same, own, maybe, gone };
 
 /// Whether the process that was started as `pid` at `start` in `boot`
-/// still goes. A new process never gets the number of a group that still
-/// has processes, so where another process has `pid`, the command's group
-/// is gone too.
-fn stateOf(io: Io, a: std.mem.Allocator, pid: i64, start: []const u8, boot: []const u8, now_boot: []const u8) State {
+/// still goes, and whether harness (process `me`) was started from it. A
+/// new process never gets the number of a group that still has processes,
+/// so where another process has `pid`, the command's group is gone too.
+fn stateOf(io: Io, a: std.mem.Allocator, me: i64, pid: i64, start: []const u8, boot: []const u8, now_boot: []const u8) State {
     if (is_windows) return .gone;
     // (0 and 1 stand for more than one process in kill())
     const n = std.math.cast(posix.pid_t, pid) orelse return .gone;
-    if (n <= 1 or pid == pidNumber()) return .gone;
+    if (n <= 1) return .gone;
     if (boot.len > 0 and now_boot.len > 0 and !std.mem.eql(u8, boot, now_boot)) return .gone;
     const known = start.len > 0 and boot.len > 0 and now_boot.len > 0;
     switch (look(io, a, pid)) {
         .here => |p| {
             if (start.len > 0 and !std.mem.eql(u8, p.start, start)) return .gone;
-            return if (known and p.group == pid) .same else .maybe;
+            if (!known or p.group != pid) return .maybe;
+            return switch (startedFrom(io, me, pid)) {
+                .no => .same,
+                .yes => .own,
+                .unknown => .maybe,
+            };
         },
         .none => return if (there(-n)) .maybe else .gone,
         .unknown => return if (there(n) or there(-n)) .maybe else .gone,
@@ -250,21 +274,51 @@ fn there(n: posix.pid_t) bool {
     return true;
 }
 
+/// Whether process `me` was started from the command that leads group
+/// `pid`: it is that command (exec), is in its group, or has a parent that
+/// is, however far up. The last is harness in a session or a terminal of
+/// its own that the command opened: stopped or ended, that takes harness
+/// along. Under a service manager or in another terminal harness has no
+/// such parent. A parent the system hides ends the search.
+fn startedFrom(io: Io, me: i64, pid: i64) enum { yes, no, unknown } {
+    var p = me;
+    for (0..256) |up| {
+        const is = kinOf(io, p) orelse return if (up == 0) .unknown else .no;
+        if (p == pid or is.group == pid) return .yes;
+        if (is.parent <= 1) return .no;
+        p = is.parent;
+    }
+    return .unknown;
+}
+
 /// Ends the group of a command. Each signal goes only while its first
 /// process is the one that was started. That one is stopped first: a
 /// stopped process stays, and while it does nobody else gets its number,
 /// so the rest of the group (one forked meanwhile too) is ended for sure.
-fn endGroup(io: Io, a: std.mem.Allocator, l: Left) State {
+/// What it stopped and then may not end goes on.
+fn endGroup(io: Io, a: std.mem.Allocator, me: i64, l: Left) State {
     const pid = std.math.cast(posix.pid_t, l.pid) orelse return .gone;
+    var stopped = false;
     for ([_]posix.SIG{ .STOP, .STOP, .KILL }) |sig| {
-        const is = stateOf(io, a, l.pid, l.start, l.boot, bootOf(io, a));
-        if (is != .same) return is;
-        posix.kill(-pid, sig) catch |e| return if (e == error.ProcessNotFound) .gone else .same;
-        if (sig == .STOP) io.sleep(.fromMilliseconds(10), .awake) catch {};
+        const is = stateOf(io, a, me, l.pid, l.start, l.boot, bootOf(io, a));
+        if (is != .same) {
+            // (gone: another process may have the number)
+            if (stopped and is != .gone) posix.kill(-pid, .CONT) catch {};
+            return is;
+        }
+        posix.kill(-pid, sig) catch |e| {
+            if (e == error.ProcessNotFound) return .gone;
+            if (stopped) posix.kill(-pid, .CONT) catch {};
+            return .same;
+        };
+        if (sig == .STOP) {
+            stopped = true;
+            io.sleep(.fromMilliseconds(10), .awake) catch {};
+        }
     }
     var waited: u32 = 0;
     while (waited < 1000) : (waited += 20) {
-        const is = stateOf(io, a, l.pid, l.start, l.boot, bootOf(io, a));
+        const is = stateOf(io, a, me, l.pid, l.start, l.boot, bootOf(io, a));
         if (is == .gone) return .gone;
         io.sleep(.fromMilliseconds(20), .awake) catch {};
     }
@@ -273,6 +327,13 @@ fn endGroup(io: Io, a: std.mem.Allocator, l: Left) State {
 
 fn startOf(is: Seen) []const u8 {
     return if (is == .here) is.here.start else "";
+}
+
+/// The process that stands for this harness in a test; 0: its own.
+pub var stand_in: i64 = 0;
+
+fn self() i64 {
+    return if (builtin.is_test and stand_in != 0) stand_in else pidNumber();
 }
 
 fn pidNumber() i64 {
@@ -316,6 +377,38 @@ const BsdInfo = extern struct {
     start_us: u64,
 };
 
+/// `struct proc_bsdshortinfo`: less, but of every user's processes.
+const ShortInfo = extern struct {
+    pid: u32,
+    ppid: u32,
+    pgid: u32,
+    status: u32,
+    comm: [16]u8,
+    rest: [8]u32,
+};
+
+const Kin = struct { parent: i64, group: i64 };
+
+/// A process' parent and group; null: the system doesn't say.
+fn kinOf(io: Io, pid: i64) ?Kin {
+    switch (builtin.os.tag) {
+        .macos => {
+            var info: ShortInfo = undefined;
+            const PROC_PIDT_SHORTBSDINFO = 13;
+            const n = proc_pidinfo(std.math.cast(c_int, pid) orelse return null, PROC_PIDT_SHORTBSDINFO, 0, &info, @sizeOf(ShortInfo));
+            if (n < @sizeOf(ShortInfo) or info.pid != pid) return null;
+            return .{ .parent = info.ppid, .group = info.pgid };
+        },
+        .linux => {
+            var path: [40]u8 = undefined;
+            var buf: [2048]u8 = undefined;
+            const text = Io.Dir.cwd().readFile(io, std.fmt.bufPrint(&path, "/proc/{d}/stat", .{pid}) catch return null, &buf) catch return null;
+            return kinLine(text);
+        },
+        else => return null,
+    }
+}
+
 fn lookMac(a: std.mem.Allocator, pid: i64) !Seen {
     if (!is_macos) return .unknown;
     var info: BsdInfo = undefined;
@@ -354,6 +447,15 @@ fn statLine(a: std.mem.Allocator, text: []const u8) !Seen {
         else => {},
     };
     return .unknown;
+}
+
+/// The parent and the group in such a line.
+fn kinLine(text: []const u8) ?Kin {
+    const at = std.mem.lastIndexOfScalar(u8, text, ')') orelse return null;
+    var it = std.mem.tokenizeAny(u8, text[at + 1 ..], " \n");
+    _ = it.next();
+    const parent = std.fmt.parseInt(i64, it.next() orelse return null, 10) catch return null;
+    return .{ .parent = parent, .group = std.fmt.parseInt(i64, it.next() orelse return null, 10) catch return null };
 }
 
 /// This boot's own number; "": the system has none.
@@ -443,6 +545,14 @@ const Fx = struct {
         return n;
     }
 
+    /// What writes `ticks` still does.
+    fn ticksOn(f: *Fx) !void {
+        const was = (try f.tmp.dir.statFile(t.io, "ticks", .{})).size;
+        var waited: u32 = 0;
+        while (waited < 5000 and (try f.tmp.dir.statFile(t.io, "ticks", .{})).size <= was + 4) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+        try t.expect((try f.tmp.dir.statFile(t.io, "ticks", .{})).size > was + 4);
+    }
+
     fn wroteSoon(f: *Fx, name: []const u8) !void {
         var waited: u32 = 0;
         while (waited < 5000) : (waited += 10) {
@@ -483,6 +593,127 @@ test "a_process_is_known_by_its_number_and_its_start" {
     try t.expect(look(t.io, a, 2_000_000_000) == .none);
 }
 
+test "the_group_harness_is_in_is_never_one_to_signal" {
+    if (is_windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // nothing is sent here: a signal to the test's own group would stop what
+    // runs the tests
+    const me = pidNumber();
+    const boot = bootOf(t.io, a);
+    try t.expect(startedFrom(t.io, me, me) == .yes);
+    try t.expect(startedFrom(t.io, me, kinOf(t.io, me).?.group) == .yes);
+    var p = me;
+    while (p > 1) {
+        const is = kinOf(t.io, p) orelse break;
+        for ([_]i64{ p, is.group }) |x| {
+            const now = look(t.io, a, x);
+            const got = stateOf(t.io, a, me, x, startOf(now), boot, boot);
+            try t.expect(got != .same);
+            // (a group's first process may have ended, or be another user's)
+            if (x > 1 and now == .here and now.here.group == x) try t.expect(got == .own);
+        }
+        p = is.parent;
+    }
+}
+
+test "a_command_harness_was_started_from_is_found_and_left_alone" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    var c: Child = undefined;
+    try c.start(f.root, "trap 'echo x > signalled' HUP INT TERM CONT; sh -c 'echo $$ > in.tmp; mv in.tmp in; exec sleep 30' & while [ ! -e go ]; do echo x >> ticks; sleep 0.05; done");
+    defer c.stop();
+    try f.wroteSoon("in");
+    const in = try std.fmt.parseInt(i64, std.mem.trim(u8, try f.tmp.dir.readFileAlloc(t.io, "in", a, .limited(32)), " \n"), 10);
+    try f.left(c.pid, look(t.io, a, c.pid).here.start);
+    // the harness that runs is in no such group
+    try t.expect(startedFrom(t.io, pidNumber(), c.pid) == .no);
+    try t.expect(f.store.going(a)[0].sure and !f.store.going(a)[0].own);
+    // a harness it started, and one it became
+    defer stand_in = 0;
+    for ([_]i64{ in, c.pid }) |me| {
+        stand_in = me;
+        const l = f.store.going(a);
+        try t.expectEqual(@as(usize, 1), l.len);
+        try t.expect(l[0].sure and l[0].own);
+        const got = f.store.end(a);
+        try t.expectEqual(@as(usize, 1), got.len);
+        try t.expect(got[0].how == .own);
+        try t.expectEqual(@as(usize, 1), try f.notes());
+    }
+    // one in a group of its own, below it
+    try t.expect(kinOf(t.io, c.pid).?.group == c.pid);
+    try t.expect(startedFrom(t.io, c.pid, kinOf(t.io, pidNumber()).?.group) == .yes);
+    try f.ticksOn();
+    try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "signalled", .{}));
+    // its first process over, harness is still in the group
+    stand_in = in;
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "go", .data = "" });
+    var waited: u32 = 0;
+    while (waited < 5000 and look(t.io, a, c.pid) != .none) : (waited += 10) t.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    const l = f.store.going(a);
+    try t.expectEqual(@as(usize, 1), l.len);
+    try t.expect(!l[0].sure and l[0].own);
+    try t.expect(f.store.end(a)[0].how == .own);
+    try t.expect(look(t.io, a, in) == .here);
+}
+
+test "a_command_that_was_stopped_and_can_t_be_told_any_more_goes_on" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    var c: Child = undefined;
+    try c.start(f.root, "trap 'echo x > continued' CONT; echo x > up; while :; do echo x >> ticks; sleep 0.05; done");
+    defer c.stop();
+    try f.wroteSoon("up");
+    try f.left(c.pid, look(t.io, a, c.pid).here.start);
+    const l = f.store.going(a)[0];
+    // the first look at it is answered, the next isn't: no memory for it
+    var one = std.testing.FailingAllocator.init(a, .{});
+    try t.expect(stateOf(t.io, one.allocator(), pidNumber(), l.pid, l.start, l.boot, bootOf(t.io, one.allocator())) == .same);
+    var none = std.testing.FailingAllocator.init(a, .{ .fail_index = one.alloc_index });
+    try t.expect(endGroup(t.io, none.allocator(), pidNumber(), l) == .maybe);
+    try f.wroteSoon("continued");
+    try f.ticksOn();
+}
+
+test "a_note_is_the_owners_alone_and_replaced_whole" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.left(2_000_000_000, "1");
+    var d = try Io.Dir.cwd().openDir(t.io, f.store.dir, .{});
+    defer d.close(t.io);
+    const name = "2000000000-1.json";
+    try t.expectEqual(@as(u32, 0o600), @as(u32, @intCast((try d.statFile(t.io, name, .{})).permissions.toMode() & 0o777)));
+    // a reader has the old one or the new one, never a part
+    const was = try d.readFileAlloc(t.io, name, a, .limited(4096));
+    var old = try d.openFile(t.io, name, .{});
+    defer old.close(t.io);
+    _ = try f.store.note(a, .{ .run = 9, .pid = 2_000_000_000, .start = "1", .harness = 2_000_000_000 });
+    var buf: [4096]u8 = undefined;
+    try t.expectEqualStrings(was, buf[0..try old.readPositionalAll(t.io, &buf, 0)]);
+    try t.expect(!std.mem.eql(u8, was, try d.readFileAlloc(t.io, name, a, .limited(4096))));
+    // half ones: that of a kill goes, that of another harness stays
+    try d.writeFile(t.io, .{ .sub_path = "5-1.json.tmp-aa", .data = "{" });
+    try d.writeFile(t.io, .{ .sub_path = "6-1.json.tmp-bb", .data = "{" });
+    var half = try d.openFile(t.io, "5-1.json.tmp-aa", .{ .mode = .read_write });
+    defer half.close(t.io);
+    try half.setTimestamps(t.io, .{ .modify_timestamp = .{ .new = .{ .nanoseconds = Io.Clock.real.now(t.io).nanoseconds - 100 * std.time.ns_per_s } } });
+    try t.expectEqual(@as(usize, 0), f.store.going(a).len);
+    try t.expectError(error.FileNotFound, d.statFile(t.io, "5-1.json.tmp-aa", .{}));
+    _ = try d.statFile(t.io, "6-1.json.tmp-bb", .{});
+    try t.expectEqual(@as(usize, 1), try f.notes());
+}
+
 test "a_line_of_proc_stat_is_read_past_a_name_with_brackets_and_blanks" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
@@ -490,6 +721,8 @@ test "a_line_of_proc_stat_is_read_past_a_name_with_brackets_and_blanks" {
     const is = try statLine(a, "4242 (sh) S 1 (x) 7) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 2600960 200 18446744073709551615 1 1\n");
     try t.expectEqualStrings("987654", is.here.start);
     try t.expectEqual(@as(i64, 4242), is.here.group);
+    try t.expectEqual(Kin{ .parent = 1, .group = 77 }, kinLine("4242 (sh) S 1 (x) 7) S 1 77 4242 0 -1").?);
+    try t.expect(kinLine("4242 (sh) S 1") == null);
     try t.expect(try statLine(a, "4242 (sh) Z 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 0 0\n") == .none);
     try t.expect(try statLine(a, "4242 (sh) S 1 4242\n") == .unknown);
     try t.expect(try statLine(a, "") == .unknown);
@@ -524,10 +757,7 @@ test "a_foreign_process_with_a_kept_number_gets_no_signal" {
     try t.expectEqual(@as(usize, 1), got.len);
     try t.expect(got[0].how == .unsure and !got[0].left.sure);
     // it goes on, as if nothing had been
-    const was = (try f.tmp.dir.statFile(t.io, "ticks", .{})).size;
-    var waited: u32 = 0;
-    while (waited < 5000 and (try f.tmp.dir.statFile(t.io, "ticks", .{})).size <= was + 4) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
-    try t.expect((try f.tmp.dir.statFile(t.io, "ticks", .{})).size > was + 4);
+    try f.ticksOn();
     try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "signalled", .{}));
     try t.expectEqualStrings(is.start, look(t.io, a, c.pid).here.start);
 }
@@ -538,9 +768,10 @@ test "a_note_that_names_no_command_of_a_run_reaches_nobody" {
     try f.init();
     defer f.deinit();
     const a = f.arena.allocator();
-    // numbers that stand for more than one process in kill(), and harness
-    // itself
-    for ([_]i64{ 1, 0, -1, -2, std.math.maxInt(i64), pidNumber() }) |pid| try f.left(pid, startOf(look(t.io, a, pid)));
+    // numbers that stand for more than one process in kill(), and harness'
+    // own, a command's before
+    for ([_]i64{ 1, 0, -1, -2, std.math.maxInt(i64) }) |pid| try f.left(pid, startOf(look(t.io, a, pid)));
+    try f.left(pidNumber(), "1");
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.store.dir, "cut.json" }), .data = "{\"run\":2" });
     try t.expectEqual(@as(usize, 0), f.store.end(a).len);
     try t.expectEqual(@as(usize, 0), try f.notes());
