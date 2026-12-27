@@ -3762,7 +3762,7 @@ test "desk_a_press_or_an_enter_does_only_what_stood_there_long_enough" {
     // change when what it named has closed
     try expectHas(js, "  Object.assign(line, { hold, at: Infinity });\n  requestAnimationFrame(() => {\n    line.at = Date.now();\n  });");
     try expectHas(js, "  const now = still ? again.key : n > 0 ? denied.key : meant.read ? meant.key : \"\";\n  const does = said || now === lineNow.does ? now : \"\";");
-    try expectHas(js, "  if (same && does === lineNow.does && S.conv === lineNow.conv) return;\n  const turns = !!lineNow.does && does !== lineNow.does && S.conv === lineNow.conv;");
+    try expectHas(js, "  if (same && does === lineNow.does && S.conv === lineNow.conv) return;\n  // (one that is still held: so is the one that takes its place)\n  const turns = S.conv === lineNow.conv && ((!!lineNow.does && does !== lineNow.does) || (lineNow.hold && tooSoon(lineNow.at)));");
     try expectHas(js, "  lineNow = { does, conv: S.conv };\n  lineAnew(turns || (n > 0 && Date.now() - denied.at < 500));");
     try expectHas(js, "    // (its line went with these words: the next ones are held by none)\n    lineNow = { does: \"\", conv: S.conv, hold: false, at: 0 };");
     try expectHas(js, "  if (all ? lineNow.does : lineNow.hold && Date.now() - lineNow.at < 500) lineAnew(true);");

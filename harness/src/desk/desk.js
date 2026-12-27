@@ -1326,7 +1326,8 @@ function sayDenies() {
   const does = said || now === lineNow.does ? now : "";
   const same = said === $("denyNote").textContent;
   if (same && does === lineNow.does && S.conv === lineNow.conv) return;
-  const turns = !!lineNow.does && does !== lineNow.does && S.conv === lineNow.conv;
+  // (one that is still held: so is the one that takes its place)
+  const turns = S.conv === lineNow.conv && ((!!lineNow.does && does !== lineNow.does) || (lineNow.hold && tooSoon(lineNow.at)));
   if (!same) overLog(() => noteNow("denyNote", said), $("denyNote"));
   lineNow = { does, conv: S.conv };
   lineAnew(turns || (n > 0 && Date.now() - denied.at < 500));
