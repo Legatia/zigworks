@@ -237,6 +237,8 @@ pub const Undone = struct {
     /// The files (a database with its side files as one) already as
     /// before the run.
     already: usize = 0,
+    /// An undo before this one put some of it back, or all.
+    partly: bool = false,
 };
 
 /// The files that go with a database file: SQLite's write-ahead log, its
@@ -516,6 +518,13 @@ pub const Store = struct {
     /// symbolic link. `workspace` holds the folders; `f` gives their skip
     /// patterns for that snapshot.
     pub fn undo(s: *Store, arena: std.mem.Allocator, rid: u64, workspace: []const u8, f: ?*const folders.Folders) !Undone {
+        return s.undoIn(arena, rid, workspace, f, null);
+    }
+
+    /// `undo`, of a run undone whole before when `only` is given: in these
+    /// folders, which a restore put back to what the run left; in all others
+    /// it is undone (`already`), whatever other undos did with its files.
+    pub fn undoIn(s: *Store, arena: std.mem.Allocator, rid: u64, workspace: []const u8, f: ?*const folders.Folders, only: ?[]const []const u8) !Undone {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
         const pairs = try s.pairsLocked(arena, rid);
@@ -533,6 +542,13 @@ pub const Store = struct {
         var refused: usize = 0;
         var why: std.ArrayList(u8) = .empty;
         for (pairs) |p| {
+            if (only) |those| if (p.after != null and !holds(those, p.name)) {
+                if (p.changed == 0) continue;
+                out.already += p.changed;
+                try done.append(arena, .{ .name = p.name });
+                try seen.append(arena, p.name);
+                continue;
+            };
             const fdir = try s.folderDir(arena, p.name);
             const b: ?Snap = if (p.before) |id| s.load(arena, fdir, id) catch null else null;
             const af: ?Snap = if (p.after) |id| s.load(arena, fdir, id) catch null else null;
@@ -593,6 +609,11 @@ pub const Store = struct {
 
         pub const leave_out_null = {};
     };
+
+    fn holds(all: []const []const u8, name: []const u8) bool {
+        for (all) |x| if (std.mem.eql(u8, x, name)) return true;
+        return false;
+    }
 
     fn notUndone(why: *std.ArrayList(u8), arena: std.mem.Allocator, name: []const u8, reason: []const u8) !void {
         try why.print(arena, "{s}{s}: {s}", .{ if (why.items.len > 0) "; " else "", if (std.mem.eql(u8, name, "/")) "the workspace" else name, reason });

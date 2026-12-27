@@ -178,6 +178,11 @@ under `harness-vVERSION`.
 - Undo and `/restore` make a folder again that is gone, then put its files
   back. They put none back and said "Not put back: a.md (FileNotFound)." Where
   it can't be made: "the folder is gone and can't be made: not allowed".
+- A run undone whole stays undone. After a later `/undo` of the run before it,
+  a further one put its files back; it says "Run 42's changes are undone
+  already." now, until a `/restore` takes the undo back.
+- "Nothing more of run 41 was undone." says "more" only where some of it was
+  undone before.
 - A `/restore` that changed nothing no longer names a `/restore` that undoes
   it.
 - Apply, for a run in a copy, names the files it wrote over or removed that
