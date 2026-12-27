@@ -7554,7 +7554,7 @@ pub const Core = struct {
     }
 
     /// The size of a closed item's text answer, also once it is hidden.
-    fn answerBytes(it: *const inbox_mod.Item) usize {
+    fn answerBytes(it: *const inbox_mod.Item) ?usize {
         if (it.hidden) |h| if (h.answer) |m| return m.bytes;
         if (it.answer) |an| if (an.text) |x| return x.len;
         return 0;
@@ -7584,7 +7584,7 @@ pub const Core = struct {
                 said = said[w.len..];
             };
             const again = if (ans.key) |k| std.mem.eql(u8, k, "again") else false;
-            c.log.write(.inbox, it.private, .{ .event = "answered", .item = it.id, .key = ans.key, .via = @tagName(ans.via), .bytes = answerBytes(it), .title = logTitle(it), .answer = said, .rest = if (again) null else restBytes(it) }) catch {};
+            c.log.write(.inbox, it.private, .{ .event = "answered", .item = it.id, .key = ans.key, .via = @tagName(ans.via), .bytes = if (it.asksSecret()) null else answerBytes(it), .title = logTitle(it), .answer = said, .rest = if (again) null else restBytes(it) }) catch {};
         } else c.log.write(.inbox, it.private, .{ .event = @tagName(it.status), .item = it.id, .title = logTitle(it), .why = ans.text, .rest = if (it.status == .done) null else restBytes(it) }) catch {};
     }
 
@@ -9429,23 +9429,51 @@ pub const Core = struct {
 
     /// `/answer ID TEXT` in conversation `conv`: the text answer to item ID.
     fn answerCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8, via: inbox_mod.Via) ![]const u8 {
-        const usage = "Use /answer ID TEXT: the item's number, then your words.";
         const w = util.splitWord(rest);
-        const id = std.fmt.parseInt(u64, w.word, 10) catch return usage;
-        if (w.rest.len == 0) return usage;
+        const id = std.fmt.parseInt(u64, w.word, 10) catch return answer_usage;
+        if (w.rest.len == 0 or c.answerHidden(rest)) return answer_usage;
         words_private = c.convPrivate(conv);
         defer words_private = false;
         return c.tookText(a, id, c.answerItem(id, "", w.rest, via));
+    }
+
+    const answer_usage = "Use /answer ID TEXT: the item's number, then your words.";
+
+    /// What stands behind `/answer` in the owner's words `text`, also where
+    /// no blank does ("/answer482135"); null: another command, or none.
+    fn behindAnswer(c: *const Core, a: std.mem.Allocator, text: []const u8) ?[]const u8 {
+        const w = util.splitWord(text);
+        if (std.mem.eql(u8, c.commandWord(a, w.word), "/answer")) return w.rest;
+        if (!std.ascii.startsWithIgnoreCase(w.word, "/answer")) return null;
+        return std.mem.trim(u8, text, " \t\r\n")["/answer".len..];
+    }
+
+    /// A question for a secret waits and what stands behind `/answer` doesn't
+    /// begin with the number of an open item: all of it may be the secret, a
+    /// number too ("482135", "482 135"). It is shown and kept nowhere.
+    fn answerHidden(c: *Core, rest: []const u8) bool {
+        const word = util.splitWord(rest).word;
+        if (word.len == 0) return false;
+        const id: ?u64 = for (word) |ch| {
+            if (!std.ascii.isDigit(ch)) break null;
+        } else if (word[0] == '0') null else std.fmt.parseInt(u64, word, 10) catch null;
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        if (id) |n| if (c.inbox.find(n)) |it| if (it.status == .open) return false;
+        for (c.inbox.items.items) |it| if (it.status == .open and it.asksSecret()) return true;
+        return false;
     }
 
     /// `/answer`'s words `rest`, sent in `conv`, as the log and the desk's
     /// echo in Telegram show them: without the answer where that
     /// conversation is private, or the item, or the item asks for a secret;
     /// so too where no item has the number, or no number comes first (a
-    /// slip of it, whatever it was meant for).
+    /// slip of it, whatever it was meant for). Nothing of them where all may
+    /// be a secret (`answerHidden`).
     fn answerShown(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) []const u8 {
         const w = util.splitWord(rest);
         if (w.word.len == 0) return rest;
+        if (c.answerHidden(rest)) return "(withheld)";
         const id = std.fmt.parseInt(u64, w.word, 10) catch return "(withheld)";
         if (w.rest.len == 0) return rest;
         const private = c.convPrivate(conv);
@@ -9461,23 +9489,20 @@ pub const Core = struct {
 
     /// The owner's words `text` as the desk's chat keeps them: `/answer 14
     /// (withheld)` for an answer to a question that asks for a secret, taken
-    /// or not. So too while one waits and no item has the number, or none
-    /// comes first. (Such an answer on the item's card stands nowhere.)
+    /// or not, and `/answer (withheld)` where all of it may be one
+    /// (`answerHidden`). (Such an answer on the item's card stands nowhere.)
     fn withoutSecret(c: *Core, a: std.mem.Allocator, text: []const u8) []const u8 {
-        const w = util.splitWord(text);
-        if (w.rest.len == 0 or !std.mem.eql(u8, c.commandWord(a, w.word), "/answer")) return text;
-        const to = util.splitWord(w.rest);
-        const id = std.fmt.parseInt(u64, to.word, 10) catch null;
-        if (id != null and to.rest.len == 0) return text;
+        const rest = c.behindAnswer(a, text) orelse return text;
+        if (c.answerHidden(rest)) return "/answer (withheld)";
+        const to = util.splitWord(rest);
+        if (to.rest.len == 0) return text;
+        const id = std.fmt.parseInt(u64, to.word, 10) catch return text;
         const secret = secret: {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
-            if (id) |n| if (c.inbox.find(n)) |it| break :secret it.asksSecret();
-            for (c.inbox.items.items) |it| if (it.status == .open and it.asksSecret()) break :secret true;
-            break :secret false;
+            break :secret if (c.inbox.find(id)) |it| it.asksSecret() else false;
         };
         if (!secret) return text;
-        if (id == null) return "/answer (withheld)";
         return std.fmt.allocPrint(a, "/answer {s} (withheld)", .{to.word}) catch "/answer (withheld)";
     }
 
@@ -22052,8 +22077,10 @@ pub const Core = struct {
     fn commandFrom(c: *Core, a: std.mem.Allocator, conv: []const u8, text: []const u8, via: inbox_mod.Via) ![]const u8 {
         const w = util.splitWord(text);
         if (w.word.len == 0) return "";
-        const cmd = c.commandWord(a, w.word);
-        const rest = w.rest;
+        // ("/answer482135" is no command, but may hold an answer)
+        const given = c.behindAnswer(a, text);
+        const cmd = if (given != null) "/answer" else c.commandWord(a, w.word);
+        const rest = given orelse w.rest;
         // a token pasted into /setup is not kept, in the log either
         // nor a medication's name (Meds), nor an answer (answerShown)
         const logged = if (std.mem.eql(u8, cmd, "/setup") and butler.anyTokenLike(rest)) "(withheld: it looks like a token)" else if (std.mem.eql(u8, cmd, "/med") or std.mem.eql(u8, cmd, "/meds")) meds_mod.loggedArgs(rest) else if (std.mem.eql(u8, cmd, "/workflow") or std.mem.eql(u8, cmd, "/workflows")) c.workflowLoggedArgs(a, rest) else if (std.mem.eql(u8, cmd, "/answer")) c.answerShown(a, conv, rest) else rest;
@@ -22301,7 +22328,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/receipt")) return c.receiptText(a, conv, rest);
         if (eql(u8, cmd, "/history")) return c.historyText(a, conv, rest);
         if (eql(u8, cmd, "/inbox")) return c.inboxCommand(a, conv);
-        if (eql(u8, cmd, "/answer")) return c.answerCommand(a, conv, rest, via);
+        if (eql(u8, cmd, "/answer")) return if (eql(u8, c.commandWord(a, w.word), cmd)) c.answerCommand(a, conv, rest, via) else answer_usage;
         if (eql(u8, cmd, "/grants")) return c.grantsText(a);
         if (eql(u8, cmd, "/grant")) return c.grantCommand(a, rest);
         if (eql(u8, cmd, "/conversation")) return c.conversationCommand(a, conv, rest);
@@ -26568,9 +26595,7 @@ pub const Core = struct {
         // a token pasted here isn't sent on to Telegram, nor is an answer (it isn't on the item's card either)
         // (/answer's words neither, where the log hasn't them: answerShown)
         if (c.cfg.desk.echo and words != .answers and !butler.anyTokenLike(text)) {
-            const w = util.splitWord(text);
-            const answer = std.mem.eql(u8, c.commandWord(a, w.word), "/answer");
-            c.deskEcho(a, conv, if (answer) std.fmt.allocPrint(a, "/answer {s}", .{c.answerShown(a, conv, w.rest)}) catch "/answer" else text);
+            c.deskEcho(a, conv, if (c.behindAnswer(a, text)) |rest| std.fmt.allocPrint(a, "/answer {s}", .{c.answerShown(a, conv, rest)}) catch "/answer" else text);
         }
         // (only a command can be a control's: anything else is the owner's words whatever the page says)
         const control = (jv.boolean(jv.get(v, "control")) orelse false) and text[0] == '/';
@@ -62761,6 +62786,33 @@ test "of_an_answer_that_arrived_in_part_the_rest_goes_when_the_wait_is_over" {
     try expectHas(try f.core.inboxJson(f.e.arena.allocator(), false), "\"items\":[]");
 }
 
+test "of_a_post_that_is_no_answer_the_rest_goes_when_the_wait_is_over" {
+    // straight through the channel (a command's reply, an item's own post),
+    // and one with links
+    for ([_]bool{ false, true }) |links| {
+        var f: Fix = undefined;
+        try f.init("[desk]\necho = off\n", "", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        var long: std.ArrayList(u8) = .empty;
+        while (long.items.len < 9000) try long.print(a, "line {d}\n", .{long.items.len});
+        const text = std.mem.trimEnd(u8, long.items, "\n");
+        f.rec.arrive = 1;
+        f.rec.arrive_limited = true;
+        if (links) {
+            _ = try f.core.sendTextRich("main", text, &.{.{ .kind = .text_link, .offset = 5000, .len = 4, .url = "https://example.com/" }}, null, false);
+        } else {
+            const ch = f.core.chan.?;
+            _ = try ch.send(ch.ctx, (try f.core.placeOf(a, "main")).place, text);
+        }
+        try t.expectEqualStrings(text[0..4096], try f.rec.wentIn(a, "main"));
+        limitOver(&f);
+        // no byte twice, and none left out
+        try t.expectEqualStrings(text, try f.rec.wentIn(a, "main"));
+        try expectHas(try f.core.inboxJson(a, false), "\"items\":[]");
+    }
+}
+
 test "an_answer_that_waits_for_its_channel_when_harness_stops_is_kept" {
     var f: Fix = undefined;
     try f.init("[desk]\necho = off\n", "", "");
@@ -63549,24 +63601,16 @@ test "words_answered_by_command_to_a_private_question_or_one_for_a_secret_are_in
     try deskSends(&f, "main", "/answer 77");
     // a slip of the number, or none at all
     try t.expectEqual(5, try openQuestion(&f, "main", "What is the password of the router?"));
-    try deskSends(&f, "main", "/answer 55 wordsE");
-    try f.rec.waitFor("You, on the desk: /answer 55 (withheld)");
-    try deskSends(&f, "main", "/answer wordsF of mine");
-    try f.rec.waitFor("You, on the desk: /answer (withheld)");
-    try deskSends(&f, "main", "/answer wordsG");
-    for (0..100) |_| {
-        if (f.rec.count("You, on the desk: /answer (withheld)") == 2) break;
-        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
-    }
-    try t.expectEqual(2, f.rec.count("You, on the desk: /answer (withheld)"));
+    for ([_][]const u8{ "/answer 55 wordsE", "/answer wordsF of mine", "/answer wordsG" }) |x| try deskSends(&f, "main", x);
+    outDone(&f);
+    try t.expectEqual(3, f.rec.count("You, on the desk: /answer (withheld)"));
     _ = try f.core.command(a, "/answer wordsG");
     const lt = try logText(&f);
     try expectHas(lt, "\"command\":\"/answer\",\"args\":\"1 (withheld)\"");
     try expectHas(lt, "\"command\":\"/answer\",\"args\":\"2 (withheld)\"");
     try expectHas(lt, "\"command\":\"/answer\",\"args\":\"3 green\"");
     try expectHas(lt, "\"command\":\"/answer\",\"args\":\"77\"");
-    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"55 (withheld)\"");
-    try expectHas(lt, "\"command\":\"/answer\",\"args\":\"(withheld)\"");
+    try t.expectEqual(4, std.mem.count(u8, lt, "\"command\":\"/answer\",\"args\":\"(withheld)\""));
     for ([_][]const u8{ "wordsA", "wordsB", "wordsC", "wordsD", "wordsE", "wordsF", "wordsG" }) |x| {
         try expectNot(lt, x);
         try t.expectEqual(0, f.rec.count(x));
@@ -63600,7 +63644,7 @@ test "desk_alone_an_answer_by_command_to_a_question_for_a_secret_stands_without_
     // none waits now
     try deskSends(&f, "main", "/answer 44 blue");
     const h = try deskHistory(&f, "main");
-    for ([_][]const u8{ "/answer 1 green", "/answer 33 (withheld)", "/answer (withheld)", "/answer 2 (withheld)", "/answer 44 blue" }) |x| {
+    for ([_][]const u8{ "/answer 1 green", "/answer (withheld)", "/answer 2 (withheld)", "/answer 44 blue" }) |x| {
         try expectHas(h, try std.fmt.allocPrint(a, "\"from\":\"you\",\"text\":\"{s}\"", .{x}));
     }
     const fed = try deskwin.sinceJson(a, try f.core.desk_feed.since(a, from, 0, null));
@@ -63609,6 +63653,74 @@ test "desk_alone_an_answer_by_command_to_a_question_for_a_secret_stands_without_
         try expectNot(h, x);
         try expectNot(fed, x);
     }
+}
+
+test "a_number_behind_answer_may_be_the_secret_a_question_waits_for_and_stands_nowhere" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    // the first is closed, the second open, and the third is for a secret
+    try t.expectEqual(1, try openQuestion(&f, "main", "Which colour?"));
+    try deskSends(&f, "main", "/answer 1 green");
+    try t.expectEqual(2, try openQuestion(&f, "main", "Which size?"));
+    try t.expectEqual(3, try openQuestion(&f, "main", "What is the login code?"));
+    try t.expect(f.core.inbox.find(3).?.asksSecret());
+    const from = f.core.desk_feed.last();
+    // the code alone, in two parts, before words, behind the number of a
+    // closed item, on a line of its own, and with no blank before it; on
+    // the desk and in Telegram
+    const slips = [_][]const u8{ "/answer 48213590", "/answer 482 13590", "/answer 482 wordsX", "/answer 1 48213590", "/Answer\n48213590", "/answer48213590" };
+    for (slips) |x| {
+        try deskSends(&f, "main", x);
+        try f.core.handleTextIn("main", x);
+    }
+    // an open item's number is none
+    try deskSends(&f, "main", "/answer 2");
+    outDone(&f);
+    const usage = "Use /answer ID TEXT: the item's number, then your words.";
+    const says = try deskSays(&f, "main");
+    try t.expectEqual(2 * slips.len, std.mem.count(u8, says, "you: /answer (withheld)\nharness: " ++ usage ++ "\n"));
+    try expectHas(says, "you: /answer 2\nharness: " ++ usage ++ "\n");
+    try t.expectEqual(slips.len, f.rec.count("You, on the desk: /answer (withheld)"));
+    try t.expectEqual(1, f.rec.count("You, on the desk: /answer 2"));
+    try t.expectEqual(2 * slips.len, std.mem.count(u8, try logText(&f), "\"command\":\"/answer\",\"args\":\"(withheld)\""));
+    try t.expect(f.core.inbox.find(3).?.status == .open);
+    const parts = [_][]const u8{ "48213590", "482 13590", "wordsX", "482 (withheld)", "1 (withheld)", "tem 482" };
+    try noneHas(&f, from, &parts);
+    // its own answer goes to it; the log gives no length of it
+    try deskSends(&f, "main", "/answer 3 48213590");
+    outDone(&f);
+    try expectHas(try deskSays(&f, "main"), "you: /answer 3 (withheld)\nharness: ");
+    try t.expect(f.core.inbox.find(3).?.status != .open);
+    try expectHas(try logText(&f), "\"event\":\"answered\",\"item\":1,\"key\":\"text\",\"via\":\"bar\",\"bytes\":5,");
+    try expectHas(try logText(&f), "\"event\":\"answered\",\"item\":3,\"key\":\"text\",\"via\":\"bar\",\"bytes\":null,");
+    try noneHas(&f, from, &parts);
+    // after a restart the same, in what /history says of the log too, and
+    // an agent asked then is given none of it
+    try restart(&f);
+    try deskSends(&f, "main", "/history");
+    outDone(&f);
+    try expectHas(try deskSays(&f, "main"), "you: /history\nharness: ");
+    try noneHas(&f, 0, &parts);
+    try f.e.script(1, model.textReply("The tide is out."));
+    try f.core.startWorker();
+    try deskSends(&f, "main", "how is the tide?");
+    try f.rec.waitFor("The tide is out.");
+    waitIdle(f.core);
+    for (parts) |x| try expectNot(try f.e.request(1), x);
+    try noneHas(&f, 0, &parts);
+}
+
+/// None of `words` is in main's chat, what the desk's pages were told since
+/// `from`, their state, what went to Telegram, or a file of harness.
+fn noneHas(f: *Fix, from: u64, words: []const []const u8) !void {
+    const a = f.e.arena.allocator();
+    const shown = [_][]const u8{ try deskHistory(f, "main"), try deskwin.sinceJson(a, try f.core.desk_feed.since(a, from, 0, null)), deskCall(f, .GET, "state", "", "").body, try f.core.inboxJson(a, true) };
+    for (words) |x| {
+        for (shown) |s| try expectNot(s, x);
+        try t.expectEqual(0, f.rec.count(x));
+    }
+    try inNoFile(f, words);
 }
 
 test "what_is_withheld_of_an_answer_is_in_no_rest_of_a_kept_post_either" {

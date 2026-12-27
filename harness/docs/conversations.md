@@ -614,8 +614,9 @@ Runs on this machine (host), in the workspace.
   log and the desk's "You, on the desk: …" have "(withheld)" for the text
   where the conversation or the item is private, the item asks for a
   password or a code, or no item has that ID. The desk's own chat has it too
-  where the item asks for a password or a code, and while such a question
-  waits and no item has that ID. While
+  where the item asks for a password or a code. While such a question
+  waits, all behind `/answer` is "(withheld)" in the three, unless the
+  number of an open item comes first: any other number may be the code. While
   one approval of a run waits in a conversation, a plain message of yours
   there (in Telegram, the terminal or the desk; not a command) is its
   answer the same way, so "no, use staging" changes the task without a
