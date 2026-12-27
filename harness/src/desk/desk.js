@@ -146,11 +146,12 @@ addEventListener("keyup", (e) => {
  * The page itself puts the focus on `e`. After a press of the pointer
  * nothing is scrolled for it: what is under the hand stays there. From the
  * keyboard `e` comes into view, and every row of answers that moves by it is
- * held as any other that moves (heldRows).
+ * held as any other that moves (heldRows). So does the item that is `next`
+ * after one was answered, with the pointer too, unless that is on something else.
  */
-function goTo(e) {
+function goTo(e, next) {
   e.focus({ preventScroll: true });
-  if (keyed) heldRows(() => frameOf(e).scrollIntoView({ block: "nearest" }), true);
+  if (keyed || (next && !anchors().some((x) => !e.contains(x)))) heldRows(() => frameOf(e).scrollIntoView({ block: "nearest" }), true);
 }
 /** What wears a field's ring: the message field's box, else the field itself. */
 const frameOf = (e) => e.closest("#compose .field") ? $("compose") : e;
@@ -577,6 +578,7 @@ function pointerTo(at) {
 /** Whether the pointer is over `e`. */
 const under = (e) => !!pointerAt && e.contains(document.elementFromPoint(pointerAt[0], pointerAt[1]));
 
+const CONTROLS = "button, a, input, textarea, select, summary, label, [tabindex]:not(#log, .msg, .item)";
 /** What keeps its place through a change the page makes by itself: the control the focus is on, and the one under the pointer. */
 function anchors() {
   const out = [];
@@ -589,7 +591,7 @@ function anchors() {
   const hit = pointerAt && document.elementFromPoint(pointerAt[0], pointerAt[1]);
   // (answers that take no press now let the pointer through: their row, or the closed item's box, is what it is on)
   // (and the text of an item that is being read is what it is on, as a control is)
-  const on = hit && (hit.closest("button, a, input, textarea, select, summary, label, [tabindex]:not(#log, .msg, .item)") || hit.closest(".choices, .actions, .item.sent, .item.gone, .item.waits, .item.covers, .msg.sent"));
+  const on = hit && (hit.closest(CONTROLS) || hit.closest(".choices, .actions, .item.sent, .item.gone, .item.waits, .item.covers, .msg.sent"));
   if (on && !out.includes(on)) out.push(on);
   // (what is held at the top of its list stands for the box it is in: that is what moves)
   return out.map((e) => (e.closest(".title-foot") ? e.closest(".item") : e));
@@ -650,11 +652,16 @@ function steady(change, otherwise, first) {
   }, S.drawn);
 }
 function stay(change, otherwise, first) {
-  const held = gliding() ? [] : anchors().map((e) => [e, e.getBoundingClientRect().top]);
+  const a = document.activeElement;
+  // (the focus holds nothing against what is being read when it is out of view, or somewhere the owner has left: keepRead)
+  const left = (e) => e.contains(a) && !under(e) && (!midSeen(a) || reading(a));
+  // (the item kept in view as the list was drawn stays there too as the chat over it is drawn next; it only scrolls)
+  const kept = gliding() ? null : readKept;
+  const held = gliding() ? [] : [...(kept ? [kept.box] : []), ...anchors()].map((e) => [e, e.getBoundingClientRect().top, !(kept && e === kept.box) && left(e)]);
   const back = (page) => {
     let off = 0;
-    for (const [e, was] of held) {
-      if (!e.isConnected) continue;
+    for (const [e, was, leaves] of held) {
+      if (!e.isConnected || (leaves && readKept)) continue;
       for (let box = e.parentElement; box; box = box.parentElement) {
         const d = e.getBoundingClientRect().top - was;
         if (Math.abs(d) < 0.5) break;
@@ -663,7 +670,7 @@ function stay(change, otherwise, first) {
         } else if (box.scrollHeight > box.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(box).overflowY)) box.scrollTop += d;
       }
       const left = e.getBoundingClientRect().top - was;
-      if (!off && Math.abs(left) >= 0.5) off = left;
+      if (!off && !(kept && e === kept.box) && Math.abs(left) >= 0.5) off = left;
     }
     return off;
   };
@@ -675,7 +682,7 @@ function stay(change, otherwise, first) {
   }
   // beside the chat the page does not scroll: a side panel with nothing left to scroll by is set off instead
   const side = document.querySelector(".side");
-  const lost = off ? held.find(([e, was]) => e.isConnected && side.contains(e) && Math.abs(e.getBoundingClientRect().top - was) >= 0.5) : null;
+  const lost = off ? held.find(([e, was]) => e.isConnected && !(kept && e === kept.box) && side.contains(e) && Math.abs(e.getBoundingClientRect().top - was) >= 0.5) : null;
   if (lost && window.matchMedia("(min-width: 901px)").matches) {
     sideSet(sideOff - (lost[0].getBoundingClientRect().top - lost[1]));
     off = back(true);
@@ -683,6 +690,55 @@ function stay(change, otherwise, first) {
   // put back once that moves nothing the owner is on (tried again shortly)
   clearTimeout(sideTimer);
   if (sideOff) sideTimer = setTimeout(() => steady(() => sideSet(0)), 400);
+}
+
+// The item a change of the list kept in view, till all of that is drawn: the
+// one that was being read (`read`), or the next after it.
+let readKept = null;
+/**
+ * `change`, by which items may leave the list Needs you, whoever answered
+ * them. The one being read keeps its place on screen, whatever has the focus
+ * and wherever the pointer is: all that went above it is scrolled away with
+ * it. Being read is the one under the pointer or with the focus, else the one
+ * with the most of it in view, if that is all of it or more than there was of
+ * those that go. When it was one of these that was read, the next one stands
+ * in its place, no higher than the top of the view: from its first line on.
+ * (A list that has become too short stands at its top, and one that is there
+ * shows the next by itself. `back` of stay puts right what the owner is on.)
+ */
+function keepRead(list, change) {
+  const v = sideView();
+  const were = (v.far > 0 && !gliding() ? [...list.querySelectorAll(".item")] : []).map((box) => {
+    const r = box.getBoundingClientRect();
+    return { box, top: r.top, seen: Math.min(r.bottom, v.to) - Math.max(r.top, v.top), whole: r.top >= v.top && r.bottom <= v.to, on: under(box) || box.contains(document.activeElement) };
+  });
+  change();
+  const boxes = [...list.querySelectorAll(".item")];
+  for (const w of were) w.now = w.box.isConnected ? w.box : boxes.find((x) => keyOf(x.it) === keyOf(w.box.it));
+  const gone = were.findIndex((w) => !w.now);
+  if (gone < 0) return;
+  const most = Math.max(...were.filter((w) => !w.now).map((w) => w.seen));
+  const read = were.filter((w) => w.now && w.seen > 0 && (w.on || w.whole || w.seen > most)).sort((a, b) => b.on - a.on || b.seen - a.seen)[0];
+  // (what goes under the one being read moves nothing of it)
+  if (read && were.indexOf(read) < gone) return;
+  const to = read || (most > 0 && were.slice(gone).find((w) => w.now));
+  if (!to) return;
+  const top = topOf(to.now);
+  const by = read ? top - read.top : Math.min(0, top - v.from);
+  if (Math.abs(by) >= 0.5) {
+    v.by ? (v.by.scrollTop += by) : window.scrollBy(0, by);
+    // (the browser holds in place what a list that has just become shorter
+    // showed before this scroll, and would scroll once more: not in these frames)
+    const box = v.by || document.documentElement;
+    box.style.overflowAnchor = "none";
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      box.style.overflowAnchor = "";
+    }));
+  }
+  readKept = { box: to.now, read: !!read };
+  queueMicrotask(() => {
+    readKept = null;
+  });
 }
 
 /**
@@ -726,16 +782,66 @@ function heldRows(change, shown, own) {
   moved();
   const was = new Map();
   for (const r of rows()) was.set(r, seenAt(r));
+  const stoodAt = own ? [] : [...was.keys()].map((r) => [r, placeOf(r)]);
+  const from = scrolls();
   if (own) change();
   else passing(change);
   for (const r of rows()) {
     if (!was.has(r)) hold(r, shown);
     else if (shifted(was.get(r), seenAt(r))) holdMoved(r, shown);
   }
+  // (what the page scrolls itself leaves a place on screen where it was)
+  const by = scrolls().map((to, i) => to - from[i]);
+  for (const x of places) x.far = x.far.map((far, i) => far + by[i]);
+  holdPlaces(stoodAt.filter(([r, x]) => x && (!r.isConnected || shifted(was.get(r), seenAt(r)))).map(([, x]) => x));
   found();
   if (S.drawn) noteSpot();
 }
 const rows = () => document.querySelectorAll("#needs .choices, #log .choices");
+
+// Where answers could be seen before the page moved them or took them away,
+// for half a second from the first frame without them (`at`). A press of the
+// pointer on its way there was meant for them: it takes nothing else of the
+// page that lies there now (a conversation, an app). What the owner scrolls
+// away from there meanwhile takes its place along (`far`: how far the page,
+// the log and the side panel were scrolled then).
+let places = [];
+const scrolls = () => [scrollY, $("log").scrollTop, document.querySelector(".side").scrollTop];
+/** What can be seen of the row of answers `r`, on screen; null: nothing. */
+function placeOf(r) {
+  const q = r.getBoundingClientRect();
+  const by = $("log").contains(r) ? $("log") : oneColumn.matches ? null : document.querySelector(".side");
+  const b = by ? by.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+  const [top, foot] = [Math.max(q.top, b.top, 0), Math.min(q.bottom, b.bottom, innerHeight)];
+  return q.width && foot > top ? { left: q.left, right: q.right, top, foot } : null;
+}
+function holdPlaces(more) {
+  places = places.filter((x) => tooSoon(x.at));
+  if (!more.length || !S.drawn) return;
+  const far = scrolls();
+  for (const x of more) places.push(Object.assign(x, { far, at: Infinity }));
+  requestAnimationFrame(() => {
+    for (const x of more) x.at = Date.now();
+  });
+}
+/** Whether the press `e` of the pointer, which begins, is on something the page has brought to such a place. (Answers have their own hold.) */
+function strays(e) {
+  const on = e.target.closest?.(CONTROLS);
+  if (!on || on.closest(".choices, .actions, dialog")) return false;
+  const i = $("log").contains(on) ? 1 : on.closest(".side") ? 2 : 0;
+  const far = scrolls();
+  return places.some((x) => {
+    const up = far[0] - x.far[0] + (i && far[i] - x.far[i]);
+    return Date.now() - x.at < 500 && e.clientX >= x.left && e.clientX <= x.right && e.clientY >= x.top - up && e.clientY <= x.foot - up;
+  });
+}
+let straying = false;
+for (const on of ["pointerdown", "mousedown", "click"]) addEventListener(on, (e) => {
+  if (on === "pointerdown" && !e.button) straying = strays(e);
+  if (!straying || e.button || (on === "click" && !e.detail)) return;
+  if (on !== "pointerdown") e.preventDefault();
+  e.stopPropagation();
+}, true);
 
 /**
  * Where a row of answers is for the eye and the hand, in pixels on screen:
@@ -1644,6 +1750,7 @@ function letGo(box) {
   // (the focus is on what was pressed: it must not be carried over to an answer of the box made anew)
   if (had) document.activeElement.blur();
   renderNeeds();
+  const read = readKept && readKept.read ? readKept.box : null;
   renderChat();
   if (!had) return;
   let next = null;
@@ -1651,7 +1758,9 @@ function letGo(box) {
   const at = keys().filter((k) => above.includes(k)).length;
   if (list === $("needs")) next = row.isConnected ? row : [...list.children].find((x) => x.dataset.key === row.dataset.key) || list.children[at] || list.children[at - 1];
   if (next) next.tabIndex = -1;
-  goTo(next || (list === $("needs") ? $("needsH") : $("msg")));
+  // (the one being read stays where it is)
+  if (next && next === read) next.focus({ preventScroll: true });
+  else goTo(next || (list === $("needs") ? $("needsH") : $("msg")), !!next);
 }
 
 /**
@@ -2543,7 +2652,7 @@ function itemSig(it) {
 
 function renderNeeds() {
   const list = $("needs");
-  settled(() => {
+  settled(() => keepRead(list, () => {
     keepUsed(list, (box) => S.items.some((it) => sameItem(it, box.it)));
     // (a box that stays though its item is gone leaves the number to the item that has it now)
     for (const box of list.querySelectorAll(".item.gone")) if (!S.items.some((it) => sameItem(it, box.it))) apart(box);
@@ -2556,7 +2665,7 @@ function renderNeeds() {
     // (a box may still be there, saying what came of its answer)
     $("needsEmpty").hidden = list.childElementCount > 0;
     for (const d of list.querySelectorAll(".body.folds")) fade(d);
-  });
+  }));
   // (what was read of an item is kept for as long as it is open)
   const open = new Set([...S.items, ...openItems().map((box) => box.it)].map((it) => it.id));
   for (const key of read.keys()) if (!open.has(JSON.parse(key)[1])) read.delete(key);

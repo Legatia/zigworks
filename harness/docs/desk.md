@@ -125,6 +125,12 @@ the chat's copy has words of its own or the field under Needs you had some
 before. The answers take no press for the
 first half second there either.
 
+When an open item is answered or withdrawn, here or anywhere else, the one
+you are reading under it keeps its place in the window. Where the list has
+become too short for that, it stands at the top of what you see of the list.
+A press that was on its way to the item that went does nothing to what lies
+in its place now (another item, a conversation, an app) for half a second.
+
 **What allows is read first.** An answer that allows something ("Allow
 once", "Always allow", "Approve", "Send" of a draft) is taken only when
 the first and the last line of the item's title, of its text and of its

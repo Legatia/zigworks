@@ -3856,7 +3856,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // pointer; from the keyboard its new place comes into view, and what that
     // moves is held. Every such move of the chat and the items goes this way
     try expectHas(js, "  e.focus({ preventScroll: true });");
-    try expectHas(js, "  if (keyed) heldRows(() => frameOf(e).scrollIntoView({ block: \"nearest\" }), true);");
+    try expectHas(js, "  if (keyed || (next && !anchors().some((x) => !e.contains(x)))) heldRows(() => frameOf(e).scrollIntoView({ block: \"nearest\" }), true);");
     // a field that gets the focus or is typed into comes into view with its whole ring; one that is pressed, once the press is over; zoomed in, the view is the owner's
     try expectHas(js, "const frameOf = (e) => e.closest(\"#compose .field\") ? $(\"compose\") : e;");
     try expectHas(js, "(globalThis.visualViewport && visualViewport.scale > 1.01)) return;\n  const frame = frameOf(e);\n  if (frame.offsetHeight > innerHeight || ringInView(frame)) return;\n");
@@ -3870,7 +3870,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "return r.top - 4 >= clear.under && r.bottom + 4 <= clear.foot;");
     try expectHas(js, "  if (keyed && e.target !== fieldLeft) fieldShown();");
     try expectHas(js, "addEventListener(\"click\", (e) => { if (e.target === document.activeElement) fieldShown(); });\naddEventListener(\"input\", fieldShown);");
-    try expectHas(js, "goTo(next || (list === $(\"needs\") ? $(\"needsH\") : $(\"msg\")));");
+    try expectHas(js, "goTo(next || (list === $(\"needs\") ? $(\"needsH\") : $(\"msg\")), !!next);");
     try expectHas(js, "      else goTo(input);");
     try t.expect(std.mem.indexOf(u8, js, "$(\"msg\").focus(") == null);
     try t.expect(std.mem.indexOf(u8, js, "querySelector(\".choices button, .choices input\")") == null);
