@@ -4081,17 +4081,19 @@ function takeBack() {
 const secrets = new Map();
 /**
  * The message `text` as harness will keep it: of an answer by command to a
- * question for a secret no more than "/answer 14 (withheld)", as while such
- * a question is open and no item has the number, or none is given. What a
- * number this page hasn't seen asked for isn't known here: withheld as well,
- * until harness's own row says.
+ * question for a secret no more than "/answer 14 (withheld)". While such a
+ * question is open, what no open item has as its number may be the secret,
+ * or a part of it: "/answer (withheld)". What a number this page hasn't seen
+ * asked for isn't known here: so too, until harness's own row says.
  */
 function withoutSecret(text) {
   const [, command, first, rest] = /^(\S+)\s+(\S+)\s*([^]*)$/.exec(text) || [];
   if (!command || !/^\/answer(@|$)/i.test(command)) return text;
   const id = /^\d+$/.test(first) ? Number(first) : null;
-  if (id === null) return S.data && !S.items.some((it) => it.secret) ? text : "/answer (withheld)";
-  return !rest || secrets.get(id) === false ? text : "/answer " + first + " (withheld)";
+  const open = S.items.some((it) => it.id === id);
+  if (!open && (!S.data || S.items.some((it) => it.secret))) return "/answer (withheld)";
+  if (id === null || !rest || secrets.get(id) === false) return text;
+  return secrets.get(id) ? "/answer " + first + " (withheld)" : "/answer (withheld)";
 }
 
 /**
@@ -4132,8 +4134,9 @@ function ownRow(x, m) {
 /**
  * What became of the messages that were on their way as the last desk in
  * this tab was left: its own request ended with it, so harness's history
- * says; as of an answer that is withheld, when the reply to it was lost. One that isn't there after `looks` looks was not sent: back in its
- * field or draft. (Harness writes a message down before it says it has it.)
+ * says; as of an answer that is withheld, when the reply to it was lost. One
+ * that isn't there after `looks` looks was not sent: back in its field or
+ * draft. (Harness writes a message down before it says it has it.)
  */
 async function wayLooked(looks) {
   const mine = S.pending.filter((x) => x.left);

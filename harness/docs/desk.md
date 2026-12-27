@@ -306,11 +306,12 @@ approval open beside a question for a secret it is "Sending this denies the
 open question. A password or code goes on its card." The field on that card
 shows what you type; the browser is told to keep, correct and capitalise
 nothing in it. Sent as `/answer 14 …`, such an answer stands in the chat as
-"/answer 14 (withheld)", from the moment you send it. Once sent, the words
-stand nowhere on the page: the field on the card has dots in their place. If
-the reply to them is lost, or the page is loaded anew before it came, the
-page asks whether harness has them, and only when it hasn't are they back
-in the field.
+"/answer 14 (withheld)", from the moment you send it. Where no open item has
+the number, it may be a part of the secret: the chat has "/answer (withheld)"
+then. Once sent, the words stand nowhere on the page: the field on the card
+has dots in their place. If the reply to them is lost, or the page is loaded
+anew before it came, the page asks whether harness has them, and only when
+it hasn't are they back in the field.
 What is sent does what that line said, or nothing. When the question closed
 in the meantime, or an approval opened just before you sent, the words are
 back in the field with the reason: "Not sent: that question is closed.",
