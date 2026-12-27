@@ -346,6 +346,11 @@ under `harness-vVERSION`.
 - A question after a case's or a job's note names it: "This run read outside
   text first: the case “Boiler”." or "the report of job 3". It said "job" for
   both.
+- A card of a routine, of `/setup` or of `/upkeep` says its name or its
+  question once: "Leaving" over "When everyone has gone out, ...", where it
+  had "Leaving: when everyone has gone out, ..." under it. "Reply with it"
+  and the like are gone from them: the desk has a field, and a chat's
+  message ends with "(Reply with text to answer.)".
 - `/bedtime`, `/evening` and the answers to `/setup` are answered at once
   while a run goes on, in one sentence: "Bedtime 23:30 is written; it applies
   after /reload, when nothing is running." The answer took 20 seconds, and

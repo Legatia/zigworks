@@ -502,11 +502,11 @@ pub const Usual = struct {
 
 pub const usual = [_]Usual{
     .{ .key = "boiler", .name = "Boiler service", .months = 12, .sentence = "Boiler service, once a year: I tell you a week before it's due and on the day." },
-    .{ .key = "filters", .name = "Filters", .months = 3, .sentence = "Filters (the cooker hood, the air or water filters), every 3 months." },
+    .{ .key = "filters", .name = "Filters", .months = 3, .sentence = "Filters, every 3 months: the cooker hood, the air or water filters." },
     .{ .key = "smoke", .name = "Smoke alarm test", .months = 1, .sentence = "Smoke alarm test, monthly: each alarm's test button." },
     .{ .key = "car-service", .name = "Car service", .months = 12, .km = 15000, .car = true, .sentence = "Car service, every 15,000 km or once a year, by the car's odometer." },
-    .{ .key = "car-insurance", .name = "Car insurance", .doc = true, .renew = 12, .car = true, .sentence = "Car insurance: reply with the day it ends (like 15 Jan 2027), and I tell you a week before and on the day." },
-    .{ .key = "car-inspection", .name = "Car inspection", .doc = true, .renew = 12, .car = true, .sentence = "Car inspection: reply with the day it's due (like 15 Jan 2027), and I tell you a week before and on the day." },
+    .{ .key = "car-insurance", .name = "Car insurance", .doc = true, .renew = 12, .car = true, .sentence = "Car insurance: answer with the day it ends (like 15 Jan 2027), and I tell you a week before and on the day." },
+    .{ .key = "car-inspection", .name = "Car inspection", .doc = true, .renew = 12, .car = true, .sentence = "Car inspection: answer with the day it's due (like 15 Jan 2027), and I tell you a week before and on the day." },
 };
 
 pub fn usualOf(key: []const u8) ?Usual {

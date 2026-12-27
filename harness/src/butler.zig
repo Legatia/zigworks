@@ -921,7 +921,7 @@ pub const Routine = enum {
             .arriving => try o.print(a, "Arriving: when the first of you comes home, I set the heating back to {d} °C and say so.", .{p.home_temp}),
             .@"morning-home" => {
                 try o.print(a, "Morning summary: at {s}, as quiet hours end, {s} in a few lines, after what the night held.", .{ try clock(a, morningAt(p)), try morningParts(a, p, false) });
-                if (p.search and p.town.len == 0) try o.appendSlice(a, " For the weather, reply with your town.");
+                if (p.search and p.town.len == 0) try o.appendSlice(a, " For the weather, answer with your town.");
             },
             .leak => {
                 try o.print(a, "Leak: when {s} finds water, I tell you at once, even at night", .{try sensorList(a, p.leaks, "a leak sensor")});
