@@ -862,12 +862,24 @@ function strays(e) {
     return Date.now() - x.at < 500 && e.clientX >= x.left && e.clientX <= x.right && e.clientY >= x.top - up && e.clientY <= x.foot - up;
   });
 }
-let straying = false;
-for (const on of ["pointerdown", "mousedown", "click"]) addEventListener(on, (e) => {
-  if (on === "pointerdown" && !e.button) straying = strays(e);
-  if (!straying || e.button || (on === "click" && !e.detail)) return;
+// The press that strays: the pointer's `id`, and when it was let go or taken
+// by a scroll (`up`). What comes of it does nothing, for half a second from
+// then and by the events' own times, so also while the page is busy; its
+// click is the last of it. (A click by another hand than the pointer's, a
+// screen reader's say, counts again then.)
+let straying = null;
+for (const on of ["pointerdown", "pointerup", "pointercancel", "mousedown", "click"]) addEventListener(on, (e) => {
+  if (on === "pointerdown" && !e.button) straying = strays(e) ? { id: e.pointerId, up: Infinity } : null;
+  if (!straying) return;
+  if (on === "pointerup" || on === "pointercancel") {
+    if (e.pointerId === straying.id) straying.up = e.timeStamp;
+    return;
+  }
+  if (e.button || (on === "click" && !e.detail)) return;
+  if (e.timeStamp - straying.up > 500) return void (straying = null);
   if (on !== "pointerdown") e.preventDefault();
   e.stopPropagation();
+  if (on === "click" && e.pointerId === straying.id) straying = null;
 }, true);
 
 /**
