@@ -312,7 +312,11 @@ it asks for a secret (a password, a PIN, a token, or any "code" but a QR
 code; in German inside a longer word too, "Routerpasswort"): that one is
 answered on its card. With an approval open
 beside it, your words deny the approval ("Sending this denies the open
-question."). A message sent while two or more such questions are open is a
+question."). When the approval has just opened that line is there at once,
+and Enter and Send do nothing until it has stood for half a second. They do
+nothing either for half a second after the line's question closed, or
+another took its place: words meant as a no to it aren't sent as a message.
+A message sent while two or more such questions are open is a
 message, and harness says what it waits for ("Queued until you answer the 2
 open questions; /stop cancels the current turn."). The line says so before:
 "This answers none of the open questions. Answer each on its card." With an
@@ -329,15 +333,15 @@ it. Once sent, the words stand nowhere on the page: the field on the card
 has dots in their place. If the reply to them is lost, or the page is loaded
 anew before it came, the page asks whether harness has them, and only when
 it hasn't are they back in the field.
-What is sent does what that line said, or nothing. When the question closed
-in the meantime, or an approval opened just before you sent, the words are
-back in the field with the reason: "Not sent: that question is closed.",
+What is sent does what that line said, or nothing. When the page didn't know
+yet that the question had closed, or that an approval had opened, the words
+are back in the field with the reason: "Not sent: that question is closed.",
 "Not sent: another question waits too. Answer it on its card.", "Not sent: a
 question waits here. Read it first." For half a second from then the words
-answer or deny nothing: a second Enter right after the refusal does neither.
-The same goes for words that are back for another reason (harness wasn't
-there, the page was loaded again), and once harness is there again after it
-was gone. Words whose reply was lost, sent
+answer or deny nothing, and those of an answer aren't sent as a message
+either. While an approval is open, Enter and Send also do nothing for half a
+second once the page is loaded again, or harness is there again after it was
+gone, or you signed in again. Words whose reply was lost, sent
 again as they were, are still for the question they were for, and the line
 says so while nothing else waits beside it; with more written under them they
 are a message. When that question is closed, or another waits too, the line

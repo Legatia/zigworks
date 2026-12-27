@@ -1181,17 +1181,17 @@ function sendOff() {
 // line Enter sends nothing (lineDue). `came`: when it came.
 let meant = { key: "", it: null, read: false, at: Infinity, came: 0 };
 // The call that what is sent now denies: the only one a run waits with in this
-// conversation; `at` as above (sent within that, it is refused: harness lets
-// no words deny a call they don't name).
+// conversation; `at` as above, and until that is over Enter sends nothing
+// (lineDue). Several of them: `it` is null, and words deny none.
 let denied = { key: "", it: null, read: false, at: Infinity };
 // (the one of either that was answered from here, until harness's facts say so too)
 let meantSent = "";
 function deniedNow(calls) {
   const it = calls.length === 1 ? calls[0] : null;
-  const key = it ? keyOf(it) : "";
+  const key = it ? keyOf(it) : calls.length ? calls.length + " open" : "";
   if (key !== denied.key) {
-    denied = { key, it, read: !!it, at: Infinity };
-    if (it) meantShown(denied);
+    denied = { key, it, read: !!key, at: Infinity };
+    if (key) meantShown(denied);
   }
   denied.it = it;
 }
@@ -1216,8 +1216,20 @@ function meantNow(approvals) {
 // them than what they were sent for. They are for their old item until that
 // line has stood its half second; from then on Enter does what it says.
 let turned = { key: "", read: false, at: Infinity };
-// The line as it stands now, and since when a frame has shown it.
-let lineNow = { at: Infinity };
+// The line as it stands now, and `at`: since when a frame has shown it. `does`:
+// which item (or that several) Enter answers or denies by it, "" when it only
+// sends. `hold`: it stands there for an approval that has just come, or no
+// longer for the item it did: then Enter sends nothing for half a second, so
+// words meant as a no to a call that closed don't go on as a message.
+let lineNow = { does: "", conv: "", hold: false, at: Infinity };
+/** The line's time counts from the next frame on. */
+function lineAnew(hold) {
+  const line = lineNow;
+  Object.assign(line, { hold, at: Infinity });
+  requestAnimationFrame(() => {
+    line.at = Date.now();
+  });
+}
 const lineStood = () => !!turned.key && !tooSoon(turned.at);
 const meantShown = (m) => requestAnimationFrame(() => {
   m.at = Date.now();
@@ -1230,6 +1242,7 @@ function meantAnew(all) {
     m.at = Infinity;
     meantShown(m);
   }
+  if (all ? lineNow.does : lineNow.hold && Date.now() - lineNow.at < 500) lineAnew(true);
 }
 // (a window hidden before the half second is over: it counts anew)
 document.addEventListener("visibilitychange", () => {
@@ -1273,12 +1286,15 @@ function sayDenies() {
     turned = { key, read: !!key, at: Infinity };
     if (key) meantShown(turned);
   } else if (lineStood()) resend = null;
-  if (said === $("denyNote").textContent) return;
-  overLog(() => noteNow("denyNote", said), $("denyNote"));
-  const line = lineNow = { at: Infinity };
-  if (said) requestAnimationFrame(() => {
-    line.at = Date.now();
-  });
+  // (with no words there it says nothing, but the item it stood for may close all the same)
+  const now = still ? again.key : n > 0 ? denied.key : meant.read ? meant.key : "";
+  const does = said || now === lineNow.does ? now : "";
+  const same = said === $("denyNote").textContent;
+  if (same && does === lineNow.does && S.conv === lineNow.conv) return;
+  const turns = !!lineNow.does && does !== lineNow.does && S.conv === lineNow.conv;
+  if (!same) overLog(() => noteNow("denyNote", said), $("denyNote"));
+  lineNow = { does, conv: S.conv };
+  lineAnew(turns || (n > 0 && Date.now() - denied.at < 500));
 }
 
 /**
@@ -1286,13 +1302,17 @@ function sayDenies() {
  * over the field hasn't named yet in any frame, or would answer the question
  * whose line is still to come: its text was read less than half a second ago,
  * or it has just come and is being read, or stands there whole and the
- * browser is slow to say so. Sent now they do nothing, not even as
+ * browser is slow to say so; or that the line hasn't stood its half second
+ * where it has to (lineNow.hold). Sent now they do nothing, not even as
  * a message: they stay in the field, the line comes, and Enter does what it says.
  */
 function lineDue(text, to) {
   if (text[0] === "/") return false;
-  // (words that are back, and nothing waits any more that they are said to go to: harness answers them)
-  if (to && ($("denyNote").textContent || to !== resentTo(text))) return pressAt() < lineNow.at;
+  // (words that are back are for their old item, open or not: harness takes them for that one or says that it is closed)
+  const back = !!to && to === resentTo(text);
+  if (back && !$("denyNote").textContent) return false;
+  if (!back && lineNow.hold && tooSoon(lineNow.at)) return true;
+  if (to) return pressAt() < lineNow.at;
   if (!meant.it || meant.it.secret || meant.it.conversation !== S.conv) return false;
   if (meant.read) return true;
   const fresh = performance.now() - meant.came < 700;
@@ -4382,7 +4402,11 @@ async function sendMessage() {
   setField("");
   note("composeNote", "");
   note("voiceNote", "");
-  if (to) meantSent = to.key;
+  if (to) {
+    meantSent = to.key;
+    // (its line went with these words: the next ones are held by none)
+    lineNow = { does: "", conv: S.conv, hold: false, at: 0 };
+  }
   resend = null;
   const mine = { n: ++pendingN, conv: S.conv, text, after: S.hist === "ok" ? (S.msgs.at(-1) || { id: 0 }).id : null, sent: false };
   S.pending.push(mine);
@@ -4414,6 +4438,8 @@ async function sendMessage() {
     // (only harness's own words say that nothing came of it)
     if (to && !out && !err.own) resend = { conv: mine.conv, text, to };
     unsent(mine.conv, text, out ? "" : err.message);
+    // (a second Enter right after it doesn't make a message of a no)
+    if (to && mine.conv === S.conv) lineAnew(true);
     if (out) setLink("out");
     unmade = err.status === 409;
   }

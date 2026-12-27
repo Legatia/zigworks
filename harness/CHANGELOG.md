@@ -261,6 +261,9 @@ under `harness-vVERSION`.
   the words stay, the line comes, and the next Enter does what it says. Words
   put in whole (dictation, paste) could answer a question the line had not
   named yet, and those sent just as a question came went out as a message.
+  With an approval that has just opened, and once the question the line named
+  has closed, Enter sends nothing for half a second: a no meant for it isn't
+  sent to the agent as a message.
 - The field for a password or a code an agent asks for keeps no list of what
   was typed there before, and nothing corrects or capitalises it.
 - A password or a code sent as `/answer 14 …` reads "/answer 14 (withheld)"
