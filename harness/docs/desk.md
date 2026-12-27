@@ -181,8 +181,11 @@ with each link's address behind its words. Its card under Needs you says the
 same. Once it got through, the line goes. The answer to a command is not
 sent again: neither an item it opens, nor `/overview`, nor a topic's
 `/card`. "Send again" on the card says "Sending to Telegram." and the item
-is off the list; when it doesn't get through it is there again, and a line
-in main says why. Each chat gets what the desk left for it in its order; one that
+is off the list. When it doesn't get through it is there again, and the line
+on it and under the answer says why: "Still not delivered to Telegram: it
+answers with an error.", "... it can't be reached." or "... it asked to
+wait." Pressed in Telegram, that is said there too. Each chat gets what the
+desk left for it in its order; one that
 hangs holds up no other, and an urgent trigger's alert goes ahead of what
 waits, as does each further step of it. Reminders, notices and the other
 lines harness says at their time wait 15 seconds at most, then they go
@@ -190,6 +193,14 @@ ahead too. What a step of `/setup` says and asks goes out once the step is
 done, so no other step waits for a channel. When harness stops, only the message that is being sent is waited
 for: the rest is not sent, and each has a line `not delivered` in the log
 (`why`: "harness stopped"). A stop by a signal gives them 2 seconds.
+
+A channel that asks to wait (Telegram's "Too Many Requests") holds up no turn
+and no command either: the answer has its line, the next message is answered,
+and what goes to that chat follows in its order once the wait is over. One
+that asks for more than 60 seconds, or again after each wait, didn't take
+the message. An answer that still waits when harness stops is kept as an item
+and goes after the next start. `/setup topics` and `/conversation new` say
+"Telegram asks to wait 20 s." and are to be sent again.
 
 A question Telegram didn't take says "Not delivered to Telegram.". With a
 desk page open it waits for your answer there, as long as any other
@@ -269,7 +280,8 @@ that, the line says "It may have changed files in notes/." and names the
 `/restore` that puts the whole folder back, unless the folder has a later
 snapshot (that would take back later work too). A folder that isn't there then
 is looked at again at the next start: "It may have changed files in notes/,
-which isn't there now." Where no snapshot was taken
+which isn't there now." A command of the run that outlived harness is named
+before that: "Its command `sleep 25` is still going; /stop ends it." Where no snapshot was taken
 before the run (the folder is over the limits, the disk was full), it isn't
 known whether files changed, and the line has no `/restore`. It says the same at every
 later start, whatever you change there. A message's Undo button is gone after a restart; while the run can

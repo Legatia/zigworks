@@ -2427,6 +2427,9 @@ test "the_bar_allows_nothing_while_a_line_of_an_items_text_is_out_of_view" {
 
 test "needs_you_in_the_bar_says_an_urgent_alert_keeps_typed_words_and_does_not_move_the_live_link" {
     const inbox_js: []const u8 = @embedFile("apps/inbox/app.js");
+    // an answer from the desk, wherever on it, in the Log's words for it
+    try expectHas(inbox_js, " bar: \"from the desk\",");
+    try expectHas(@embedFile("apps/log/app.js"), " bar: \"from the desk\",");
     // an urgent alert nobody is on: "Urgent" with no item too, and one sentence in the three places that say it
     try expectHas(shell_js, "var loud = urgent > 0 || alerts > 0;");
     try expectHas(shell_js, "typeof d.alerts === \"number\" ? d.alerts : 0, Array.isArray(d.closed) ? d.closed : []);");

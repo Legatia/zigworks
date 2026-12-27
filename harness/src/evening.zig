@@ -50,7 +50,7 @@ pub fn carriedRules(a: Allocator, rules_text: []const u8, date: []const u8) !?[]
 // ---- the butler preset ----
 
 /// What setup asks, once: the manner, and how to address the owner.
-pub const preset_question = "I can answer you here as a butler: courteous, brief and discreet. How shall I address you? Reply with the name or title you like (Alex, Mr Nowak), or tap Plainly.";
+pub const preset_question = "I can answer you here as a butler: courteous, brief and discreet. How shall I address you? Answer with the name or title you like (Alex, Mr Nowak), or tap Plainly.";
 
 /// `agents/butler.md`, addressing the owner as `address` (null: plainly).
 pub fn presetFile(a: Allocator, address: ?[]const u8) ![]const u8 {

@@ -157,7 +157,8 @@ by those two.
     and harness ends the whole group when it ends the worker (its time
     is up, a stop, the job is over). A program that leaves the group
     (`setsid`, a daemon) is not found, outside a sandbox; nor is the
-    group ended if harness itself is killed.
+    group ended if harness itself is killed (`/stop` ends a run's shell
+    command that was left that way, not a worker).
   - On every system, a program the worker has a system service start
     for it (Task Scheduler or WMI on Windows, `systemd-run`, `launchctl`,
     cron) was never the worker's child and is not ended. Only a sandbox

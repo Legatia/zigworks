@@ -4,8 +4,10 @@
 //! from; this file names those sources and words the line a question
 //! carries. Pure: agent.zig keeps the mark, core.zig sets it at the edges.
 const std = @import("std");
+const askshow = @import("askshow.zig");
 const jv = @import("jv.zig");
 const mail = @import("mail.zig");
+const util = @import("util.zig");
 const Allocator = std.mem.Allocator;
 
 /// The longest name of one source, in bytes.
@@ -69,6 +71,13 @@ pub fn line(a: Allocator, all: []const []const u8) ![]const u8 {
             try o.appendSlice(a, "quoted mail");
         } else if (std.mem.startsWith(u8, n, "mail ")) {
             try o.print(a, "mail from {s}", .{n["mail ".len..]});
+        } else if (std.mem.startsWith(u8, n, "case ")) {
+            const name = n["case ".len..];
+            if (name.len > 0) try o.print(a, "the case “{s}”", .{name}) else try o.appendSlice(a, "a case");
+        } else if (std.mem.startsWith(u8, n, "job ")) {
+            try o.print(a, "the report of {s}", .{n});
+        } else if (std.mem.eql(u8, n, "job")) {
+            try o.appendSlice(a, "a case or a job");
         } else try o.appendSlice(a, n);
     }
     if (s.more > 0) try o.print(a, ", and {d} more", .{s.more});
@@ -193,10 +202,42 @@ pub fn outsideTool(tool: []const u8) bool {
     return roleOf(tool[0..sep], &.{}) != .home;
 }
 
-/// Whether log line `v` begins a run on a job's report: its text is
-/// harness's note of it, not the message of who the run is by.
+/// The source of a case's wake: "case " and the case's name, one line of
+/// at most `name_max` bytes, without quotation marks and without what isn't
+/// seen or turns the direction; "case " alone where nothing is left of it.
+/// The caller frees it.
+pub fn caseName(a: Allocator, title: []const u8) ![]u8 {
+    var seen: std.ArrayList(u8) = .empty;
+    defer seen.deinit(a);
+    var it = (std.unicode.Utf8View.init(title) catch std.unicode.Utf8View.initUnchecked("")).iterator();
+    while (it.nextCodepointSlice()) |ch| {
+        const mark = for ([_][]const u8{ "\"", "“", "”", "„", "‟" }) |q| {
+            if (std.mem.eql(u8, ch, q)) break true;
+        } else false;
+        if (mark) continue;
+        if (ch.len == 1 and (ch[0] < 0x20 or ch[0] == 0x7f)) {
+            try seen.append(a, ' ');
+        } else if (!askshow.hides(std.unicode.utf8Decode(ch) catch continue)) try seen.appendSlice(a, ch);
+    }
+    const name = std.mem.trim(u8, seen.items, " ");
+    return std.mem.concat(a, u8, &.{ "case ", util.cut(name, 60), if (name.len > 60) "…" else "" });
+}
+
+/// The source of job `n`'s report or question: "job 3". The caller frees it.
+pub fn jobName(a: Allocator, n: u64) ![]u8 {
+    return std.fmt.allocPrint(a, "job {d}", .{n});
+}
+
+/// Whether `name` is a job's or a case's ("job" alone: either, as harness
+/// kept it before 0.5.2).
+pub fn isJob(name: []const u8) bool {
+    return std.mem.eql(u8, name, "job") or std.mem.startsWith(u8, name, "job ") or std.mem.startsWith(u8, name, "case ");
+}
+
+/// Whether log line `v` begins a run on a job's report or a case's wake:
+/// its text is harness's note, not the message of who the run is by.
 pub fn ofJob(a: Allocator, v: ?jv.Value) bool {
-    for (ofLine(a, v) catch return false) |n| if (std.mem.eql(u8, n, "job")) return true;
+    for (ofLine(a, v) catch return false) |n| if (isJob(n)) return true;
     return false;
 }
 
@@ -224,6 +265,11 @@ test "the_line_names_three_and_counts_the_rest" {
     try t.expectEqualStrings("", try line(a, &.{}));
     try t.expectEqualStrings("This run read outside text first: page blog.example.", try line(a, &.{"page blog.example"}));
     try t.expectEqualStrings("This run read outside text first: page blog.example, mail from x@y.example.", try line(a, &.{ "page blog.example", "mail x@y.example" }));
+    // a case by its name, a helper's report by its job's number
+    try t.expectEqualStrings("This run read outside text first: the case “boiler”, the report of job 3.", try line(a, &.{ "case boiler", "job 3" }));
+    try t.expectEqualStrings("This run read outside text first: a case, the report of job 3.", try line(a, &.{ "case ", "job 3" }));
+    // (kept so by harness before 0.5.2, for either)
+    try t.expectEqualStrings("This run read outside text first: a case or a job.", try line(a, &.{"job"}));
     try t.expectEqualStrings("This run read outside text first: search, quoted mail, forwarded, and 2 more.", try line(a, &.{ "search", "mail quoted", "forwarded", "history", "mcp fake" }));
     const s = split(&.{ "a", "b", "c", "d", "e" });
     try t.expectEqual(3, s.shown.len);
@@ -235,6 +281,32 @@ test "a_download_s_answer_is_outside_text_in_the_log" {
     // its title and file name are a stranger's words: never summarised
     for ([_][]const u8{ "fetch", "browse", "search", "download", "web", "delegate" }) |x| try std.testing.expect(outsideTool(x));
     for ([_][]const u8{ "shell", "read_file", "recall", "send" }) |x| try std.testing.expect(!outsideTool(x));
+}
+
+test "a_case_is_named_as_it_is_called" {
+    const cases = [_][2][]const u8{
+        .{ "Boiler leaks", "case Boiler leaks" },
+        .{ "Kühlschrank “alt”, 2nd\n\"try\"", "case Kühlschrank alt, 2nd try" },
+        .{ "üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü", "case üüüüüüüüüüüüüüüüüüüüüüüüüüüüüü…" },
+        .{ "\xff", "case " },
+        // nothing of it is left to see
+        .{ "“”", "case " },
+        .{ "\" \n\u{200b}\"", "case " },
+        // what turns the direction, or isn't seen
+        .{ "a\u{202e}b\u{200f}c\u{2066} d\u{feff}", "case abc d" },
+        .{ "\u{202e}x", "case x" },
+    };
+    for (cases) |x| {
+        const n = try caseName(t.allocator, x[0]);
+        defer t.allocator.free(n);
+        try t.expectEqualStrings(x[1], n);
+        try t.expect(isJob(n));
+    }
+    const n = try jobName(t.allocator, 12);
+    defer t.allocator.free(n);
+    try t.expectEqualStrings("job 12", n);
+    try t.expect(isJob(n) and isJob("job"));
+    for ([_][]const u8{ "jobs", "page blog.example", "forwarded", "case" }) |x| try t.expect(!isJob(x));
 }
 
 test "outside_names_are_short_single_lines" {

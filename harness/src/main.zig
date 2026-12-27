@@ -4918,6 +4918,7 @@ test {
     _ = @import("folders.zig");
     _ = @import("environments.zig");
     _ = @import("sandbox.zig");
+    _ = @import("commands.zig");
     _ = @import("remote.zig");
     _ = @import("snapshots.zig");
     _ = @import("undo.zig");

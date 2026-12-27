@@ -340,13 +340,19 @@ pub fn runs(a: std.mem.Allocator, text: []const u8) ![]RunInfo {
             });
             continue;
         }
-        // a turn's last line: its steps and why it ended, or its error
+        // a turn's last line: its steps and why it ended, or its error; or
+        // the line harness's next start wrote for it
         const failed = std.mem.eql(u8, field(a, l.v, "event"), "failed");
-        if (!std.mem.eql(u8, l.kind, "turn") or (jv.get(l.v, "steps") == null and !failed)) continue;
+        const cut = cutOff(l);
+        if (!cut and (!std.mem.eql(u8, l.kind, "turn") or (jv.get(l.v, "steps") == null and !failed))) continue;
         var i = out.items.len;
         while (i > 0) {
             i -= 1;
             if (out.items[i].rid != rid) continue;
+            if (cut) {
+                if (out.items[i].end.len == 0) out.items[i].end = cut_off_words;
+                break;
+            }
             out.items[i].steps = jv.int(jv.get(l.v, "steps"));
             const why = field(a, l.v, if (failed) "why" else "ended_by");
             out.items[i].end = if (why.len > 0) why else "answered";
@@ -354,6 +360,14 @@ pub fn runs(a: std.mem.Allocator, text: []const u8) ![]RunInfo {
         }
     }
     return out.items;
+}
+
+/// How a run ended that harness was killed in.
+const cut_off_words = "Cut off: harness stopped.";
+
+/// Whether a line is the one such a run gets at harness's next start.
+fn cutOff(l: Line) bool {
+    return std.mem.eql(u8, l.kind, "files") and std.mem.eql(u8, jv.str(jv.get(l.v, "event")) orelse "", "cut off");
 }
 
 /// The rid of the `back`-th last run (1: the last) that reported to
@@ -466,6 +480,8 @@ fn undoSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, v: jv.Value) !void {
     // changed by nobody: harness keeps no copy of what stands there
     const kept = jv.int(jv.get(v, "kept")) orelse 0;
     if (kept > 0) try out.print(a, "; {d} left as {s} is kept", .{ kept, if (kept == 1) "it is: no copy of it" else "they are: no copy of them" });
+    const links = jv.int(jv.get(v, "links")) orelse 0;
+    if (links > 0) try out.print(a, "; {d} {s} now, not undone", .{ links, if (links == 1) "is a link" else "are links" });
     const failed = jv.int(jv.get(v, "failed")) orelse 0;
     if (failed > 0) try out.print(a, "; {d} could not be put back", .{failed});
     const already = jv.int(jv.get(v, "already")) orelse 0;
@@ -534,6 +550,8 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize, zone
         } else if (std.mem.eql(u8, l.kind, "turn") and jv.get(l.v, "steps") != null) {
             const why = field(a, l.v, "ended_by");
             hs.end = if (why.len > 0) why else "answered";
+        } else if (cutOff(l) and hs.end.len == 0) {
+            hs.end = "cut off: harness stopped";
         }
     }
     var out: std.ArrayList(u8) = .empty;
@@ -563,7 +581,10 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize, zone
                 continue;
             }
         }
-        if (std.mem.eql(u8, l.kind, "model")) {
+        if (cutOff(l)) {
+            const way = field(a, v, "way");
+            try out.print(a, "{s}{s}{s}{s}\n", .{ cut_off_words, if (way.len > 0) " " else "", way, if (way.len > 0) "." else "" });
+        } else if (std.mem.eql(u8, l.kind, "model")) {
             const result = field(a, v, "result");
             // omnigate's (and 0.3's, which name none) as before
             const provider = field(a, v, "provider");
@@ -772,6 +793,8 @@ test "an_undos_line_says_what_was_put_back_and_what_was_not" {
         // what nobody changed, but harness keeps no copy of; a number that is
         // 0 is left out
         .{ "\"folders\":\"notes\",\"undone\":2,\"kept\":3", "Undone: 2 files in notes; 3 left as they are: no copy of them is kept" },
+        .{ "\"folders\":\"notes\",\"undone\":2,\"links\":1", "Undone: 2 files in notes; 1 is a link now, not undone" },
+        .{ "\"folders\":\"notes\",\"undone\":2,\"links\":2", "Undone: 2 files in notes; 2 are links now, not undone" },
         .{ "\"folders\":\"notes\",\"undone\":0,\"left\":2,\"kept\":1,\"failed\":1", "Undo: nothing put back in notes; 2 changed since, left as they are; 1 left as it is: no copy of it is kept; 1 could not be put back" },
     }) |x| {
         const text = try std.fmt.allocPrint(a,

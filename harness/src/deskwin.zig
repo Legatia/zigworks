@@ -274,9 +274,12 @@ pub const Note = struct {
     part: bool = false,
     /// The inbox item it is kept as; 0: none. Never sent to the page.
     kept: u64 = 0,
+    /// Why not either when the owner had it sent again.
+    still: inbox.Still = .none,
 
     /// "The answer is not delivered to Telegram yet."; "": nothing to say.
     pub fn words(n: Note, a: std.mem.Allocator) ![]const u8 {
+        if (n.state != .none and n.still != .none) return n.still.words(a, n.to, n.part);
         const to = if (n.to.len > 0) try std.fmt.allocPrint(a, " to {s}", .{n.to}) else "";
         if (n.part) return switch (n.state) {
             .none => "",
@@ -485,9 +488,13 @@ pub const History = struct {
         /// It did not take it. One harness sends again keeps its note: that
         /// was one more try.
         lost: struct { to: []const u8, answer: bool, part: bool = false },
+        /// It asked to wait: harness sends it once that is over.
+        later: struct { to: []const u8, answer: bool, part: bool = false },
         /// Kept, as inbox item `item` (0: elsewhere); `again`: harness
         /// sends it again.
         kept: struct { item: u64, again: bool },
+        /// Sent again at the owner's word it did not get through either.
+        still: inbox.Still,
         /// It got through.
         through,
         /// Its item closed without that.
@@ -512,17 +519,22 @@ pub const History = struct {
                 } else {
                     m.note.part = was.part or l.part;
                 },
+                .later => |l| if (was.state == .none) {
+                    m.note = .{ .state = .yet, .to = l.to, .answer = l.answer, .part = l.part };
+                },
                 .kept => |k| {
                     m.note.state = if (k.again) .yet else .lost;
                     m.note.kept = k.item;
                 },
+                .still => |s| m.note.still = s,
                 .through => m.note = .{},
                 .dropped => {
                     m.note.state = .lost;
                     m.note.kept = 0;
+                    m.note.still = .none;
                 },
             }
-            if (m.note.state == was.state and m.note.part == was.part and std.mem.eql(u8, m.note.to, was.to)) return null;
+            if (m.note.state == was.state and m.note.part == was.part and std.mem.eql(u8, m.note.to, was.to) and std.meta.eql(m.note.still, was.still)) return null;
             return .{ .conv = try a.dupe(u8, c.name), .msg = try copyMsg(a, m.*) };
         };
         return null;
@@ -1019,6 +1031,13 @@ test "a_note_says_what_of_a_message_arrived" {
         .{ .{ .state = .yet, .to = "Telegram", .answer = true, .part = true }, "Only the first part is delivered to Telegram yet." },
         .{ .{ .state = .lost, .to = "WhatsApp", .part = true }, "Only the first part was delivered to WhatsApp." },
         .{ .{ .state = .lost, .part = true }, "Only the first part was delivered." },
+        .{ .{ .state = .yet, .to = "Telegram", .answer = true, .still = .answers }, "Still not delivered to Telegram: it answers with an error." },
+        .{ .{ .state = .lost, .to = "WhatsApp", .still = .unreached }, "Still not delivered to WhatsApp: it can't be reached." },
+        .{ .{ .state = .lost, .to = "Telegram", .part = true, .still = .wait }, "The rest is still not delivered to Telegram: it asked to wait." },
+        .{ .{ .state = .lost, .to = "Telegram", .still = .off }, "Still not delivered: Telegram is off." },
+        .{ .{ .state = .lost, .to = "Telegram", .still = .unpaired }, "Still not delivered: Telegram is not paired yet." },
+        .{ .{ .state = .lost, .still = .no_channel }, "Still not delivered: nothing to send it through." },
+        .{ .{ .still = .answers }, "" },
     }) |c| try t.expectEqualStrings(c[1], try c[0].words(a));
     // what arrived has arrived, whatever a later try brings
     var h: History = .init(t.allocator, t.io);
@@ -1029,8 +1048,21 @@ test "a_note_says_what_of_a_message_arrived" {
     _ = try h.went(a, .{ .id = id }, .{ .kept = .{ .item = 7, .again = true } });
     try t.expect(try h.went(a, .{ .kept = 7 }, .{ .lost = .{ .to = "Telegram", .answer = true, .part = false } }) == null);
     try t.expectEqualStrings("Only the first part is delivered to Telegram yet.", try (try h.list(a, "main"))[0].note.words(a));
+    // sent again in vain it says why, once per reason, until it got through
+    // or its item is dropped
+    const again = (try h.went(a, .{ .kept = 7 }, .{ .still = .answers })).?;
+    try t.expectEqualStrings("The rest is still not delivered to Telegram: it answers with an error.", try again.msg.note.words(a));
+    try t.expect(try h.went(a, .{ .kept = 7 }, .{ .still = .answers }) == null);
+    try t.expect(try h.went(a, .{ .kept = 7 }, .{ .still = .wait }) != null);
+    try t.expect(try h.went(a, .{ .kept = 7 }, .{ .still = .wait }) == null);
+    try t.expect(try h.went(a, .{ .kept = 7 }, .{ .still = .unreached }) != null);
     _ = try h.went(a, .{ .kept = 7 }, .through);
     try t.expectEqualStrings("", try (try h.list(a, "main"))[0].note.words(a));
+    _ = try h.went(a, .{ .id = id }, .{ .lost = .{ .to = "Telegram", .answer = true } });
+    _ = try h.went(a, .{ .id = id }, .{ .kept = .{ .item = 8, .again = true } });
+    _ = try h.went(a, .{ .kept = 8 }, .{ .still = .unreached });
+    const dropped = (try h.went(a, .{ .kept = 8 }, .dropped)).?;
+    try t.expectEqualStrings("The answer was not delivered to Telegram.", try dropped.msg.note.words(a));
 }
 
 test "long_replies_speak_two_sentences" {

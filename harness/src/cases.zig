@@ -724,6 +724,8 @@ pub const Reply = struct {
     text: []const u8,
     turn: ?[]const u8 = null,
     conversation: []const u8 = "",
+    /// The case's.
+    title: []const u8 = "",
 };
 
 const usage = "Use /cases, /case new TITLE; by DAY; fee max AMOUNT CUR; helper NAME, or /case N [task TEXT; due DAY | step TEXT; who you|institution|agent; due DAY | done K | party NAME; mail ADDRESS, @domain; phone P | ref LABEL = VALUE; party NAME | doc PATH; note TEXT | letter in|out PARTY; what TEXT; ref R; doc K | posted CARRIER NUMBER; to PARTY; what TEXT | paid AMOUNT CUR; for WHAT | fee max AMOUNT CUR | fee none | share LABEL = VALUE | share rm K | guest SERVER [key HEX] | guest rm SERVER | note TEXT | wait DAY; for WHAT | wait none | by DAY | helper NAME | close OUTCOME | cancel | rm].";
@@ -952,7 +954,7 @@ pub fn command(s: *Store, a: Allocator, env: Env, conv: []const u8, rest_in: []c
         return .{ .text = usage };
     };
     try s.save(a, c);
-    return .{ .text = said, .turn = turn, .conversation = c.conversation };
+    return .{ .text = said, .turn = turn, .conversation = c.conversation, .title = c.title };
 }
 
 fn nameOk(name: []const u8) bool {
@@ -1578,7 +1580,7 @@ fn matchCase(a: Allocator, list: []const Case, from: []const u8, text: []const u
 pub const Filed = union(enum) {
     none,
     /// Filed on a case: the line the owner is told, and its wake's turn.
-    filed: struct { case: u32, conversation: []const u8, line: []const u8, turn: []const u8 },
+    filed: struct { case: u32, title: []const u8, conversation: []const u8, line: []const u8, turn: []const u8 },
     /// Two cases match: filed on neither; the line the owner is told.
     ambiguous: []const u8,
 };
@@ -1611,6 +1613,7 @@ pub fn fileMail(s: *Store, a: Allocator, env: Env, m: Mail) Filed {
                 .case = c.id,
                 .conversation = c.conversation,
                 .line = std.fmt.allocPrint(a, "Case {d} ({s}): a reply from {s} came by mail: \"{s}\".", .{ c.id, short(c.title), h.party, subj }) catch "",
+                .title = c.title,
                 .turn = wakeText(a, c, env, std.fmt.allocPrint(a, "a reply came by mail from {s} ({s}), subject \"{s}\"; mail_read reads it", .{ m.from, h.party, subj }) catch "a reply came") catch "",
             } };
         },
@@ -1624,6 +1627,8 @@ pub const Due = struct {
     /// A wake: a turn starts with this. Else a line the owner is told.
     turn: bool,
     text: []const u8,
+    /// The case's, of a wake.
+    title: []const u8 = "",
 };
 
 /// The day a reminder of a step due on `due` is for, as of `today`: 3
@@ -1701,7 +1706,7 @@ pub fn due(s: *Store, a: Allocator, env: Env) []Due {
             note(a, &c, env.now, "harness", "The wait is over.");
             c.waits_for = "";
             changed = true;
-            out.append(a, .{ .conversation = c.conversation, .turn = true, .text = wakeText(a, c, env, why) catch continue }) catch break;
+            out.append(a, .{ .conversation = c.conversation, .turn = true, .title = c.title, .text = wakeText(a, c, env, why) catch continue }) catch break;
         }
         if (changed) s.save(a, c) catch {};
     }

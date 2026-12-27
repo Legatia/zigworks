@@ -15,7 +15,10 @@
 //!   every `typing_every_ms` (Telegram shows it for 5 s).
 //!
 //! All channel calls are made on the turn's own thread, never on the
-//! agent's, so a slow Telegram never holds up a step.
+//! agent's, so a slow Telegram never holds up a step. The turn's end waits
+//! for that thread, so a wait Telegram asks for (429) isn't slept through
+//! here: what it was asked with is left out, and the message goes when the
+//! wait is over (`Core.removeLater`).
 const std = @import("std");
 const proc = @import("proc.zig");
 const scrub = @import("scrub.zig");
@@ -24,6 +27,7 @@ const util = @import("util.zig");
 const core = @import("core.zig");
 const deskwin = @import("deskwin.zig");
 const hide_mod = @import("hide.zig");
+const telegram = @import("telegram.zig");
 const Io = std.Io;
 
 /// What the agent tells a turn's progress.
@@ -368,6 +372,7 @@ pub const Chat = struct {
     feed: ?*deskwin.Feed = null,
     conv: []const u8 = "main",
     gpa: std.mem.Allocator,
+    core: ?*core.Core = null,
 
     fn of(ctx: *anyopaque) *Chat {
         return @ptrCast(@alignCast(ctx));
@@ -387,9 +392,17 @@ pub const Chat = struct {
         return s;
     }
 
+    /// Whether the channel takes something now, or in how many seconds.
+    fn waits(c: *Chat) ?u32 {
+        return if (c.core) |x| x.limited(c.place.chat) else null;
+    }
+
     fn post(ctx: *anyopaque, text: []const u8) ?i64 {
         const c = of(ctx);
         const ch = c.chan.?;
+        if (c.waits() != null) return null;
+        telegram.no_wait = true;
+        defer telegram.no_wait = false;
         var place = c.place;
         place.quiet = true;
         const sent = ch.send(ch.ctx, place, text) catch return null;
@@ -399,18 +412,30 @@ pub const Chat = struct {
     fn edit(ctx: *anyopaque, id: i64, text: []const u8) void {
         const c = of(ctx);
         const ch = c.chan.?;
+        if (c.waits() != null) return;
+        telegram.no_wait = true;
+        defer telegram.no_wait = false;
         ch.edit.?(ch.ctx, c.place, id, text);
     }
 
     fn remove(ctx: *anyopaque, id: i64) void {
         const c = of(ctx);
         const ch = c.chan.?;
-        ch.remove.?(ch.ctx, c.place, id);
+        telegram.asked_s = 0;
+        if (c.waits()) |s| telegram.asked_s = s else {
+            telegram.no_wait = true;
+            defer telegram.no_wait = false;
+            ch.remove.?(ch.ctx, c.place, id);
+        }
+        if (telegram.asked_s > 0) if (c.core) |x| x.removeLater(c.place, id, telegram.asked_s);
     }
 
     fn typing(ctx: *anyopaque) void {
         const c = of(ctx);
         const ch = c.chan.?;
+        if (c.waits() != null) return;
+        telegram.no_wait = true;
+        defer telegram.no_wait = false;
         ch.typing.?(ch.ctx, c.place);
     }
 

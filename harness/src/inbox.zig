@@ -56,6 +56,40 @@ pub const Shown = struct {
     short: bool = false,
 };
 
+/// Why a post did not get through either when it was sent again.
+pub const Still = union(enum) {
+    /// Not sent again yet, or not at the owner's word.
+    none,
+    /// Its channel answers with an error.
+    answers,
+    unreached,
+    /// It asked to wait. (For how long isn't said: that is over by and by,
+    /// and the words stay.)
+    wait,
+    off,
+    unpaired,
+    /// Nothing to send it through.
+    no_channel,
+
+    /// "Still not delivered to Telegram: it answers with an error."; `to`:
+    /// its channel's name, "" for none; `part`: its first messages arrived.
+    /// "": nothing to say.
+    pub fn words(s: Still, a: std.mem.Allocator, to: []const u8, part: bool) ![]const u8 {
+        const head = if (part) "The rest is still not delivered" else "Still not delivered";
+        const it = if (to.len > 0) to else "it";
+        const at = if (to.len > 0) try std.fmt.allocPrint(a, " to {s}", .{to}) else "";
+        return switch (s) {
+            .none => "",
+            .answers => std.fmt.allocPrint(a, "{s}{s}: it answers with an error.", .{ head, at }),
+            .unreached => std.fmt.allocPrint(a, "{s}{s}: it can't be reached.", .{ head, at }),
+            .wait => std.fmt.allocPrint(a, "{s}{s}: it asked to wait.", .{ head, at }),
+            .off => std.fmt.allocPrint(a, "{s}: {s} is off.", .{ head, it }),
+            .unpaired => std.fmt.allocPrint(a, "{s}: {s} is not paired yet.", .{ head, it }),
+            .no_channel => std.fmt.allocPrint(a, "{s}: nothing to send it through.", .{head}),
+        };
+    }
+};
+
 /// A delivery's post, to be sent again as it was.
 pub const Post = struct {
     conversation: []const u8,
@@ -75,6 +109,8 @@ pub const Post = struct {
     tries: u32 = 0,
     /// When harness sends it again; 0: it does not (the owner decides).
     next: i64 = 0,
+    /// Why it did not get through after "Send again" (in memory only).
+    still: Still = .none,
 };
 
 /// The grant "Allow for this task" writes: the tool (`shell@host` for a
@@ -698,8 +734,9 @@ pub const withheld = "(withheld)";
 /// body, draft and labels as `readable` writes them. A page gets the
 /// review of an app's save as `"review"` while the item is open, in place
 /// of the body's line about it (`withoutReview`), a closed question without
-/// what its buttons would have added (`withoutAdds`), and a question's
-/// markers for apps in words (`inWords`).
+/// what its buttons would have added (`withoutAdds`), a card of harness's
+/// without its title in the body (`underTitle`), and a question's markers
+/// for apps in words (`inWords`).
 pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, to: To) !void {
     var tb: [20]u8 = undefined;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -787,7 +824,27 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
 
 fn pageBody(a: std.mem.Allocator, it: *const Item) ![]const u8 {
     const body = try withoutReview(a, it);
-    return if (it.status == .open) body else withoutAdds(a, it, body);
+    return if (it.status == .open) underTitle(a, it, body) else withoutAdds(a, it, try underTitle(a, it, body));
+}
+
+/// `body` as it stands under the title on a page. A chat gets harness's own
+/// cards by their body alone, so it begins with their name or question:
+/// "Leaving: when everyone has gone out, ..." under "Leaving" would say it
+/// twice. (A first line that is the title and no more, the page leaves out
+/// itself.) What is run or sent, a question of a run's and the owner's
+/// reminder stand to the letter.
+fn underTitle(a: std.mem.Allocator, it: *const Item, body: []const u8) ![]const u8 {
+    if (!plain(it.kind) or std.mem.eql(u8, it.kind, "reminder")) return body;
+    if (it.title.len == 0 or !std.mem.startsWith(u8, body, it.title)) return body;
+    const after = body[it.title.len..];
+    const joint: []const u8 = switch (it.title[it.title.len - 1]) {
+        '?', '!', '.' => " ",
+        else => if (std.mem.startsWith(u8, after, ",")) ", " else ": ",
+    };
+    if (!std.mem.startsWith(u8, after, joint) or after.len == joint.len) return body;
+    const rest = try a.dupe(u8, after[joint.len..]);
+    rest[0] = std.ascii.toUpper(rest[0]);
+    return rest;
 }
 
 /// `text`, the item's body or a message of it, without the lines on what
@@ -1490,6 +1547,45 @@ test "a_save_of_an_app_names_its_review_to_a_page_while_it_is_open" {
     b.close(it, .answered, .{ .key = "deny", .at = test_now, .via = .bar });
     try t.expect(!try has(a, it, .page, "\"review\""));
     try t.expect(!try has(a, it, .page, id));
+}
+
+test "a_page_says_a_cards_title_once" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b = try testBox(try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "inbox" }));
+    defer b.deinit();
+    // KIND, TITLE, BODY, what a page has under the title
+    for ([_][4][]const u8{
+        .{ "routine", "Topics", "Topics: House and Travel each get a topic.", "House and Travel each get a topic." },
+        .{ "routine", "Leaving", "Leaving: when everyone has gone out, I say so.", "When everyone has gone out, I say so." },
+        .{ "confirm", "Boiler service", "Boiler service, once a year: I tell you.", "Once a year: I tell you." },
+        .{ "setup", "What is the address?", "What is the address? For example http://x:1.\nNo token.", "For example http://x:1.\nNo token." },
+        // the title alone in the first line: the page itself leaves it out
+        .{ "setup", "A list", "A list\n- one", "A list\n- one" },
+        .{ "setup", "The car answers", "The car answers", "The car answers" },
+        // another sentence, or a longer word: whole
+        .{ "routine", "Topic", "Topics: House", "Topics: House" },
+        .{ "routine", "Leak", "Leak sensors: two", "Leak sensors: two" },
+        // what is run or sent, and the owner's own words, to the letter
+        .{ "approval", "Run a command (shell): ls", "Run a command (shell): ls, then rm", "Run a command (shell): ls, then rm" },
+        .{ "question", "Milk?", "Milk? Two", "Milk? Two" },
+        .{ "reminder", "Milk", "Milk, eggs", "Milk, eggs" },
+    }) |x| {
+        const it = try b.add(.{ .kind = x[0], .title = x[1], .body = x[2] }, test_now, test_token);
+        var out: std.ArrayList(u8) = .empty;
+        try render(&out, a, it, .page);
+        const v = jv.parse(a, out.items).?;
+        try t.expectEqualStrings(x[1], jv.str(jv.get(v, "title")).?);
+        try t.expectEqualStrings(x[3], jv.str(jv.get(v, "body")).?);
+        // a chat and the file have the body alone: whole
+        out.clearRetainingCapacity();
+        try render(&out, a, it, .file);
+        try t.expectEqualStrings(x[2], jv.str(jv.get(jv.parse(a, out.items).?, "body")).?);
+        try t.expect(std.mem.indexOf(u8, (try messageParts(a, it))[0], x[2]) != null);
+    }
 }
 
 test "a_marker_for_an_app_is_words_on_a_page_and_in_the_list" {

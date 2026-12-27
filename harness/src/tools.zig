@@ -11,6 +11,7 @@ const model = @import("model.zig");
 const util = @import("util.zig");
 const page = @import("page.zig");
 const proc = @import("proc.zig");
+const commands = @import("commands.zig");
 const url_mod = @import("url.zig");
 const documents = @import("documents.zig");
 const subtitles = @import("subtitles.zig");
@@ -77,6 +78,10 @@ pub const Env = struct {
     net_run: []const u8 = "",
     net_rid: u64 = 0,
     net_private: bool = false,
+    /// Where its commands are noted while they go, and of which run and
+    /// with which words (commands.zig); null: they aren't.
+    commands: ?*commands.Store = null,
+    command: commands.Of = .{},
 };
 
 /// The sandbox yt-dlp and gallery-dl run in.
@@ -564,6 +569,13 @@ pub fn runChildEnding(env: Env, arena: std.mem.Allocator, child: *std.process.Ch
         .deadline_ns = Io.Clock.awake.now(env.io).nanoseconds + @as(i128, env.shell_seconds) * std.time.ns_per_s,
     };
     const th_watch = try std.Thread.spawn(.{}, Watch.run, .{&watch});
+    // (harness killed meanwhile ends no command: the next one knows of it)
+    const noted = if (is_windows) null else if (env.commands) |s| s.began(arena, watch.id, .{
+        .run = env.command.run,
+        .conversation = env.command.conversation,
+        .text = mask(arena, env.secrets, env.command.text, true) catch "",
+    }) else null;
+    defer if (!is_windows) if (env.commands) |s| s.over(noted);
     var term: ?std.process.Child.Term = null;
     var left_running = false;
     {
@@ -2222,6 +2234,34 @@ test "shell_is_killed_on_stop_with_children" {
     try t.expect(took_ms < 2300);
     try t.expect(o.is_error);
     try t.expect(std.mem.indexOf(u8, o.text, "stopped by the owner") != null);
+}
+
+test "a_command_is_noted_while_it_goes" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    var store: commands.Store = .{ .io = t.io, .dir = try std.fs.path.join(a, &.{ f.env.workspace, "notes" }) };
+    f.env.commands = &store;
+    f.env.command = .{ .run = 7, .conversation = "main", .text = "use hunter2-secret now" };
+    f.env.secrets = &.{.{ .name = "k", .value = "hunter2-secret" }};
+    // (its own note: harness killed now would leave it)
+    const out = try run(f.env, a, .shell, "{\"command\":\"until cat notes/*.json 2> /dev/null; do sleep 0.02; done; echo; echo $$\"}");
+    try t.expect(!out.is_error);
+    const at = std.mem.indexOfScalar(u8, out.text, '{') orelse return error.TestUnexpectedResult;
+    var lines = std.mem.tokenizeScalar(u8, out.text[at..], '\n');
+    const n = try std.json.parseFromSliceLeaky(commands.Store.Note, a, lines.next().?, .{});
+    try t.expectEqual(@as(u64, 7), n.run);
+    try t.expectEqualStrings("main", n.conversation);
+    try t.expectEqualStrings("use [secret:k] now", n.text);
+    try t.expectEqual(try std.fmt.parseInt(i64, lines.next().?, 10), n.pid);
+    try t.expect(n.start.len > 0 and n.boot.len > 0 and n.harness_start.len > 0);
+    // over, it is no more
+    var d = try Io.Dir.cwd().openDir(t.io, store.dir, .{ .iterate = true });
+    defer d.close(t.io);
+    var it = d.iterate();
+    try t.expect(try it.next(t.io) == null);
 }
 
 test "shell_time_limit" {

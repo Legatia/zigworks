@@ -585,7 +585,7 @@ Butler:  Tomorrow: Dentist at 10:30 (Dental clinic, ul. Długa 5, Kraków); leav
 
 **The butler's manner.** After the routines (and on `/setup butler`),
 setup asks once: "I can answer you here as a butler: courteous, brief and
-discreet. How shall I address you? Reply with the name or title you like
+discreet. How shall I address you? Answer with the name or title you like
 (Sam, Mr Nowak), or tap Plainly." [Plainly] [Not now]. Your answer
 writes `persona.md` (`personality: alfie` and the address; [Persona](agents.md#persona));
 `/persona` shows it. `main` keeps answering, in its butler's manner, from

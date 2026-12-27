@@ -228,6 +228,8 @@ pub const Delivery = struct {
     /// How many bytes of its text are still to arrive, when its first
     /// messages (`parts`) did; 0: not sent in part.
     rest: usize = 0,
+    /// Its channel asked to wait: it (or its end) goes there after that.
+    later: bool = false,
     /// How many of its files arrived.
     files: u32 = 0,
     /// Why it was not sent, in words.
@@ -4227,11 +4229,13 @@ pub fn turn(r: *Run, conv: *Conversation, said: []const u8) !TurnResult {
     const lv = if (r.helper) null else r.live;
     if (lv) |l| {
         const note = for (r.start_marks) |m| {
-            if (std.mem.eql(u8, m, "job")) break true;
+            if (outside_mod.isJob(m)) break true;
         } else false;
         r.live_id = l.begin(l.ctx, r.who.by, r.conversation, user_text, r.isPrivate(), note);
     }
     const res = turnRun(r, conv, user_text) catch |e| {
+        // its last line: a run without one was cut off
+        if (r.rid != 0) r.logRun(.turn, r.isPrivate(), .{ .event = "failed", .why = @errorName(e) }) catch {};
         if (lv) |l| if (r.live_id != 0) l.end(l.ctx, r.live_id, .failed);
         return e;
     };
@@ -6057,6 +6061,8 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     // a tool gets what is left of the turn, no more; fetch and search
     // send each redirect through the gate
     var env = redirectEnv(r);
+    // what a command is called while it goes (a private run's isn't noted)
+    if (!r.isPrivate()) env.command.text = if (tool == .shell) arg else name;
     // a download's hops are downloads: its own rules and grants decide
     if (tool == .download) env.redirect = .{ .ctx = r, .allow = redirectAllowDownload };
     if (outside_read) env.read_outside = r.gate.outsidePath(a, arg) catch null;
@@ -6937,7 +6943,7 @@ fn sendTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
     if (final) r.posted_final = true;
     if (!final and d.status == .sent and std.mem.eql(u8, target.name, r.conversation)) r.last_note = noteDigest(text);
     return switch (d.status) {
-        .sent => .{ .text = try std.fmt.allocPrint(a, "posted to {s} ({d} message{s}{s})", .{ target.name, d.parts, if (d.parts == 1) "" else "s", if (d.files == 0) "" else try std.fmt.allocPrint(a, ", {d} file{s}", .{ d.files, if (d.files == 1) "" else "s" }) }) },
+        .sent => .{ .text = if (d.later) try std.fmt.allocPrint(a, "posted to {s}; its channel asks to wait, so it goes out there after that", .{target.name}) else try std.fmt.allocPrint(a, "posted to {s} ({d} message{s}{s})", .{ target.name, d.parts, if (d.parts == 1) "" else "s", if (d.files == 0) "" else try std.fmt.allocPrint(a, ", {d} file{s}", .{ d.files, if (d.files == 1) "" else "s" }) }) },
         .kept => .{ .text = try std.fmt.allocPrint(a, "{s} now ({s}); kept as item {d} and sent again later", .{ if (d.rest > 0) "the first part is delivered, the rest not" else "not delivered", d.why, d.item }) },
         .held => .{ .text = try std.fmt.allocPrint(a, "not sent: {s}; it is in the log", .{d.why}), .is_error = true },
         .silent => .{ .text = "nothing posted" },
@@ -7394,7 +7400,8 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
         .buttons = buttons,
         .final = p.final,
         .implicit = p.implicit,
-        .delivered = d.status == .sent,
+        .delivered = if (d.later) null else d.status == .sent,
+        .later = if (d.later) true else null,
         .message = d.message,
         .parts = d.parts,
         .rest = if (d.rest > 0) d.rest else null,
@@ -7688,6 +7695,7 @@ fn redirectEnv(r: *Run) tools.Env {
     env.net_run = r.label;
     env.net_rid = r.rid;
     env.net_private = r.isPrivate();
+    env.command = .{ .run = r.parent_rid orelse r.rid, .conversation = r.conversation };
     return env;
 }
 
@@ -15775,6 +15783,19 @@ fn sayAs(f: *Fix, private: bool, text: []const u8) !void {
         std.debug.print("turn ended: {s}\n", .{why});
         return error.TestUnexpectedResult;
     }
+}
+
+test "a_turn_that_ends_in_an_error_has_its_last_line_whoever_started_it" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withPrivateModel(&f);
+    @constCast(f.run.model_cfg.?.providers.?.find("local").?).url = "ftp://x";
+    f.run.private = true;
+    try t.expectError(error.BadUrl, f.say("hi"));
+    const log = try f.logText();
+    try t.expectEqual(1, std.mem.count(u8, log, "\"event\":\"failed\",\"why\":\""));
+    try t.expect(std.mem.indexOf(u8, log, try std.fmt.allocPrint(f.e.arena.allocator(), "\"kind\":\"turn\",\"rid\":{d},", .{f.run.rid})) != null);
 }
 
 test "a_private_turn_is_asked_of_the_private_model" {
