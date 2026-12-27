@@ -205,6 +205,11 @@ under `harness-vVERSION`.
   desk's chat says where it may have changed files. `/undo` said "too old
   to undo, or it changed no folder that keeps snapshots", the chat nothing. A full disk is
   called that, where the words had "NoSpaceLeft".
+- The log has a line at the next start for each run harness was killed in, with
+  the run's number: "Cut off: harness stopped.", and the `/restore` that puts
+  its folder back. Such a run had no end there. A task's, trigger's,
+  workflow's or helper's run that ends in an error has its last line now, with
+  the error.
 - A run's command that goes on after harness was killed (Linux, macOS) is
   said in the chat at the next start: "Its command `sleep 25` is still going;
   /stop ends it." `/status` counts it, `/undo` and `/restore` of its folder

@@ -4229,6 +4229,8 @@ pub fn turn(r: *Run, conv: *Conversation, said: []const u8) !TurnResult {
         r.live_id = l.begin(l.ctx, r.who.by, r.conversation, user_text, r.isPrivate(), note);
     }
     const res = turnRun(r, conv, user_text) catch |e| {
+        // its last line: a run without one was cut off
+        if (r.rid != 0) r.logRun(.turn, r.isPrivate(), .{ .event = "failed", .why = @errorName(e) }) catch {};
         if (lv) |l| if (r.live_id != 0) l.end(l.ctx, r.live_id, .failed);
         return e;
     };
@@ -15774,6 +15776,19 @@ fn sayAs(f: *Fix, private: bool, text: []const u8) !void {
         std.debug.print("turn ended: {s}\n", .{why});
         return error.TestUnexpectedResult;
     }
+}
+
+test "a_turn_that_ends_in_an_error_has_its_last_line_whoever_started_it" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withPrivateModel(&f);
+    @constCast(f.run.model_cfg.?.providers.?.find("local").?).url = "ftp://x";
+    f.run.private = true;
+    try t.expectError(error.BadUrl, f.say("hi"));
+    const log = try f.logText();
+    try t.expectEqual(1, std.mem.count(u8, log, "\"event\":\"failed\",\"why\":\""));
+    try t.expect(std.mem.indexOf(u8, log, try std.fmt.allocPrint(f.e.arena.allocator(), "\"kind\":\"turn\",\"rid\":{d},", .{f.run.rid})) != null);
 }
 
 test "a_private_turn_is_asked_of_the_private_model" {

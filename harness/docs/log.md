@@ -102,11 +102,14 @@ going there), `undo` (the `run`, its `folders`, and how many files were put back
 `undone`; were changed since: `left`; have content no snapshot keeps: `kept`;
 were as before the run `already`; could not be put back: `failed`; `why` names
 the folders nothing was undone in, each with the reason, and `refused` counts
-them; what is 0 isn't there), `cut off` (at the
-first start after harness was killed, or the first that finds files in the
-folder: the run it cut off, the folder, the
-run's "before" there, whether the files `differ` from it, are the `same`, or
-are `unknown`, and whether its `/restore` was named) and `prune`
+them; what is 0 isn't there), `cut off` (one line at the next start for each
+run that harness's stop left without a last line of its own, a helper's run
+too: the run's rid, conversation and `run`, `why` "harness stopped", and what
+could be seen of its files: the `folders`, the run's "before" snapshot of
+each, whether its `files` there `differ` from it, are the `same`, or are
+`unknown`, and in `way` the `/restore` that puts them back, where one does),
+`folder looked at` (the same at a later start, of a folder that wasn't there
+at the first, was empty, or had a command of the run going) and `prune`
 (snapshots and objects deleted). Each line carries the
 SHA-256 of the line before it; `harness log verify` finds the first line
 that was changed, removed or reordered, and also lines cut from the end,

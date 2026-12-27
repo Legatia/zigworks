@@ -138,8 +138,9 @@ posts nothing (a task's NOTHING, a workflow's agent step) gets no button;
 changed in the desk's chat after the next start; one that was going when
 harness was killed says there which folders it may have changed files in.
 Whether it did is seen once, at the first start after that, by comparing the
-folder with the run's "before", and kept in the log: what you change there
-later is never put down to that run. A folder that isn't there at that start (a
+folder with the run's "before", and kept in the log, in the run's line "Cut
+off: harness stopped.": what you change there later is never put down to that
+run. A folder that isn't there at that start (a
 volume not mounted yet), can't be read or is empty is looked at again at the
 next. By then nobody can tell whose the changes in it are: back as it was,
 nothing is said of it; else it may have, and no `/restore` is named. While it is
