@@ -570,9 +570,11 @@
     if (kept && typeof kept.row === "string") from = inside(here, kept.row);
     if (how === "press" && pathOf() !== here) {
       try {
-        // (what is left keeps its place, and the row that was pressed there)
+        // (what is left keeps its place, and the row that was pressed there;
+        // where Back has left it already, before its answer came, the address
+        // is another one's, which has its own)
         var row = from !== null && from !== here && here.indexOf(inside(from, "")) === 0 ? here.slice(inside(from, "").length).split("/")[0] : undefined;
-        win.history.replaceState({ y: places[from] || 0, row: row }, "");
+        if (from === null || pathOf() === from) win.history.replaceState({ y: places[from] || 0, row: row }, "");
         win.history.pushState(null, "", "#" + encodeURIComponent(here));
       } catch (_) {
         // (a web view that keeps no history for a frame: the trail still leads back)

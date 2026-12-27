@@ -2582,6 +2582,26 @@ await check('files/app.js: Back after a load shows the list, also one that nobod
   eq(JSON.stringify(w.list), '[{"url":"#z","state":{"y":0}},{"url":"","state":{"y":0}}]', 'up the trail:');
 });
 
+await check("files/app.js: a row pressed while Back's answer is on its way leaves the step Back led to its own row and place", async () => {
+  const tree = { '': folder(['a.txt', 5], ['r']), r: folder(['in.txt', 5], ['sub']), 'r/sub': folder(['deep.txt', 5]), 'r/in.txt': { kind: 'file', size: 5, text: 'two\n' } };
+  const win = framed(), p = await files(tree, win);
+  win.scrollTo(0, 40);
+  await p.open('r');
+  win.scrollTo(0, 90);
+  const root = tree[''];
+  tree[''] = { never: true };
+  win.history.back();
+  await p.settle();
+  eq(p.trail(), 'Workspace /r', "Back's answer is on its way:");
+  await p.open('sub');
+  tree[''] = root;
+  eq(p.trail(), 'Workspace /r /sub', 'the press is what counts:');
+  eq(JSON.stringify(win.list), '[{"url":"","state":{"y":40,"row":"r"}},{"url":"#r%2Fsub","state":{"y":0}}]', 'the steps:');
+  win.history.back();
+  await p.settle();
+  eq(p.trail() + ', ' + p.document.activeElement.getAttribute('data-name') + ', ' + win.scrollY, 'Workspace, r, 40', 'Back from there:');
+});
+
 // Files laid out as in a window: the trail, the line under it, then rows or lines of 40 px from 80 px on (`p.head()`)
 function laid(p, win) {
   p.head = () => 80;
