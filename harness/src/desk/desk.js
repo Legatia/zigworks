@@ -124,8 +124,10 @@ const pressesOf = (e, b) => (e.detail > 0 ? ["pointer"] : ["Enter", " "].filter(
 let presses = [];
 let byKey = false;
 addEventListener("click", (e) => { presses = pressesOf(e, e.target.closest?.("button")); byKey = !e.detail; }, true);
-/** Whether the press now at work began less than half a second after `at`. */
-const tooSoon = (at) => Math.min(Date.now(), ...pressing.values(), ...presses.map((x) => x.at)) - at < 500;
+/** When the press now at work began. */
+const pressAt = () => Math.min(Date.now(), ...pressing.values(), ...presses.map((x) => x.at));
+/** Whether it began less than half a second after `at`. */
+const tooSoon = (at) => pressAt() - at < 500;
 
 // A key held down presses once in the two lists: what its repeats would press
 // may have come on, or under the focus, meanwhile. One held since before the
@@ -1173,8 +1175,8 @@ function sendOff() {
 // conversation that is answered in words alone (`it`), once its text was read
 // (`read`) and with no approval waiting beside it. `at`: since when, held for
 // half a second as a new row of answers is (Infinity: no frame has shown it
-// yet); what is sent within that was written before the question came, and is
-// a message. `came`: when it came.
+// yet); then the line over the field says so, and until a frame has shown that
+// line Enter sends nothing (lineDue). `came`: when it came.
 let meant = { key: "", it: null, read: false, at: Infinity, came: 0 };
 // The call that what is sent now denies: the only one a run waits with in this
 // conversation; `at` as above (sent within that, it is refused: harness lets
@@ -1212,6 +1214,8 @@ function meantNow(approvals) {
 // them than what they were sent for. They are for their old item until that
 // line has stood its half second; from then on Enter does what it says.
 let turned = { key: "", read: false, at: Infinity };
+// The line as it stands now, and since when a frame has shown it.
+let lineNow = { at: Infinity };
 const lineStood = () => !!turned.key && !tooSoon(turned.at);
 const meantShown = (m) => requestAnimationFrame(() => {
   m.at = Date.now();
@@ -1259,7 +1263,7 @@ function sayDenies() {
   else if (n > 0) said = n === 1 ? denies : "Answer the " + n + " open questions first. A message isn't passed on until then.";
   else if (asks.length > 1) said = "This answers none of the open questions. Answer each on its card.";
   else if (meant.it && meant.it.secret) said = "This doesn't answer the open question. Answer it on its card.";
-  // (not before it holds: what is sent within the half second is a message)
+  // (not before it holds)
   else if (meant.read) said = Date.now() - meant.at >= 500 ? "Sending this answers the open question." : "";
   else if (meant.it && performance.now() - meant.came > 600) said = "This doesn't answer the open question: its text isn't in view.";
   const key = again && !still && said ? [said, denied.key, meant.key].join() : "";
@@ -1267,7 +1271,30 @@ function sayDenies() {
     turned = { key, read: !!key, at: Infinity };
     if (key) meantShown(turned);
   } else if (lineStood()) resend = null;
-  if (said !== $("denyNote").textContent) overLog(() => noteNow("denyNote", said), $("denyNote"));
+  if (said === $("denyNote").textContent) return;
+  overLog(() => noteNow("denyNote", said), $("denyNote"));
+  const line = lineNow = { at: Infinity };
+  if (said) requestAnimationFrame(() => {
+    line.at = Date.now();
+  });
+}
+
+/**
+ * Whether the words `text` would go to an item (`to`, namedBy) that the line
+ * over the field hasn't named yet in any frame, or would answer the question
+ * whose line is still to come: its text was read less than half a second ago,
+ * or it has just come and is being read, or stands there whole and the
+ * browser is slow to say so. Sent now they do nothing, not even as
+ * a message: they stay in the field, the line comes, and Enter does what it says.
+ */
+function lineDue(text, to) {
+  if (text[0] === "/") return false;
+  // (words that are back, and nothing waits any more that they are said to go to: harness answers them)
+  if (to && ($("denyNote").textContent || to !== resentTo(text))) return pressAt() < lineNow.at;
+  if (!meant.it || meant.it.secret || meant.it.conversation !== S.conv) return false;
+  if (meant.read) return true;
+  const fresh = performance.now() - meant.came < 700;
+  return openItems().some((box) => keyOf(box.it) === meant.key && (fresh ? inView(box).some((t) => t.first || t.line || t.end) : inView(box).every((t) => t.first && t.end)));
 }
 
 /** A read of harness's facts or its feed failed. */
@@ -4244,6 +4271,7 @@ async function sendMessage() {
   const text = input.value.trim();
   if (!text || noSend()) return;
   const to = namedBy(text);
+  if (lineDue(text, to)) return;
   fieldHead = "";
   setField("");
   note("composeNote", "");

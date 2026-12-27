@@ -3790,7 +3790,8 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "return !!r && tooSoon(heldAt(r, own));");
     // (counted from where the press began: one held down until the half
     // second is over answers nothing, and a key's repeats press nothing)
-    try expectHas(js, "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values(), ...presses.map((x) => x.at)) - at < 500;");
+    try expectHas(js, "const pressAt = () => Math.min(Date.now(), ...pressing.values(), ...presses.map((x) => x.at));");
+    try expectHas(js, "const tooSoon = (at) => pressAt() - at < 500;");
     try expectHas(js, "if (pressOf(e) && !e.repeat && !(e.button || e.metaKey)) pressing.set(pressOf(e), Date.now());");
     // (each press by its own beginning, also one that is no new press of the
     // pointer; it counts on the answer it began on, in view then, and one

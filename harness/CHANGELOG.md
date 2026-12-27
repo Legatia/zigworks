@@ -221,6 +221,10 @@ under `harness-vVERSION`.
   field, still answer; with more written under them they are a message.
   Is that question closed by then, they do what the line says now, once it
   has stood for half a second.
+- Enter pressed before the line over the message field is there sends nothing:
+  the words stay, the line comes, and the next Enter does what it says. Words
+  put in whole (dictation, paste) could answer a question the line had not
+  named yet, and those sent just as a question came went out as a message.
 - The field for a password or a code an agent asks for keeps no list of what
   was typed there before, and nothing corrects or capitalises it.
 - A message sent on the desk while a run waits for your answer says so:
