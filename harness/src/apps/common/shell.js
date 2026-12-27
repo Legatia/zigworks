@@ -1926,10 +1926,21 @@
   // couldn't do ("signed out."), so that it agrees with the header.
   var appAt = null;
   var shut = "";
-  // the app has said a word since the frame was loaded; how often the frame was sent to `src` for want of one
+  // the app in the frame has said a word; the frame was sent to `src` for want
+  // of one, and that wasn't answered yet; `by`: the link its page came by
   var spoke = false;
-  var tried = 0;
+  var tried = false;
   var unheard = 0;
+  var by = "";
+  // An app says its first word before its page's load is told (`ahead`): a load
+  // without one (`silent`) is of a page that is none of harness's. `first`: the
+  // frame's first page, whose load may have been over before this script was
+  // there; the window's own load comes after it for certain.
+  var first = true;
+  var ahead = false;
+  var silent = false;
+  // the frame's first address is known to be of an earlier start of harness
+  var past = false;
   // how much of its foot the line above lies over (fitLost): what the app
   // says there stands clear of it
   var covered = 0;
@@ -1971,34 +1982,101 @@
   function hear(e) {
     if (!ours() || e.source !== frame.contentWindow || !e.data || !("place" in Object(e.data))) return;
     var p = e.data.place;
+    if (p === null || first) ahead = !silent;
+    silent = tried = past = false;
     spoke = true;
-    tried = 0;
+    clearTimeout(unheard);
+    clearTimeout(slow);
+    slow = 0;
+    frame.classList.add("spoke");
+    instead("");
     if (p === null) return stoodAt();
     if (typeof p !== "object" || !/^(#[^\s<>"]*)?$/.test(p.at) || typeof p.state !== "object") return;
     var now = { at: p.at, state: p.state };
     var said = JSON.stringify(now);
     if (said.length > 20000 || said === JSON.stringify(appAt)) return;
     appAt = now;
+    keepAt();
+  }
+  function keepAt() {
     try {
-      history.replaceState({ app: appAt }, "");
+      history.replaceState({ app: appAt, by: by }, "");
     } catch (_) {
       // (a web view that keeps nothing with an address)
     }
   }
   // Back may lead the frame to an address of an earlier start of harness,
-  // where nothing is any more: an app that says no word gets today's address.
+  // where nothing is any more: an app that says no word gets today's address,
+  // once. (The long wait is for one whose load isn't told.)
   function reload() {
-    tried += 1;
+    tried = true;
+    first = ahead = silent = past = false;
+    by = src;
+    unseen();
+    if (notice && !notice.hidden) instead("Loading…");
     frame.contentWindow.location.replace(src);
+    keepAt();
+    listen(8000);
   }
   function loaded() {
-    spoke = false;
+    first = false;
+    if (ahead) {
+      ahead = false;
+      return;
+    }
+    if (past) return reload();
+    silent = true;
+    unseen();
     stoodAt();
+    // (sent on just now, it may be the load of the page before)
+    listen(tried ? 1000 : 500);
+  }
+  function listen(ms) {
     clearTimeout(unheard);
-    if (appAt)
-      unheard = setTimeout(function () {
-        if (!spoke && !away() && tried < 2) reload();
+    unheard = setTimeout(function () {
+      // (while harness isn't answering there is no page to go on to either)
+      if (away()) {
+        tried = false;
+        listen(1000);
+      } else if (!tried) return reload();
+      instead((frame.title === "Files" ? "" : "The ") + frame.title + " didn't load.", true);
+    }, ms);
+  }
+  // The app is in view from its first word on (shell.css: .spoke): until then
+  // the browser's page about an address that is no more may stand in the frame,
+  // or a white one. In its place this page says that it is loading, where that
+  // takes a second, and that it didn't, with a way to try again.
+  var notice = null;
+  var slow = 0;
+  function unseen() {
+    spoke = false;
+    frame.classList.remove("spoke");
+    if (!slow)
+      slow = setTimeout(function () {
+        if (!notice || notice.hidden) instead("Loading…");
       }, 1000);
+  }
+  function instead(text, over) {
+    if (!notice) {
+      if (!text) return;
+      notice = el("div", "unloaded");
+      notice.hidden = true;
+      var said = el("p");
+      said.setAttribute("role", "status");
+      var again = el("button", null, "Try again");
+      again.type = "button";
+      again.addEventListener("click", reload);
+      notice.append(said, again);
+      frame.after(notice);
+    }
+    if (!text && notice.hidden) return;
+    var held = document.activeElement === frame || notice.contains(document.activeElement);
+    notice.hidden = !text;
+    notice.lastChild.hidden = !over;
+    if (notice.firstChild.textContent !== text) notice.firstChild.textContent = text;
+    // (the keys have nothing to go to in the frame then)
+    frame.classList.toggle("off", !!over);
+    if (held) go(over ? notice.lastChild : frame);
   }
 
   // A page of the desk is opened by its session, not by a link. The link in it
@@ -2361,18 +2439,38 @@
     frame.addEventListener("load", enter);
     // (a theme that changed while the app was loading)
     frame.addEventListener("load", tint);
+    by = src = frame.getAttribute("src");
+    // Back gives the frame the address it had. Where that is known to be of an
+    // earlier start of harness, it goes on to today's without another wait, but
+    // once its load is over: browsers drop what is asked of a frame before.
+    try {
+      // (the address opened again over itself is a new visit; browsers leave its state)
+      var how = window.performance && performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+      var kept = (!how || how.type !== "navigate") && history.state;
+      if (kept && ours()) appAt = kept.app || null;
+      past = !!kept && !!how && how.type === "back_forward" && !!kept.by && kept.by !== src;
+    } catch (_) {}
     if (ours()) {
-      src = frame.getAttribute("src");
-      try {
-        // (the address opened again over itself is a new visit; browsers leave its state)
-        var how = window.performance && performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
-        if (!how || how.type !== "navigate") appAt = (history.state && history.state.app) || null;
-      } catch (_) {}
       frame.addEventListener("load", loaded);
       window.addEventListener("message", hear);
+      window.addEventListener("load", function () {
+        if (!first) return;
+        first = ahead = false;
+        if (!spoke) loaded();
+      });
+      unseen();
       // (it may be there already)
       tellApp({ ended: "", place: appAt });
+      listen(8000);
+    } else if (past) {
+      var on = function () {
+        if (past) frame.contentWindow.location.replace(src);
+        past = false;
+      };
+      frame.addEventListener("load", on);
+      window.addEventListener("load", on);
     }
+    keepAt();
     enter();
   }
 

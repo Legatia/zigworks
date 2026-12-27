@@ -81,6 +81,10 @@ you are signed in again, in another tab or from the Gweyn Harness app, the
 page takes its new link by itself, and Inbox, Log and Files go on where they
 stand, with what is typed in them. An app of your own isn't loaded without
 you: "This app is from an earlier start of harness." has "Reload" beside it.
+Back to a page from before the restart opens Inbox, Log or Files at today's
+link too, where it stood. While an app hasn't loaded, the page says
+"Loading…" in its place, and when nothing comes, "The Log didn't load." with
+"Try again".
 When harness itself was replaced meanwhile (an update, a new build), the same
 line says "harness was updated." on every page, the built-in apps' too: the
 page's own scripts are the ones of before. It stands in place of "This app has

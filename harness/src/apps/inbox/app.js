@@ -673,4 +673,6 @@
   poll();
   setInterval(poll, 3000);
   document.addEventListener("visibilitychange", poll);
+  // (it is there: harness's page shows it from this word on)
+  if (win && win.parent !== win) win.parent.postMessage({ place: null }, location.origin);
 })();

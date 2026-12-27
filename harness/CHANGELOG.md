@@ -918,6 +918,11 @@ under `harness-vVERSION`.
   a change that couldn't be undone; a portrait that is gone.
 - System shows the workspace folder, and says when the provider in use has no
   address set.
+- Back to the Log, Files or the Inbox after harness was started again opens
+  them, every time, at the run or folder that was open; often the page
+  stayed empty. No page of the browser's own shows on the way, nor a white
+  one in the dark theme. When an app doesn't load, the page says so ("The Log
+  didn't load.") and has "Try again".
 
 ### Times
 

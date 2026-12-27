@@ -1566,7 +1566,7 @@ await check('shell.js: words that were on their way as the page was left come ba
 
 await check('shell.js and the apps: a theme changed elsewhere is worn from the answer the bar reads, and the app in the frame is told', async () => {
   const told = [];
-  const frame = { contentWindow: { postMessage: (m, to) => { if ('theme' in m) told.push(JSON.stringify(m) + ' ' + to); } }, listeners: {}, getAttribute: () => null, addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); }, focus() {} };
+  const frame = { contentWindow: { postMessage: (m, to) => { if ('theme' in m) told.push(JSON.stringify(m) + ' ' + to); } }, listeners: {}, classList: { remove() {} }, getAttribute: () => null, addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); }, focus() {} };
   const p = await bar([], () => ({}), false, { state: { theme: 'system' }, frame });
   const root = p.document.documentElement;
   eq(root.getAttribute('data-theme') + ' ' + told.length, 'system 0', 'as it came:');
@@ -1600,7 +1600,11 @@ await check('shell.js and the apps: a theme changed elsewhere is worn from the a
 // the app's frame in harness's page, as the shell sees it: what it is told, and where it is sent
 function frameOf(attrs = {}) {
   const f = {
-    attrs: { src: '/a/one/?in=page&view=', ...attrs }, listeners: {}, style: {}, told: [], sent: [],
+    attrs: { src: '/a/one/?in=page&view=', ...attrs }, listeners: {}, style: {}, told: [], sent: [], title: 'Log', className: '', beside: [],
+    classList: { add(c) { this.toggle(c, true); }, remove(c) { this.toggle(c, false); }, toggle(c, on) { const has = f.className.split(' ').filter((x) => x && x !== c); f.className = (on ? [...has, c] : has).join(' '); } },
+    after(e) { this.beside.push(e); },
+    // in view, and what stands in its place
+    seen() { const n = this.beside[0]; return [this.className || '-', ...(n && !n.hidden ? n.children.filter((c) => !c.hidden).map((c) => plain(c.textContent)) : [])].join(' | '); },
     getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
     addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); },
     load() { (this.listeners.load || []).forEach((fn) => fn({})); },
@@ -1633,11 +1637,11 @@ await check("shell.js: where harness's own app stands is kept with this page's a
   eq(f.told.join(), '{"ended":"","place":null}', 'nothing was kept:');
   const at = { at: '#run-9', state: { words: 'gate', typed: '', all: true, line: 40, top: 12 } };
   p.says(at);
-  eq(JSON.stringify(p.win.history.state), JSON.stringify({ app: at }), 'kept:');
+  eq(JSON.stringify(p.win.history.state), JSON.stringify({ app: at, by: '/a/one/?in=page&view=' }), 'kept:');
   // only its own frame's word, and only what has that form
   p.win.fire('message', { source: {}, data: { place: { at: '#run-1', state: null } } });
   for (const bad of [null, 'x', { at: 3 }, { at: 'https://x.test/' }, { at: '#a', state: 'x'.repeat(20000) }]) p.says(bad);
-  eq(JSON.stringify(p.win.history.state), JSON.stringify({ app: at }), 'nothing else is:');
+  eq(JSON.stringify(p.win.history.state), JSON.stringify({ app: at, by: '/a/one/?in=page&view=' }), 'nothing else is:');
   // the page is loaded again: the frame has its first address
   const g = frameOf(), q = await appPage(g, p.win.history.state);
   eq(g.told[0], JSON.stringify({ ended: '', place: at }), 'told at once (the app may be there already):');
@@ -1659,7 +1663,7 @@ await check("shell.js: where harness's own app stands is kept with this page's a
   const h = frameOf({ 'data-app': 'notes', 'data-version': '3' }), r = await appPage(h, { app: at });
   h.load();
   r.says({ at: '#other', state: null });
-  eq(h.told.join() + JSON.stringify(r.win.history.state), JSON.stringify({ app: at }), 'an owner\'s app is neither told nor heard:');
+  eq(h.told.join() + JSON.stringify(r.win.history.state), JSON.stringify({ app: null, by: '/a/one/?in=page&view=' }), 'an owner\'s app is neither told nor heard:');
 });
 
 // harness after it was stopped and started again, as such a page finds it. `st`: `session` ('none', 'new',
@@ -1683,6 +1687,7 @@ await check('shell.js: signed out, the app is told so; signed in again elsewhere
   for (const own of [true, false]) {
     const f = frameOf(own ? {} : { 'data-app': 'notes', 'data-version': '3' }), p = await appPage(f), st = { session: 'none' };
     if (own) p.says(at);
+    f.load();
     f.told.length = 0;
     restarted(p, st);
     const name = own ? 'Log' : 'an owner\'s app';
@@ -1842,20 +1847,132 @@ await check("shell.js: a page opened by a link says the link is an old one, to i
   eq(p.fetched.some((u) => u.startsWith('/desk')), false, 'it asks the desk for nothing:');
 });
 
+// the browser's word on how the page was come to
+const came = (type) => ({ performance: { now: () => 0, getEntriesByType: (k) => (k === 'navigation' ? [{ type }] : []) } });
+const TODAY = '/a/one/?in=page&view=', DIDNT = "off | The Log didn't load. | Try again";
+
 await check("shell.js: a frame that Back led to an address of an earlier start gets today's", async () => {
   const f = frameOf(), p = await appPage(f), at = { at: '', state: { words: 'gate' } };
+  p.says(null);
   f.load();
   p.says(at);
   await p.elapse();
-  eq(f.sent.join(), '', 'an app that answers is left alone:');
+  eq(f.sent.join() + f.seen(), 'spoke', 'an app that spoke before its load is left alone, and in view:');
+  f.load();
+  eq(f.seen(), '-', 'a page without a word is not in view:');
+  eq(f.told[f.told.length - 1], JSON.stringify({ ended: '', place: at }), 'and is asked:');
+  p.says(at);
+  await p.elapse();
+  eq(f.sent.join() + f.seen(), 'spoke', 'one that answers is left alone:');
   f.load();
   await p.elapse();
-  eq(f.sent.join(), '/a/one/?in=page&view=', 'one that doesn\'t is loaded anew:');
+  eq(f.sent.join(), TODAY, 'one that doesn\'t is loaded anew:');
+  p.says(null);
+  eq(f.told[f.told.length - 1], JSON.stringify({ ended: '', place: at }), 'and told where it was:');
   f.load();
   await p.elapse();
+  eq(f.sent.length + ' ' + f.seen(), '1 spoke', 'once:');
+});
+
+await check('shell.js: an app that says no word is sent on once, whether its load was before or after the script; then the page says so', async () => {
+  const at = { at: '#run-9', state: { words: '', typed: '', all: false } };
+  for (const how of ['before', 'after', 'never']) {
+    const f = frameOf(), p = await appPage(f, { app: at, by: TODAY }, came('back_forward'));
+    eq(f.seen() + f.sent.join(), '-', 'load ' + how + ', at first:');
+    if (how === 'after') f.load();
+    if (how !== 'never') p.win.fire('load');
+    eq(p.timeouts.some((t) => t.fn && t.ms === 8000), how === 'never', 'load ' + how + ', the long wait:');
+    await p.elapse();
+    eq(f.sent.join() + ' ' + f.seen(), TODAY + ' - | Loading…', 'load ' + how + ', sent on:');
+    f.load();
+    await p.elapse();
+    eq(f.sent.length + ' ' + f.seen(), '1 ' + DIDNT, 'load ' + how + ', silent all the same:');
+    await p.elapse();
+    eq(f.sent.length, 1, 'load ' + how + ', and not again by itself:');
+    f.beside[0].children[1].click();
+    eq(f.sent.length + ' ' + f.seen(), '2 - | Loading…', 'load ' + how + ', "Try again":');
+    p.says(null);
+    eq(f.seen() + f.told[f.told.length - 1], 'spoke' + JSON.stringify({ ended: '', place: at }), 'load ' + how + ', there, where it was:');
+    f.load();
+    await p.elapse();
+    eq(f.sent.length + ' ' + f.seen(), '2 spoke', 'load ' + how + ', it stays:');
+  }
+  // the words are the app's name's
+  for (const [title, words] of [['Files', "Files didn't load."], ['Inbox', "The Inbox didn't load."]]) {
+    const f = frameOf(), p = await appPage(f);
+    f.title = title;
+    f.load();
+    await p.elapse();
+    f.load();
+    await p.elapse();
+    eq(f.seen(), 'off | ' + words + ' | Try again', title + ':');
+  }
+});
+
+await check('shell.js: an app that is only slow is left alone once it spoke, also where its first word came before the script', async () => {
+  const at = { at: '#run-9', state: null };
+  // (the script comes after the app's first word, and before the load of its page, or after that)
+  for (const order of ['word, load', 'load, word', 'word, window', 'window, word']) {
+    const f = frameOf(), p = await appPage(f);
+    for (const step of order.split(', ')) {
+      if (step === 'word') p.says(at);
+      if (step === 'load') f.load();
+      if (step === 'window') p.win.fire('load');
+    }
+    await p.elapse();
+    eq(f.sent.join() + f.seen(), 'spoke', order + ':');
+    // a page without a word after it is known for one
+    f.load();
+    eq(f.seen(), '-', order + ', then Back to an old address:');
+    await p.elapse();
+    eq(f.sent.length, 1, order + ', sent on:');
+  }
+  // a second without a word: "Loading…"; its word takes that away, however late
+  const f = frameOf(), p = await appPage(f);
+  p.timeouts.filter((t) => t.fn && t.ms === 1000).forEach((t) => t.fn());
+  eq(f.seen(), '- | Loading…', 'after a second:');
+  p.says(null);
+  eq(f.seen(), 'spoke', 'its word:');
+});
+
+await check("shell.js: Back to a page whose app is known to be of an earlier start goes to today's as soon as that is loaded; so does an owner's app", async () => {
+  const at = { at: '#run-9', state: null };
+  for (const own of [true, false]) for (const [type, by, sent] of [['back_forward', '/a/old/', TODAY], ['back_forward', TODAY, ''], ['reload', '/a/old/', ''], ['navigate', '/a/old/', '']]) {
+    const f = frameOf(own ? {} : { 'data-app': 'notes', 'data-version': '3' }), p = await appPage(f, { app: own ? at : null, by }, came(type)), name = (own ? 'Log' : 'an owner\'s app') + ', ' + type + ', ' + by;
+    eq(f.sent.join(), '', name + ', what is asked of a frame before its load is dropped:');
+    eq(p.win.history.state.by, TODAY, name + ', kept from then on:');
+    // (its load, or the window's where that one wasn't heard)
+    if (own) f.load();
+    p.win.fire('load');
+    eq(f.sent.join(), sent, name + ':');
+    if (!own) {
+      f.load();
+      eq(f.sent.join(), sent, name + ', once:');
+    }
+    if (!own || !sent) continue;
+    p.says(null);
+    eq(f.told[f.told.length - 1], JSON.stringify({ ended: '', place: at }), name + ', told where it was:');
+    f.load();
+    p.says(at);
+    await p.elapse();
+    eq(f.sent.length + ' ' + f.seen(), '1 spoke', name + ', once:');
+  }
+});
+
+await check("shell.js: an app that says no word while harness isn't answering is sent on when it answers again", async () => {
+  const f = frameOf(), p = await appPage(f), read = p.answer;
+  p.says(null);
+  f.load();
+  p.answer = () => { throw new Error('gone'); };
+  await p.poll();
+  await p.poll();
   f.load();
   await p.elapse();
-  eq(f.sent.length, 2, 'twice, not for ever:');
+  eq(f.sent.length + ' ' + f.seen(), '0 ' + DIDNT, 'meanwhile:');
+  p.answer = read;
+  await p.poll();
+  await p.elapse();
+  eq(f.sent.length + ' ' + f.seen(), '1 - | Loading…', 'then:');
 });
 
 await check('shell.js: its line over the app\'s foot is told to the app by its height, and that it went', async () => {

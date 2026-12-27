@@ -279,6 +279,15 @@ iframe { flex: 1; width: 100%; border: 0; }
 .under > iframe:focus-visible { outline: none; }
 /* (in a low window it gets what the header and the strip at the foot leave) */
 .under > iframe { min-height: 0; }
+/* harness's own app is in view from its first word on (shell.js: hear),
+   and should no script be there to hear it, after a while all the same; what
+   stands in its place until then, or when it didn't load */
+.under > iframe:not([data-app]):not(.spoke) { animation: late 0s 15s backwards; }
+@keyframes late { from { opacity: 0; } }
+.under > iframe.off { visibility: hidden; }
+.unloaded { position: absolute; z-index: 1; inset: 0; padding: 16px; background: var(--bg); color: var(--soft); }
+.unloaded p { margin: 0; overflow-wrap: anywhere; }
+.unloaded button { min-width: 44px; min-height: 44px; margin-left: -8px; padding: 0 8px 1px; border: 0; background: none; color: var(--fg); font: 500 13px var(--display); letter-spacing: 0.02em; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 main.arrived:focus-visible { outline: none; }
 /* with the list open: a clear layer over the app, so that a press there is
    the owner's for certain (shell.js: layer) */
