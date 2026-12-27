@@ -264,6 +264,8 @@ under `harness-vVERSION`.
   With an approval that has just opened, and once the question the line named
   has closed, Enter sends nothing for half a second: a no meant for it isn't
   sent to the agent as a message.
+  The same holds for such words that come back
+  from another conversation or after a reload.
 - The field for a password or a code an agent asks for keeps no list of what
   was typed there before, and nothing corrects or capitalises it.
 - A password or a code sent as `/answer 14 …` reads "/answer 14 (withheld)"

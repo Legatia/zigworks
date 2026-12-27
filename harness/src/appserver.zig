@@ -3761,8 +3761,20 @@ test "desk_a_press_or_an_enter_does_only_what_stood_there_long_enough" {
     // its time counts from its first frame: of a new approval, and of the
     // change when what it named has closed
     try expectHas(js, "  Object.assign(line, { hold, at: Infinity });\n  requestAnimationFrame(() => {\n    line.at = Date.now();\n  });");
-    try expectHas(js, "  const now = still ? again.key : n > 0 ? denied.key : meant.read ? meant.key : \"\";\n  const does = said || now === lineNow.does ? now : \"\";");
-    try expectHas(js, "  if (same && does === lineNow.does && S.conv === lineNow.conv) return;\n  // (one that is still held: so is the one that takes its place)\n  const turns = S.conv === lineNow.conv && ((!!lineNow.does && does !== lineNow.does) || (lineNow.hold && tooSoon(lineNow.at)));");
+    try expectHas(js, "  const now = still ? again.key : n > 0 ? denied.key : meant.read ? meant.key : \"\";\n  const does = said || n > 0 || now === lineNow.does ? now : \"\";");
+    try expectHas(js, "  if (same && (due || (!lineNow.back && does === lineNow.does && S.conv === lineNow.conv))) return;");
+    try expectHas(js, "  const turns = S.conv === lineNow.conv && ((!!lineNow.does && does !== lineNow.does) || (lineNow.hold && !lineNow.back && tooSoon(lineNow.at)));");
+    // L1: words that come back into the field bring along what their line said,
+    // and go nowhere until it is known whether that still holds
+    try expectHas(js, "  const due = lineNow.back && S.conv === lineNow.conv && (!S.data || (!said && meant.key === lineNow.does));");
+    try expectHas(js, "  if (due) return;\n  lineNow = { does, conv: S.conv };");
+    try expectHas(js, "  if (line.back) return;\n");
+    try expectHas(js, "  const does = lineNow.conv !== conv ? \"\" : lineNow.does || (lineNow.hold && tooSoon(lineNow.at) ? \"closed\" : \"\");");
+    try expectHas(js, "  if (d.does) lineNow = { does: d.does, conv: S.conv, hold: true, at: Infinity, back: true };\n  setField(d.text);");
+    try expectHas(js, "    if (does) lineAnew(true);\n");
+    try expectHas(js, "    drafts.set(conv, { ...putBack(text, had.text, had.head), why, does: does || had.does });");
+    try expectHas(js, "for (const [conv, title, text, after, shown, does] of list(\"way\")) {");
+    try expectHas(js, "does: to ? to.key : \"\", sent: false };");
     try expectHas(js, "  lineNow = { does, conv: S.conv };\n  lineAnew(turns || (n > 0 && Date.now() - denied.at < 500));");
     try expectHas(js, "    // (its line went with these words: the next ones are held by none)\n    lineNow = { does: \"\", conv: S.conv, hold: false, at: 0 };");
     try expectHas(js, "  if (all ? lineNow.does : lineNow.hold && Date.now() - lineNow.at < 500) lineAnew(true);");
@@ -5090,7 +5102,7 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     // "Your own words" of Settings not saved are such a text
     // a message still on its way as the page is left goes with the tab too; the next desk looks for it in harness's
     // history by its number, never sends it again, and gives it back where harness doesn't have it
-    try expectHas(js, "way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after, shownOf(x)]),");
+    try expectHas(js, "way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after, shownOf(x), x.does]),");
     try expectHas(js, "const i = has.findIndex((m) => isRow(x, m));");
     try expectHas(js, "(x.row ? m.id === x.row : m.id > (x.after || 0)) && sameWords(m.text, x.text);");
     // an answer to a question for a secret stands withheld from its first frame, and is back in the field only when harness hasn't got it
@@ -5111,7 +5123,7 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     try expectHas(js, "\"unknown\")) {\n    forget(it);\n");
     try expectHas(js, "    if (w.it.secret) continue;\n    const old = itemBox(w.it, false, true);");
     try expectHas(deskFile("desk.css").?, ".item .answer input.withheld { -webkit-text-security: disc; }");
-    try expectHas(js, "      unsent(x.conv, x.text, x.why || \"the page was reloaded before harness had it\");");
+    try expectHas(js, "      unsent(x.conv, x.text, x.why || \"the page was reloaded before harness had it\", x.does);");
     try t.expectEqual(1, std.mem.count(u8, js, "post(\"send\", { conv: mine.conv, text, ...(to && to.names) });"));
     // the address names the open conversation, and another one named there is opened
     try expectHas(js, "if (to && to !== S.conv && (!S.data || listed(to))) openConv(to);\n  else address();");
@@ -5130,7 +5142,7 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     // a refused message goes back to the conversation it was written in:
     // the field only while that one is open, else its draft, or under the
     // chat when it is gone
-    try expectHas(js, "unsent(mine.conv, text, out ? \"\" : err.message);");
+    try expectHas(js, "unsent(mine.conv, text, out ? \"\" : err.message, mine.does);");
     try expectHas(js, "if (conv === S.conv) {");
     try expectHas(js, "return showLost(conv, text);");
     try expectHas(html, "<div class=\"stray\" id=\"stray\" role=\"group\" aria-label=\"Not sent\"");

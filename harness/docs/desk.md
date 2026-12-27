@@ -319,6 +319,9 @@ question."). When the approval has just opened that line is there at once,
 and Enter and Send do nothing until it has stood for half a second. They do
 nothing either for half a second after the line's question closed, or
 another took its place: words meant as a no to it aren't sent as a message.
+So it is with words that come back into the field, from another conversation
+or as the page is loaded again, when what their line said no longer holds;
+and with a "no" typed only as the approval closes.
 A message sent while two or more such questions are open is a
 message, and harness says what it waits for ("Queued until you answer the 2
 open questions; /stop cancels the current turn."). The line says so before:

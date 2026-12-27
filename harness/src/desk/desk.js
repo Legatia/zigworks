@@ -1255,11 +1255,15 @@ let turned = { key: "", read: false, at: Infinity };
 // which item (or that several) Enter answers or denies by it, "" when it only
 // sends. `hold`: it stands there for an approval that has just come, or no
 // longer for the item it did: then Enter sends nothing for half a second, so
-// words meant as a no to a call that closed don't go on as a message.
+// words meant as a no to a call that closed don't go on as a message. `back`:
+// it is the line of words that have just come back into the field, as it was
+// when they left (swapDraft); until it is known what stands there now, Enter
+// sends nothing.
 let lineNow = { does: "", conv: "", hold: false, at: Infinity };
 /** The line's time counts from the next frame on. */
 function lineAnew(hold) {
   const line = lineNow;
+  if (line.back) return;
   Object.assign(line, { hold, at: Infinity });
   requestAnimationFrame(() => {
     line.at = Date.now();
@@ -1321,14 +1325,18 @@ function sayDenies() {
     turned = { key, read: !!key, at: Infinity };
     if (key) meantShown(turned);
   } else if (lineStood()) resend = null;
-  // (with no words there it says nothing, but the item it stood for may close all the same)
+  // (with no words there it says nothing, but the item it stood for may close
+  // all the same, and so may a call: the no to it may be typed only then)
   const now = still ? again.key : n > 0 ? denied.key : meant.read ? meant.key : "";
-  const does = said || now === lineNow.does ? now : "";
+  const does = said || n > 0 || now === lineNow.does ? now : "";
   const same = said === $("denyNote").textContent;
-  if (same && does === lineNow.does && S.conv === lineNow.conv) return;
+  // (words that are back, for a question that is open still: its line is to come, as is any while harness's facts are)
+  const due = lineNow.back && S.conv === lineNow.conv && (!S.data || (!said && meant.key === lineNow.does));
+  if (same && (due || (!lineNow.back && does === lineNow.does && S.conv === lineNow.conv))) return;
   // (one that is still held: so is the one that takes its place)
-  const turns = S.conv === lineNow.conv && ((!!lineNow.does && does !== lineNow.does) || (lineNow.hold && tooSoon(lineNow.at)));
+  const turns = S.conv === lineNow.conv && ((!!lineNow.does && does !== lineNow.does) || (lineNow.hold && !lineNow.back && tooSoon(lineNow.at)));
   if (!same) overLog(() => noteNow("denyNote", said), $("denyNote"));
+  if (due) return;
   lineNow = { does, conv: S.conv };
   lineAnew(turns || (n > 0 && Date.now() - denied.at < 500));
 }
@@ -3942,9 +3950,11 @@ function markSeen() {
 // A draft for each conversation, in memory while the page is open (it is
 // private text; how it goes with the tab: leaving, takeBack): the
 // open one's is the message field itself, the others' wait here, as
-// { text, head, why }. `head`: the refused messages the text starts with, in
-// the order they were sent. `why`: the reason the last one was refused ("":
-// none to say); null: nothing in it was refused.
+// { text, head, why, does }. `head`: the refused messages the text starts with,
+// in the order they were sent. `why`: the reason the last one was refused ("":
+// none to say); null: nothing in it was refused. `does`: what the line over the
+// field said that Enter answers or denies with it, as it left the field (or was
+// sent); "": nothing.
 const drafts = new Map();
 // the open conversation's `head`
 let fieldHead = "";
@@ -3970,7 +3980,9 @@ const refusalOn = () => (refused && $("composeNote").textContent === refused.sai
 /** What the message field holds, as the draft of the open conversation `conv`; null: nothing. */
 function openDraft(conv) {
   const on = refusalOn();
-  return $("msg").value.trim() ? { text: $("msg").value, head: fieldHead, why: on && on.conv === conv ? on.why : null } : null;
+  // (that line may just have gone, and its half second not be over)
+  const does = lineNow.conv !== conv ? "" : lineNow.does || (lineNow.hold && tooSoon(lineNow.at) ? "closed" : "");
+  return $("msg").value.trim() ? { text: $("msg").value, head: fieldHead, why: on && on.conv === conv ? on.why : null, does } : null;
 }
 
 /** The conversation `was` was open, another is now: the field's text is kept for `was`, and the field has the open one's own. */
@@ -3982,6 +3994,8 @@ function swapDraft(was) {
   const d = drafts.get(S.conv) || { text: "", head: "", why: null };
   drafts.delete(S.conv);
   fieldHead = d.head;
+  // (words that had such a line go nowhere for half a second when it is another one now, or none)
+  if (d.does) lineNow = { does: d.does, conv: S.conv, hold: true, at: Infinity, back: true };
   setField(d.text);
   if (d.why) sayRefused(S.conv, d.why);
   // (a refused text cleared by hand: nothing more to say of it)
@@ -3996,8 +4010,8 @@ function putBack(text, now, head) {
   return { head: h + text, text: h + text + (since ? "\n" + since : ""), at: h.length };
 }
 
-/** A message to `conv` was not sent: `text` goes back to that conversation's own draft, never into another's field. */
-function unsent(conv, text, why) {
+/** A message to `conv` was not sent: `text` goes back to that conversation's own draft, never into another's field. `does`: the item it was for, if it was for one. */
+function unsent(conv, text, why, does) {
   const f = $("msg");
   if (conv === S.conv) {
     const typing = document.activeElement === f;
@@ -4009,13 +4023,15 @@ function unsent(conv, text, why) {
     // way isn't for that, whatever opened while they were gone)
     meantAnew(true);
     setField(d.text);
+    // (a second Enter right after it doesn't make a message of a no)
+    if (does) lineAnew(true);
     // the caret stays in what is being typed
     if (typing && since) f.setSelectionRange(...sel.map((n) => (n < d.at ? n : n + text.length + 1)));
   } else if (S.data && !listed(conv)) {
     return showLost(conv, text);
   } else {
     const had = drafts.get(conv) || { text: "", head: "" };
-    drafts.set(conv, { ...putBack(text, had.text, had.head), why });
+    drafts.set(conv, { ...putBack(text, had.text, had.head), why, does: does || had.does });
     renderTopics();
   }
   if (why) sayRefused(conv, why);
@@ -4108,7 +4124,7 @@ function leaving() {
     items: [...wordsLeft, ...wordsOf(document.querySelectorAll("#needs .item, #log .item"))].map((w) => (w.it.secret ? { ...w, words: "" } : w)).filter((w) => w.words || w.held),
     own: ownLeft(),
     // (on their way: whether harness has them isn't known here)
-    way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after, shownOf(x)]),
+    way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after, shownOf(x), x.does]),
   };
   const r = recKept && recKept.why && recKept.data ? recKept : null;
   const rec = r && { conv: r.conv, title: titleOf(r.conv), type: r.type, full: r.full, why: r.why, data: r.data };
@@ -4153,9 +4169,9 @@ function takeBack() {
       titles.set(conv, title);
       showLost(conv, lost);
     }
-    for (const [conv, title, text, after, shown] of list("way")) {
+    for (const [conv, title, text, after, shown, does] of list("way")) {
       titles.set(conv, title);
-      S.pending.push({ n: ++pendingN, conv, text, after, shown, sent: false, left: true });
+      S.pending.push({ n: ++pendingN, conv, text, after, shown, does, sent: false, left: true });
     }
     if (list("way").length) setTimeout(wayLooked, 1500, 4);
     wordsLeft.push(...list("items").filter((w) => w.it.id && (w.words || w.held)));
@@ -4276,7 +4292,7 @@ async function wayLooked(looks) {
       if (!S.pending.includes(x)) continue;
       S.pending = S.pending.filter((y) => y !== x);
       renderChat();
-      unsent(x.conv, x.text, x.why || "the page was reloaded before harness had it");
+      unsent(x.conv, x.text, x.why || "the page was reloaded before harness had it", x.does);
     }
   } else setTimeout(wayLooked, 2000, all ? looks - 1 : looks);
 }
@@ -4476,7 +4492,7 @@ async function sendMessage() {
     lineNow = { does: "", conv: S.conv, hold: false, at: 0 };
   }
   resend = null;
-  const mine = { n: ++pendingN, conv: S.conv, text, after: S.hist === "ok" ? (S.msgs.at(-1) || { id: 0 }).id : null, sent: false };
+  const mine = { n: ++pendingN, conv: S.conv, text, after: S.hist === "ok" ? (S.msgs.at(-1) || { id: 0 }).id : null, does: to ? to.key : "", sent: false };
   S.pending.push(mine);
   renderChat(true);
   const drop = () => {
@@ -4505,9 +4521,7 @@ async function sendMessage() {
     renderChat();
     // (only harness's own words say that nothing came of it)
     if (to && !out && !err.own) resend = { conv: mine.conv, text, to };
-    unsent(mine.conv, text, out ? "" : err.message);
-    // (a second Enter right after it doesn't make a message of a no)
-    if (to && mine.conv === S.conv) lineAnew(true);
+    unsent(mine.conv, text, out ? "" : err.message, mine.does);
     if (out) setLink("out");
     unmade = err.status === 409;
   }
