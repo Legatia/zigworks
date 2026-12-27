@@ -238,16 +238,22 @@ function renew() {
   return true;
 }
 
+/** What "Reload" does: an answer that is on its way is waited for, until `until`. */
+function loadAnew(until) {
+  if (answering && Date.now() < until) setTimeout(() => loadAnew(until), 50);
+  else location.reload();
+}
+
 function sayUpdated(line) {
   if (line.classList.contains("upd")) return;
   const had = line.contains(document.activeElement);
   line.classList.remove("live");
   line.classList.add("upd");
   line.textContent = UPDATED + " ";
-  // (a press that was meant for what stood there does nothing, nor one while an answer is on its way)
+  // (a press that was meant for what stood there does nothing)
   updatedAt = Infinity;
   whenShown();
-  line.append(link("reload", "", "Reload", (e) => { if (!early(e, updatedAt) && !answering) location.reload(); }));
+  line.append(link("reload", "", "Reload", (e) => { if (!early(e, updatedAt)) loadAnew(Date.now() + 3000); }));
   if (had) focusOn($("face"));
 }
 

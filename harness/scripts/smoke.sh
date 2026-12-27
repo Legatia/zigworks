@@ -513,6 +513,24 @@ reply "$(text_reply 'noted, not repeated')"
 say "my omnigate key is og-smoke-key-123"
 check "a secret the owner types is masked in the log" 'wait_for "$OUT" "noted, not repeated" && grep -qF "my omnigate key is [secret:omnigate]" "$HARNESS_HOME/log/actions.jsonl"'
 
+# an answer of three messages: Telegram refuses the second, and when the
+# rest is sent again the third; each of them arrives once
+reply "$(text_reply "$(awk 'BEGIN { printf "**All lines**"; for (i = 1; i <= 900; i++) printf "\\nline %04d", i }')")"
+printf '{"status":400,"in":"line 0600"}' >"$S/telegram/fail.json"
+say "all the lines"
+check "an answer whose second message is refused is kept, sent in part" 'wait_for "$HARNESS_HOME/log/actions.jsonl" "\"event\":\"kept\"" && grep -F "\"event\":\"kept\"" "$HARNESS_HOME/log/actions.jsonl" | grep -qE "\"parts\":1,\"rest\":[1-9]"'
+rm "$S/telegram/fail.json"
+kept=$(sed -n 's/.*"event":"kept".*"item":\([0-9]*\).*/\1/p' "$HARNESS_HOME/log/actions.jsonl")
+before=$(asked)
+inbox "{\"callback_query\":{\"id\":\"cb$inbox_n\",\"from\":{\"id\":42},\"message\":{\"message_id\":1,\"chat\":{\"id\":42}},\"data\":\"s$kept\"}}"
+wait_asked $((before + 1))
+printf '{"status":400,"in":"line 0900","after":1}' >"$S/telegram/fail.json"
+press again
+check "its rest is sent again, and the third is refused" 'wait_for "$OUT" "The rest is still not delivered to Telegram: it answers with an error."'
+rm "$S/telegram/fail.json"
+press again
+check "each of the three arrives once" 'wait_for "$OUT" "\"text\":\"line 0818\\nline 0819" && [ "$(grep -c "line 0001" "$OUT")" = 1 ] && [ "$(grep -c "\"text\":\"line 0" "$OUT")" = 2 ] && wait_for "$HARNESS_HOME/log/actions.jsonl" "\"event\":\"answered\",\"item\":$kept,"'
+
 # a task added from the chat runs at the scheduler's next tick; nobody can
 # answer there, so its shell call is refused, and it says so though its
 # answer is NOTHING; the call is kept as an item, posted without a sound

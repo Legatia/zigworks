@@ -1018,9 +1018,17 @@ function renderUpdated() {
   updatedAt = Infinity;
   if (on) requestAnimationFrame(() => { updatedAt = Date.now(); });
 }
-// (what is typed comes back after it: see `leaving`)
+// (what is typed comes back after it: see `leaving`; an answer that is on its
+// way is waited for, 3 s at most: the page loaded anew couldn't tell that it
+// was this one's)
 $("updatedBtn").addEventListener("click", () => {
-  if (!tooSoon(updatedAt)) location.reload();
+  if (tooSoon(updatedAt)) return;
+  const until = Date.now() + 3000;
+  const go = () => {
+    if (Date.now() < until && [...answered.values()].some((x) => x.at === Infinity)) setTimeout(go, 50);
+    else location.reload();
+  };
+  go();
 });
 
 /**

@@ -1722,7 +1722,7 @@ test "the_bar_asks_which_version_of_its_app_is_approved_now" {
     try expectHas((try get(a, f.s.port, try f.appPath("notes", "2", "api/app/notes"), f.host)).body, "\"app\":\"notes\"");
     try t.expectEqual(0, fh.shell_calls);
     // the page goes to the new version by the owner's press alone, no sooner than half a second after the line came
-    try expectHas(shell_js, "if (!tooSoon(newerAt, e)) location.reload();");
+    try expectHas(shell_js, "if (!tooSoon(newerAt, e)) loadAnew(Date.now() + 3000);");
     // (nor sooner than that after the line went from the header to the foot or back: it is for what lay there)
     try expectHas(shell_js, "var at = newer.lastChild.getBoundingClientRect();\n      if (!newerWas || shifted(at, newerWas)) newerNow();\n      newerWas = at;");
     // while that line is a strip at the foot, the app ends where it begins
@@ -3335,6 +3335,8 @@ test "another_byte_in_any_file_is_another_version" {
         // another name; bytes that went from one file to the next; a file less
         builtOf(&.{ &.{ .{ "c.js", "let x = 1;" }, .{ "a.css", "p { }" } }, &.{.{ "b.js", "" }} }),
         builtOf(&.{ &.{ .{ "a.js", "let x = 1" }, .{ "a.css", ";p { }" } }, &.{.{ "b.js", "" }} }),
+        // (the same bytes in all, one after the other)
+        builtOf(&.{ &.{.{ "a.js", "let x = 1;a.cssp { }" }}, &.{.{ "b.js", "" }} }),
         builtOf(&.{ &.{ .{ "a.js", "let x = 1;" }, .{ "a.css", "p { }" } }, &.{} }),
     }) |other| try t.expect(!std.mem.eql(u8, &one, &other));
 }

@@ -1964,6 +1964,13 @@ test "whatsapp_a_question_with_more_than_ten_choices_sends_them_all" {
     }
     try t.expectEqual(12, rows);
     for (1..13) |i| try t.expect(std.mem.indexOf(u8, try outbox(&f.e), try std.fmt.allocPrint(f.a, "\"id\":\"s{d}\"", .{i})) != null);
+    // the second list refused: the first has arrived, so the question has
+    // too, and its caller sends none of it again
+    const calls = f.e.server.wa_failed.load(.acquire);
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "whatsapp/fail.json", .data = try std.fmt.allocPrint(f.a, "{{\"status\":500,\"after\":{d},\"count\":1}}", .{calls + 1}) });
+    try t.expect(f.bridge.sendButtons(owner_a, "Once more:", &many) != null);
+    try t.expectEqual(1, (try f.lines(owner_a, "Once more:")).len);
+    try t.expectEqual(ls.len + 1, (try f.lines(owner_a, "\"type\":\"list\"")).len);
 }
 
 test "whatsapp_a_member_joins_with_a_code_and_gets_a_shared_conversation" {
