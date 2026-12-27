@@ -313,10 +313,12 @@
   }
 
   // The line harness writes at its next start for a run it was killed in, and
-  // how such a run ended (`cut_off_words` in session.zig).
+  // how such a run ended (`cut_off_words` in session.zig). (Before 0.5.2 it
+  // had one for each folder, without the run's `rid`: that one reads as all
+  // others do.)
   var CUT_OFF = "Cut off: harness stopped.";
   function cutOff(l) {
-    return l.kind === "files" && l.event === "cut off";
+    return l.kind === "files" && l.event === "cut off" && l.rid != null;
   }
 
   // a run's label: that of a schedule's, a goal's or a trigger's own run by
@@ -347,6 +349,7 @@
     "app desk entered": "Signed in to the desk",
     "app read": "read data",
     "app refused": "request refused",
+    "chat rate limited": "Channel asked to wait",
     "chat reply shape": "Reply's shape",
     "config ending": "Harness stopping",
     "config reload": "Configuration reloaded",
@@ -407,9 +410,10 @@
   // fields that are sentences
   var SENTENCE = { title: 1, text: 1, why: 1, detail: 1, note: 1 };
 
-  // the run a line is about: its own, or the one whose changes it put back
+  // the run a line is about: its own, the one whose changes it put back, or
+  // the one whose command, left by a killed harness, /stop ended or couldn't
   function about(l) {
-    return l.rid != null ? l.rid : (l.event === "undo" || cutOff(l)) && typeof l.run === "number" ? l.run : null;
+    return l.rid != null ? l.rid : /^(undo|command ended|command not ended)$/.test(l.event) && typeof l.run === "number" ? l.run : null;
   }
 
   // Files that an undo or a restore left as they are though nobody changed
@@ -433,6 +437,7 @@
       l.undone > 0 ? "Undone: " + l.undone + (l.undone === 1 ? " file" : " files") + " in " + folders : folders ? "Undo: nothing put back in " + folders : "Undo: no changes to put back",
       l.left > 0 ? l.left + " changed since, left as " + (l.left === 1 ? "it is" : "they are") : "",
       l.kept > 0 ? uncopied(l.kept) : "",
+      l.links > 0 ? l.links + (l.links === 1 ? " is a link now, not undone" : " are links now, not undone") : "",
       l.failed > 0 ? l.failed + " could not be put back" : "",
       l.already > 0 ? l.already + " undone already" : "",
       text(l.why),
@@ -453,6 +458,31 @@
       return (f === "/" ? "the workspace" : text(f)) + " " + is + " snapshot" + TIE + text((l.before || [])[i]);
     });
     return { head: [first ? CUT_OFF : folders.length > 1 ? "Folders looked at." : "Folder looked at.", way].filter(Boolean).join(" "), stands: stands };
+  }
+
+  // The runs of a killed harness that had a command going in the folder a
+  // restore wrote.
+  function commanded(runs) {
+    var last = runs[runs.length - 1];
+    if (runs.length === 1) return "run " + last + " had a command going there";
+    return "runs " + runs.slice(0, -1).join(", ") + " and " + last + " had commands going there";
+  }
+
+  // Where a run's outside text came from: a case and a job's report in the
+  // words of harness's question (`line` in outside.zig), all else by the
+  // log's name for it. null: the line names neither. A case's name comes back
+  // in `names`.
+  function sources(l, names) {
+    var own = false;
+    var said = [].concat(l.outside).map(function (s) {
+      var m = /^(case|job) (.+)$/.exec(typeof s === "string" ? s : "");
+      if (!m || (m[1] === "job" && !/^\d+$/.test(m[2]))) return words(s);
+      own = true;
+      if (m[1] === "job") return "the report of job" + TIE + m[2];
+      names.push(m[2]);
+      return "the case “" + m[2] + "”";
+    });
+    return own ? said.join(", ") + (l.outside_more > 0 ? ", and " + l.outside_more + " more" : "") : null;
   }
 
   function spaced(k) {
@@ -549,7 +579,10 @@
       rest = is.stands;
       sentence = true;
       left = { conversation: left.conversation };
-    } else if (id === "files restore") ["left", "kept"].forEach(drop);
+    } else if (id === "files restore") {
+      ["left", "kept"].forEach(drop);
+      if (Array.isArray(left.going) && !left.going.length) delete left.going;
+    } else if (id === "chat rate limited") of = left.wait_s == null ? "" : take("wait_s") + TIE + "s";
     else if (/^(chat|config) (context|conversation) /.test(id) && typeof left.name === "string") of = place(take("name"));
     else if (l.kind === "model") {
       of = take(left.model != null ? "model" : "provider");
@@ -563,8 +596,14 @@
       drop("cache_read");
       drop("cache_write");
     } else if (l.kind === "send") {
+      // (its channel asked to wait: it goes out there after that, or what its
+      // first messages don't have; one that then fails has a line of its own)
+      if (left.later === true) {
+        head = left.parts > 0 ? "Sent in part, the rest later" : "Sent later";
+        rest.push("its channel asked to wait");
+      }
       // (a long one goes in several messages: the first arrived, the rest not)
-      if (left.rest > 0) head = "Sent in part";
+      else if (left.rest > 0) head = "Sent in part";
       // (its words went out before a file of it didn't: harness counts those
       // that arrived; an older line has no count)
       else if (event === "failed" && left.parts > 0) {
@@ -601,6 +640,8 @@
       });
       if (id === "app read" && left.read === of) delete left.read;
     }
+    var from = left.outside == null ? null : sources(left, names);
+    if (from) delete left.outside_more;
     add(head + (of ? (l.kind === "send" && l.tag ? " " : ": ") + of : ""), sentence);
     if (own) add("added by harness: " + own, true, BELOW);
     rest.forEach(function (s) {
@@ -611,6 +652,8 @@
       if (k === "conversation") {
         if (left[k] !== "main") add("in " + place(left[k]), false);
       } else if (id === "files restore" && (k === "left" || k === "kept")) add(uncopied(left[k]), false);
+      else if (id === "files restore" && k === "going" && Array.isArray(left[k])) add(commanded(left[k]), false);
+      else if (k === "outside" && from) add("outside: " + from, false);
       else if (k === "via" && VIA[left[k]]) add(VIA[left[k]], false);
       else if (l.kind === "inbox" && k === "rest") add("only the first part was delivered", false);
       else add((k === "is_error" ? "error" : spaced(k)) + ": " + value(k), !!SENTENCE[k]);
@@ -999,9 +1042,10 @@
     news();
   }
 
-  // is this line of the open run: its own, or a helper's it delegated
+  // is this line of the open run: its own, or a helper's it delegated, or an
+  // undo of it (those are what harness gives as the run's: `raw` in session.zig)
   function ofRun(l) {
-    if (l.seq <= run.last) return false;
+    if (l.seq <= run.last || (l.rid == null && l.event !== "undo")) return false;
     if (l.seq === l.rid && l.parent != null && run.members[l.parent]) run.members[l.rid] = true;
     return !!run.members[about(l)];
   }

@@ -944,6 +944,12 @@ under `harness-vVERSION`.
   list and on its own page after the next start, also in a page left open
   meanwhile; it had no end there. Its line names the `/restore` that puts the
   files back, and which folders differ from the snapshot of before the run.
+- The Log says "Sent later" of a message whose channel asked to wait, and
+  "Sent in part, the rest later" where its first messages had arrived; it
+  said "Sent" of both. "Channel asked to wait: 20 s" says how long.
+- In the Log an undo says how many files are links now, a `/restore` which
+  runs of a killed harness had a command going in the folder, and the line of
+  such a command that `/stop` ended names its run.
 - In the bar over an app and in the Inbox an answer at the foot of a long list
   takes the first press wherever it looks ready. Just over the foot a press
   said "The answer wasn't in view." while the whole answer was to be seen. One

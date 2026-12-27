@@ -3636,6 +3636,37 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'files', rid: 204, conversation: 'main', run: 'chat', event: 'cut off', why: 'harness stopped', folders: ['site'], before: [4], files: ['same'] }, 'Cut off: harness stopped · site is as in snapshot 4 | Files · Run 204 · chat'],
     // (what only a later start could look at)
     [{ kind: 'files', rid: 202, conversation: 'main', run: 'chat', event: 'folder looked at', folders: ['notes'], before: [9], files: ['unknown'], way: '/restore notes 9 puts the folder back' }, 'Folder looked at. /restore notes 9 puts the folder back · notes may differ from snapshot 9 | Files · Run 202 · chat'],
+    // (the line of before 0.5.2, one for each folder: its fields by their names, and no run's own line)
+    [{ kind: 'files', event: 'cut off', run: 202, folder: 'notes', before: 9, files: 'differ', way: true }, 'Cut off · folder: notes · before: 9 · files: differ · way: yes | Files · 202'],
+    // a command a killed harness left, that /stop ended or couldn't (it has the run's number alone)
+    [{ kind: 'chat', event: 'command ended', run: 205, conversation: 'main', why: null }, 'Command ended | Chat · Run 205'],
+    [{ kind: 'chat', event: 'command not ended', run: 205, conversation: 'house-search', why: 'still going after it was ended' }, 'Command not ended · in House search · why: still going after it was ended | Chat · Run 205'],
+    [{ kind: 'chat', event: 'command not ended', run: 205, conversation: 'main', why: 'not known which process it is' }, 'Command not ended · why: not known which process it is | Chat · Run 205'],
+    // a goal's runs; the runs of an older log are "done" as a schedule's
+    [{ kind: 'task', name: 'garden', event: 'goal run started' }, 'Goal run started: garden | Schedule'],
+    [{ kind: 'task', name: 'garden', event: 'goal run done', sent: true }, 'Goal run done: garden · sent: yes | Schedule'],
+    [{ kind: 'task', name: 'garden', event: 'goal run done', sent: false, why: 'the answer was NOTHING' }, 'Goal run done: garden · sent: no · why: the answer was NOTHING | Schedule'],
+    [{ kind: 'task', name: 'garden', event: 'goal run failed', why: 'its agent is not defined', agent: 'coder' }, 'Goal run failed: garden · why: its agent is not defined · agent: coder | Schedule'],
+    [{ kind: 'task', name: 'garden', event: 'goal done', run: 'goal garden/9', outside: false }, 'Goal done: garden · outside: no | Schedule · goal garden/9'],
+    // a channel that asks to wait, and what goes out there after that: the text's first messages may be there already
+    [{ kind: 'chat', event: 'rate limited', conversation: 'main', wait_s: 20 }, 'Channel asked to wait: 20 s | Chat'],
+    [{ kind: 'chat', event: 'rate limited', conversation: 'house-search', wait_s: 3600 }, 'Channel asked to wait: 3600 s · in House search | Chat'],
+    [{ kind: 'send', event: 'sent', text: 'Dinner at 7.', bytes: 12, to: 'family', delivered: null, later: true, message: 0, parts: 0 }, 'Sent later: Dinner at 7 · its channel asked to wait · to: family | Send'],
+    [{ kind: 'send', event: 'sent', text: 'The whole list.', bytes: 9000, to: 'main', delivered: null, later: true, message: 5, parts: 1 }, 'Sent in part, the rest later: The whole list · its channel asked to wait | Send'],
+    [{ kind: 'send', rid: 19, run: 'task quotes', event: 'sent', after: 'Too many steps.', bytes: 15, to: 'main', delivered: null, later: true }, 'Sent later: Too many steps · its channel asked to wait | Send · Run 19 · task quotes'],
+    [{ kind: 'send', event: 'sent', text: { bytes: 44 }, to: 'main', delivered: null, later: true }, 'Sent later: Private, 44 bytes · its channel asked to wait | Send'],
+    // what a symbolic link stands in the place of now (`undoSaid` in session.zig)
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 2, left: 1, kept: 1, links: 1, failed: 1 }, 'Undone: 2 files in notes; 1 changed since, left as it is; 1 left as it is: no copy of it is kept; 1 is a link now, not undone; 1 could not be put back | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', links: 2 }, 'Undo: nothing put back in notes; 2 are links now, not undone | Files · Run 15'],
+    // the runs of a killed harness that had a command going in the folder a restore wrote
+    [{ kind: 'files', event: 'restore', folder: 'notes', id: 7, before_id: 9, written: 2, deleted: 1, left: 1, going: [202] }, 'Restore · folder: notes · id: 7 · before id: 9 · written: 2 · deleted: 1 · 1 left as it is: no copy of it is kept · run 202 had a command going there | Files'],
+    [{ kind: 'files', event: 'restore', folder: 'notes', id: 7, before_id: 9, written: 2, deleted: 1, going: [202, 205, 207] }, 'Restore · folder: notes · id: 7 · before id: 9 · written: 2 · deleted: 1 · runs 202, 205 and 207 had commands going there | Files'],
+    [{ kind: 'files', event: 'restore', folder: 'notes', id: 7, before_id: 9, written: 2, deleted: 1, going: [] }, 'Restore · folder: notes · id: 7 · before id: 9 · written: 2 · deleted: 1 | Files'],
+    // where outside text came from: a case and a job's report in the words of harness's question (src/outside.zig), all else as before
+    [{ kind: 'turn', rid: 260, run: 'chat', event: 'failed', why: 'ConnectionRefused', outside: ['case Boiler leaks', 'job 3', 'page a.example'], outside_more: 2 }, 'Failed · why: ConnectionRefused · outside: the case “Boiler leaks”, the report of job 3, page a.example, and 2 more | Turn · Run 260 · chat'],
+    [{ kind: 'turn', rid: 260, run: 'chat', event: 'summarised', turns: 4, outside: ['case הדוד'] }, 'Summarised · turns: 4 · outside: the case “הדוד” | Turn · Run 260 · chat'],
+    [{ kind: 'turn', rid: 260, run: 'chat', event: 'failed', why: 'ConnectionRefused', outside: ['page a.example', 'job', 'mail quoted'], outside_more: 2 }, 'Failed · why: ConnectionRefused · outside: page a.example, job, mail quoted · outside more: 2 | Turn · Run 260 · chat'],
+    [{ kind: 'gate', rid: 260, run: 'chat', tool: 'shell', arg: 'ls', decision: 'ask', outside: ['case Boiler leaks'] }, 'shell · decision: ask · arg: ls | Gate · Run 260 · chat'],
   ];
   for (const [l, said] of lines) eq(await say(l), said, l.kind + ' ' + (l.event || '') + ':');
   // an alert's own steps are no run's last line
@@ -3643,7 +3674,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['family item: 12', 1], ['cancelled', 1], ['withdrawn', 1], ['cut off', 4], ['cut off run 202', 1], ['run 202', 2], ['folder looked at', 1], ['/restore notes 9', 3], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 9], ['kept bowl', 1], ['item answered', 6], ['sent in part', 2], ['task done', 1], ['schedule done', 1], ['house search', 2], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['cancelled', 1], ['withdrawn', 1], ['cut off', 5], ['cut off run 202', 1], ['run 202', 2], ['folder looked at', 1], ['/restore notes 9', 3], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 12], ['kept bowl', 1], ['item answered', 6], ['sent in part', 3], ['task done', 4], ['schedule done', 4], ['house search', 4], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 12], ['run 1', 4], ['gate notes/a.md', 2], ['command ended run 205', 3], ['run 205', 3], ['goal run garden', 4], ['rate limited', 2], ['channel asked to wait', 6], ['sent later', 4], ['links now', 1], ['had a command', 2], ['boiler leaks', 1], ['report of job 3', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
@@ -3810,22 +3841,26 @@ await check('log/app.js: a line written after the page was drawn waits behind "N
   eq(p.el('fresh').textContent, '1 new line', 'the undo of its changes waits:');
   p.press(p.el('fresh'));
   eq(plain(p.rows()[0].children[0].textContent), 'Undone: 2 files in notes', 'and is on its page:');
+  // (a command of it that /stop ended later isn't: harness doesn't give that line with the run, and a page read anew has it not)
+  p.st.lines.push(L(28, { kind: 'chat', event: 'command ended', run: 19, conversation: 'main' }));
+  await p.next();
+  eq(p.el('fresh').hidden + ' ' + p.rows().length, 'true 5', 'no line of its page:');
   // "All lines": everything written meanwhile is there, the focus on the run that was open
   p.press(p.el('back'));
-  eq(p.rows().length, 14, 'all lines:');
+  eq(p.rows().length, 15, 'all lines:');
   eq(p.el('title').textContent, 'Lines, newest first', 'the heading:');
   eq(p.document.activeElement === p.runs()[0], true, 'the focus on the run that was open:');
   eq(p.runs().map((b) => b.getAttribute('aria-current')).join(','), 'false,false', 'no run is marked:');
   // a run that can't be read: what is shown stays, and the line says which
   p.st.runs = [...p.st.runs, { rid: 77, time: '2026-12-20T19:35:00Z', label: 'gone run', by: 'owner', conversation: 'main', parent: null, steps: null, end: '' }];
-  p.st.lines.push(L(28, { kind: 'config', event: 'reload' }));
+  p.st.lines.push(L(29, { kind: 'config', event: 'reload' }));
   await p.next();
   p.press(p.el('fresh'));
   await p.settle();
   p.press(p.runs()[2]);
   await p.settle();
   eq(p.el('lost').textContent, 'Not opened: no such run in the log.', 'a run that is not there:');
-  eq(p.rows().length, 15, 'the lines stay:');
+  eq(p.rows().length, 16, 'the lines stay:');
 });
 
 const named = (p) => p.runs().map((b) => b.getAttribute('data-rid')).join();
