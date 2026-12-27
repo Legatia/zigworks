@@ -1033,7 +1033,7 @@ test "a_note_says_what_of_a_message_arrived" {
         .{ .{ .state = .lost, .part = true }, "Only the first part was delivered." },
         .{ .{ .state = .yet, .to = "Telegram", .answer = true, .still = .answers }, "Still not delivered to Telegram: it answers with an error." },
         .{ .{ .state = .lost, .to = "WhatsApp", .still = .unreached }, "Still not delivered to WhatsApp: it can't be reached." },
-        .{ .{ .state = .lost, .to = "Telegram", .part = true, .still = .{ .wait = 30 } }, "The rest is still not delivered to Telegram: it asks to wait 30 s." },
+        .{ .{ .state = .lost, .to = "Telegram", .part = true, .still = .wait }, "The rest is still not delivered to Telegram: it asked to wait." },
         .{ .{ .state = .lost, .to = "Telegram", .still = .off }, "Still not delivered: Telegram is off." },
         .{ .{ .state = .lost, .to = "Telegram", .still = .unpaired }, "Still not delivered: Telegram is not paired yet." },
         .{ .{ .state = .lost, .still = .no_channel }, "Still not delivered: nothing to send it through." },
@@ -1053,8 +1053,9 @@ test "a_note_says_what_of_a_message_arrived" {
     const again = (try h.went(a, .{ .kept = 7 }, .{ .still = .answers })).?;
     try t.expectEqualStrings("The rest is still not delivered to Telegram: it answers with an error.", try again.msg.note.words(a));
     try t.expect(try h.went(a, .{ .kept = 7 }, .{ .still = .answers }) == null);
-    try t.expect(try h.went(a, .{ .kept = 7 }, .{ .still = .{ .wait = 5 } }) != null);
-    try t.expect(try h.went(a, .{ .kept = 7 }, .{ .still = .{ .wait = 30 } }) != null);
+    try t.expect(try h.went(a, .{ .kept = 7 }, .{ .still = .wait }) != null);
+    try t.expect(try h.went(a, .{ .kept = 7 }, .{ .still = .wait }) == null);
+    try t.expect(try h.went(a, .{ .kept = 7 }, .{ .still = .unreached }) != null);
     _ = try h.went(a, .{ .kept = 7 }, .through);
     try t.expectEqualStrings("", try (try h.list(a, "main"))[0].note.words(a));
     _ = try h.went(a, .{ .id = id }, .{ .lost = .{ .to = "Telegram", .answer = true } });

@@ -29505,10 +29505,7 @@ fn stillNot(e: anyerror) inbox_mod.Still {
         error.NoChannel => .no_channel,
         error.TelegramOff => .off,
         // (`asked_s`: one longer than anything waits for)
-        error.RateLimited => blk: {
-            const s = Core.asked_wait orelse telegram_mod.asked_s;
-            break :blk if (s > 0) .{ .wait = s } else .answers;
-        },
+        error.RateLimited => if ((Core.asked_wait orelse telegram_mod.asked_s) > 0) .wait else .answers,
         error.TelegramRefused, error.WhatsAppRefused, error.OutsideWindow, error.MessagesRefused, error.MayNotControlMessages, error.MessageGone, error.BadReply, error.BadResponse, error.TooLarge => .answers,
         else => .unreached,
     };
@@ -62787,9 +62784,9 @@ fn sentAgainInVain(pressed: bool) !void {
     _ = try waitNotes(&f, "main", "harness: The tide is out. [The answer is not delivered to Telegram yet.]");
     waitIdle(f.core);
     const again = "{\"id\":1,\"key\":\"again\"}";
-    for ([_]?anyerror{ error.TelegramRefused, error.ConnectionClosed, null, error.TelegramRefused, null }, [_][]const u8{ "it answers with an error.", "it can't be reached.", "it asks to wait 20 s.", "it answers with an error.", "" }, 0..) |e, why, i| {
+    for ([_]?anyerror{ error.TelegramRefused, error.ConnectionClosed, null, error.TelegramRefused, null }, [_][]const u8{ "it answers with an error.", "it can't be reached.", "it asked to wait.", "it answers with an error.", "" }, 0..) |e, why, i| {
         f.rec.setFail(e);
-        if (std.mem.startsWith(u8, why, "it asks")) f.rec.limits.store(1, .release);
+        if (std.mem.startsWith(u8, why, "it asked")) f.rec.limits.store(1, .release);
         if (pressed or i < 3) {
             _ = deskCall(&f, .POST, "answer", "", again);
             outDone(&f);
@@ -62810,7 +62807,7 @@ test "send_again_from_telegram_or_the_terminal_says_there_why_it_failed" {
     defer f.deinit();
     const a = f.e.arena.allocator();
     try t.expectEqual(1, f.core.keepDelivery(.{ .to = "main", .text = "The boiler is off.", .retry = false }));
-    const why = "Still not delivered to Telegram: it asks to wait 20 s.";
+    const why = "Still not delivered to Telegram: it asked to wait.";
     f.rec.limits.store(1, .release);
     try t.expectEqual(.failed, f.core.answerItem(1, "again", null, .telegram));
     try f.rec.waitIn("main", why);
@@ -62822,7 +62819,7 @@ test "send_again_from_telegram_or_the_terminal_says_there_why_it_failed" {
     try t.expectEqualStrings(why, f.core.tookText(a, 1, .failed));
     // of one that arrived in part the rest
     f.core.keepRest(1, "is off.");
-    try t.expectEqualStrings("The rest is still not delivered to Telegram: it asks to wait 20 s.", f.core.tookText(a, 1, .failed));
+    try t.expectEqualStrings("The rest is still not delivered to Telegram: it asked to wait.", f.core.tookText(a, 1, .failed));
 }
 
 /// Until the log has `needle` `n` times (5 s).

@@ -169,8 +169,8 @@ sent again: neither an item it opens, nor `/overview`, nor a topic's
 `/card`. "Send again" on the card says "Sending to Telegram." and the item
 is off the list. When it doesn't get through it is there again, and the line
 on it and under the answer says why: "Still not delivered to Telegram: it
-answers with an error.", "... it can't be reached." or "... it asks to wait
-30 s." Pressed in Telegram, that is said there too. Each chat gets what the
+answers with an error.", "... it can't be reached." or "... it asked to
+wait." Pressed in Telegram, that is said there too. Each chat gets what the
 desk left for it in its order; one that
 hangs holds up no other, and an urgent trigger's alert goes ahead of what
 waits, as does each further step of it. Reminders, notices and the other
