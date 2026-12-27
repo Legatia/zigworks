@@ -25141,7 +25141,8 @@ pub const Core = struct {
         const Judged = struct { rid: i64, folder: []const u8, files: Files, way: bool };
         const Files = enum { differ, same, unknown };
         /// A run's label and conversation; `open`: harness has not ended or
-        /// started again since, and its last line is not there.
+        /// started again since, and neither its last line nor its `cut off`
+        /// line is there.
         const FirstLine = struct { label: []const u8, conv: []const u8, open: bool = true };
         /// The line of a run that was cut off. In their order: the folders
         /// that could be looked at, the run's "before" of each, and how it
@@ -25213,6 +25214,8 @@ pub const Core = struct {
             if (eql(u8, ev, "cut off") or eql(u8, ev, "folder looked at")) {
                 const rid = Unanswered.num(v, "rid");
                 u.told.append(u.a, rid) catch {};
+                // (harness may have been killed again before its `start`)
+                if (u.begun.getPtr(rid)) |b| b.open = false;
                 const ids = jv.arr(jv.get(v, "before")) orelse return;
                 const files = jv.arr(jv.get(v, "files")) orelse return;
                 const way = jv.str(jv.get(v, "way")) orelse "";
@@ -60976,6 +60979,34 @@ fn writingNow(f: *Fix, n: usize, asked: u32, name: []const u8) !void {
     try f.core.startWorker();
     _ = deskCall(f, .POST, "send", "", try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"conv\":\"main\",\"text\":\"M{d}\"}}", .{n}));
     try waitAsked(f, asked + 1);
+}
+
+test "desk_alone_killed_again_right_behind_the_line_of_a_run_cut_off_nothing_is_said_of_it_twice" {
+    // a run that had changed something, and one that wrote what stood there
+    for ([_]bool{ true, false }) |changed| {
+        var f: Fix = undefined;
+        try f.initAlone("", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+        if (!changed) try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "a.md" }), .data = "x" });
+        const one = try killedWriting(&f, 1, 1, "a");
+        const undo_one = try std.fmt.allocPrint(a, "/undo {d}", .{one.rid});
+        const says = try deskSays(&f, "main");
+        const undo = try f.core.command(a, undo_one);
+        const log = try logText(&f);
+        const at = std.mem.indexOf(u8, log, "\"event\":\"cut off\"").?;
+        const cut = std.mem.indexOfScalarPos(u8, log, at, '\n').? + 1;
+        try expectHas(log[cut..], "\"event\":\"start\"");
+        for (0..3) |n| {
+            try reopenAlone(&f, if (n == 0) .{ .log = log[0..cut], .inbox = "" } else null);
+            const now = try logText(&f);
+            try t.expectEqual(1, std.mem.count(u8, now, "\"event\":\"cut off\""));
+            try expectNot(now, "\"event\":\"folder looked at\"");
+            try t.expectEqualStrings(says, try deskSays(&f, "main"));
+            try t.expectEqualStrings(undo, try f.core.command(a, undo_one));
+        }
+    }
 }
 
 test "desk_alone_where_a_run_cut_off_changed_files_is_judged_once_at_the_first_start" {
