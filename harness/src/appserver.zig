@@ -5009,7 +5009,7 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     try expectHas(js, "sig: shownOf(x), make: () => pendingEl(x)");
     // (and what no open item has as its number may be the secret itself)
     try expectHas(js, "waits = !S.data || S.items.some((it) => it.secret), behind = behindAnswer(text);");
-    try expectHas(js, "if (waits && !S.items.some((it) => it.id === id)) return \"/answer (withheld)\";");
+    try expectHas(js, "if (waits && !S.items.some((it) => String(it.id) === first)) return \"/answer (withheld)\";");
     // (nor is what follows a slip in the command's name shown: core.zig's slipWord)
     try expectHas(js, "return waits && word !== text ? word + \" (withheld)\" : text;");
     try expectHas(js, "if (!out && !err.own && shownOf(mine) !== text) {");

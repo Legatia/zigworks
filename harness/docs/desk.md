@@ -330,7 +330,8 @@ nothing in it. Sent as `/answer 14 …`, such an answer stands in the chat as
 "/answer 14 (withheld)", from the moment you send it. Where no open item has
 the number, it may be a part of the secret: the chat has "/answer (withheld)"
 then. So may what follows a slip in the command's name: "/anser 482135" is
-"/anser (withheld)". The page doesn't know harness's commands: while such a
+"/anser (withheld)". The page reads the number as harness does, zeros in
+front too ("/answer 014 …"). It doesn't know harness's commands: while such a
 question is open, "/undo 3" too reads "/undo (withheld)" until harness has
 it. Once sent, the words stand nowhere on the page: the field on the card
 has dots in their place, and so has the card's other copy (Needs you, the

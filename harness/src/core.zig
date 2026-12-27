@@ -9429,7 +9429,7 @@ pub const Core = struct {
 
     /// `/answer ID TEXT` in conversation `conv`: the text answer to item ID.
     fn answerCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8, via: inbox_mod.Via) ![]const u8 {
-        const w = util.splitWord(rest);
+        const w = numberFirst(rest);
         const id = std.fmt.parseInt(u64, w.word, 10) catch return answer_usage;
         if (w.rest.len == 0 or c.answerHidden(rest)) return answer_usage;
         words_private = c.convPrivate(conv);
@@ -9448,11 +9448,39 @@ pub const Core = struct {
         return std.mem.trim(u8, text, " \t\r\n")["/answer".len..];
     }
 
+    /// What stands behind `/answer`: the item's number and the words. A wide
+    /// or no-break space ends the number as a blank does, for what is
+    /// answered as for what is withheld.
+    fn numberFirst(rest: []const u8) struct { word: []const u8, rest: []const u8 } {
+        const w = util.splitWord(rest);
+        const end = for (0..w.word.len) |i| {
+            if (wideSpace(w.word[i..]) > 0) break i;
+        } else return .{ .word = w.word, .rest = pastSpaces(w.rest) };
+        _ = std.fmt.parseInt(u64, w.word[0..end], 10) catch return .{ .word = w.word, .rest = w.rest };
+        return .{ .word = w.word[0..end], .rest = pastSpaces(std.mem.trim(u8, rest, " \t\r\n")[end..]) };
+    }
+
+    /// The bytes of the wide or no-break space `s` begins with, else 0:
+    /// U+00A0, U+2000 to U+200A, U+202F, U+3000.
+    fn wideSpace(s: []const u8) usize {
+        if (std.mem.startsWith(u8, s, "\u{a0}")) return 2;
+        if (s.len < 3) return 0;
+        const is = std.mem.eql(u8, s[0..3], "\u{3000}") or std.mem.eql(u8, s[0..3], "\u{202f}") or
+            (std.mem.eql(u8, s[0..2], "\u{2000}"[0..2]) and s[2] >= 0x80 and s[2] <= 0x8a);
+        return if (is) 3 else 0;
+    }
+
+    fn pastSpaces(text: []const u8) []const u8 {
+        var s = std.mem.trimStart(u8, text, " \t\r\n");
+        while (wideSpace(s) > 0) s = std.mem.trimStart(u8, s[wideSpace(s)..], " \t\r\n");
+        return s;
+    }
+
     /// A question for a secret waits and what stands behind `/answer` doesn't
     /// begin with the number of an open item: all of it may be the secret, a
     /// number too ("482135", "482 135"). It is shown and kept nowhere.
     fn answerHidden(c: *Core, rest: []const u8) bool {
-        const word = util.splitWord(rest).word;
+        const word = numberFirst(rest).word;
         if (word.len == 0) return false;
         const id: ?u64 = for (word) |ch| {
             if (!std.ascii.isDigit(ch)) break null;
@@ -9494,7 +9522,7 @@ pub const Core = struct {
     /// slip of it, whatever it was meant for). Nothing of them where all may
     /// be a secret (`answerHidden`).
     fn answerShown(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) []const u8 {
-        const w = util.splitWord(rest);
+        const w = numberFirst(rest);
         if (w.word.len == 0) return rest;
         if (c.answerHidden(rest)) return "(withheld)";
         const id = std.fmt.parseInt(u64, w.word, 10) catch return "(withheld)";
@@ -9519,7 +9547,8 @@ pub const Core = struct {
         if (c.slipWord(a, text)) |word| return std.fmt.allocPrint(a, "{s} (withheld)", .{word}) catch "/ (withheld)";
         const rest = c.behindAnswer(a, text) orelse return text;
         if (c.answerHidden(rest)) return "/answer (withheld)";
-        const to = util.splitWord(rest);
+        // (a wide space between the command and the number is none to answer by, but the words are the same)
+        const to = numberFirst(pastSpaces(rest));
         if (to.rest.len == 0) return text;
         const id = std.fmt.parseInt(u64, to.word, 10) catch return text;
         const secret = secret: {
@@ -63767,6 +63796,35 @@ test "a_number_behind_answer_may_be_the_secret_a_question_waits_for_and_stands_n
     waitIdle(f.core);
     for (parts) |x| try expectNot(try f.e.request(1), x);
     try noneHas(&f, 0, &parts);
+}
+
+test "a_wide_or_no_break_space_ends_the_number_behind_answer_as_a_blank_does" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const from = f.core.desk_feed.last();
+    for ([_][]const u8{ " ", "\u{3000}", "\u{a0}", "\u{2000}", "\u{2007}", "\u{200a}", "\u{202f}", " \u{3000}\n" }) |sp| {
+        // what is answered
+        const plain = try openQuestion(&f, "main", "Which colour?");
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer {d}{s}sea green", .{ plain, sp }));
+        try t.expect(f.core.inbox.find(plain).?.status != .open);
+        try t.expectEqualStrings("sea green", f.core.inbox.find(plain).?.answer.?.text.?);
+        // what is withheld: while the question waits, and once it is closed and none does, with a zero in front too
+        const code = try openQuestion(&f, "main", "What is the login code?");
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer 77{s}wordsA", .{sp}));
+        try t.expect(f.core.inbox.find(code).?.status == .open);
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer {d}{s}wordsB", .{ code, sp }));
+        try t.expect(f.core.inbox.find(code).?.status != .open);
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer {d}{s}wordsC", .{ code, sp }));
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer{s}{d}{s}wordsD", .{ sp, code, sp }));
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer 0{d}{s}wordsE", .{ code, sp }));
+        const says = try deskSays(&f, "main");
+        try t.expectEqual(3, std.mem.count(u8, says, try std.fmt.allocPrint(a, "you: /answer {d} (withheld)\n", .{code})));
+        try expectHas(says, try std.fmt.allocPrint(a, "you: /answer 0{d} (withheld)\n", .{code}));
+    }
+    outDone(&f);
+    try noneHas(&f, from, &.{ "wordsA", "wordsB", "wordsC", "wordsD", "wordsE" });
 }
 
 test "a_slip_in_a_commands_name_stands_without_its_words_while_a_question_for_a_secret_waits" {

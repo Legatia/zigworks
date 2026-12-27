@@ -518,6 +518,10 @@ under `harness-vVERSION`.
   number that no open item has is withheld as well: "/answer 482135" is
   "/answer (withheld)". So is what follows a slip in a command's name:
   "/anser 482135" is "/anser (withheld)".
+- `/answer 14 …` with a wide or a no-break space behind the number, as an
+  input method for Chinese or Japanese types it, answers item 14. It was
+  refused, and to a question for a password or a code that had just closed
+  the desk's chat showed the words.
 - A password or a code an agent asks you for is given to that agent and not
   written down: the log, the Inbox, the conversation's file and summaries say
   "(withheld)" for it, and `state/inbox` keeps only its size. All had the

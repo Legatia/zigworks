@@ -610,7 +610,8 @@ Runs on this machine (host), in the workspace.
 - **Answering.** Press a button, or reply to the item's message with
   text: an approval's reason denies it (the agent gets your words, as
   your instruction, and its run goes on with them), a question's words
-  answer it, a draft's replace it. `/answer ID TEXT` does the same; the
+  answer it, a draft's replace it. `/answer ID TEXT` does the same (a wide
+  or no-break space behind the ID counts as a blank); the
   log and the desk's "You, on the desk: …" have "(withheld)" for the text
   where the conversation or the item is private, the item asks for a
   password or a code, or no item has that ID. The desk's own chat has it too

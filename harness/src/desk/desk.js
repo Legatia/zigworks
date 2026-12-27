@@ -4181,8 +4181,9 @@ function withoutSecret(text) {
   }
   const [, first, rest] = /^(\S*)\s*([^]*)$/.exec(behind);
   if (!first) return text;
-  const id = /^[1-9]\d*$/.test(first) ? Number(first) : null;
-  if (waits && !S.items.some((it) => it.id === id)) return "/answer (withheld)";
+  if (waits && !S.items.some((it) => String(it.id) === first)) return "/answer (withheld)";
+  // (harness reads "014", "+14" and "1_4" as 14)
+  const id = /^\+?\d[\d_]*$/.test(first) ? Number(first.replace(/\D/g, "")) : null;
   if (id === null || !rest || secrets.get(id) === false) return text;
   return secrets.get(id) ? "/answer " + first + " (withheld)" : "/answer (withheld)";
 }
