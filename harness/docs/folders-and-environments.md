@@ -144,6 +144,11 @@ volume not mounted yet), can't be read or is empty is looked at again at the
 next. By then nobody can tell whose the changes in it are: back as it was,
 nothing is said of it; else it may have, and no `/restore` is named. While it is
 empty the `/restore` is named, since nothing of yours can be lost by it.
+A command of that run may still be going on Linux and macOS (`/stop` ends it,
+see [The gate](gate.md)). Until it is over, the folder isn't judged unchanged,
+and `/undo` and `/restore` there do what they do and add "A command of run 42
+is still going there; /stop ends it."; what it writes after a `/restore` isn't
+taken back by that.
 A background job takes no snapshots, so `/undo` has nothing for it.
 
 Undo undoes that run's changes file by file, from its "before" and

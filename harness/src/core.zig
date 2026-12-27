@@ -53,6 +53,7 @@ const deskwin = @import("deskwin.zig");
 const askshow = @import("askshow.zig");
 const snapshots_mod = @import("snapshots.zig");
 const undo_mod = @import("undo.zig");
+const commands_mod = @import("commands.zig");
 const agents = @import("agents.zig");
 const inbox_mod = @import("inbox.zig");
 const live_mod = @import("live.zig");
@@ -1306,6 +1307,9 @@ pub const Core = struct {
     written: agent.Written,
     /// Snapshots of folders (snapshots/).
     snaps: snapshots_mod.Store,
+    /// The runs' commands while they go, and those an earlier harness left
+    /// (state/commands/).
+    commands: commands_mod.Store,
     /// The app server, when `harness run` or `chat` started it ([apps] on).
     app_server: ?*appserver.Server = null,
     /// The apps' acts and runs, what each app read since its page loaded,
@@ -1946,6 +1950,7 @@ pub const Core = struct {
             .total_mb = c.cfg.limits.snapshot_mb,
         };
         errdefer c.snaps.deinit();
+        c.commands = .{ .io = io, .dir = try std.fs.path.join(c.paths_arena.allocator(), &.{ c.paths.state, "commands" }) };
         c.lock = .init;
         c.helper_pool = .{};
         c.mcp_servers = .empty;
@@ -6666,7 +6671,7 @@ pub const Core = struct {
         const log = c.readSnaps(a);
         const rid = rid_in orelse blk: {
             const newest = try c.snaps.newestRun(a, conv);
-            if (log) |*l| if (try c.cutAfter(a, conv, newest, l)) |text| return .{ .text = text };
+            if (log) |*l| if (try c.cutAfter(a, conv, newest, l)) |said| return .{ .text = try std.fmt.allocPrint(a, "{s}{s}", .{ said.text, try l.snaps.goingText(try l.snaps.goingBeside(said.rid)) }) };
             break :blk newest orelse return .{ .text = "No run here changed files in a folder that keeps snapshots." };
         };
         const was = if (log) |*l| l.snaps.undoneOnce(rid) else null;
@@ -6680,7 +6685,9 @@ pub const Core = struct {
         if (log) |*l| try c.readCut(a, rid, &res, l);
         if (res.folders.len > 0) _ = c.snaps.prune(a, c.folderRoles()) catch {};
         // a group reads the outcome too: counts and folders, not file names
-        var said: UndoSaid = .{ .text = try undo_mod.outcomeFor(a, rid, res, pressed, c.isShared(conv)), .pressed = pressed, .did = undo_mod.did(res) };
+        const outcome = try undo_mod.outcomeFor(a, rid, res, pressed, c.isShared(conv));
+        const on = if (log) |*l| try l.snaps.goingText(try l.snaps.goingBeside(rid)) else "";
+        var said: UndoSaid = .{ .text = try std.fmt.allocPrint(a, "{s}{s}", .{ outcome, on }), .pressed = pressed, .did = undo_mod.did(res) };
         // nothing now, more later: the messages and their button stay as they are
         if (said.did == .rest) {
             said.done = false;
@@ -6702,7 +6709,7 @@ pub const Core = struct {
     const Kept = struct { text: []const u8, snaps: RunSnaps };
 
     fn readSnaps(c: *Core, a: std.mem.Allocator) ?Kept {
-        var out: Kept = .{ .text = c.logTail(a) orelse return null, .snaps = .{ .c = c, .a = a } };
+        var out: Kept = .{ .text = c.logTail(a) orelse return null, .snaps = .{ .c = c, .a = a, .commands = c.commands.going(a) } };
         var it = std.mem.splitScalar(u8, out.text, '\n');
         while (it.next()) |line| {
             if (std.mem.indexOf(u8, line, "\"kind\":\"files\"") == null) continue;
@@ -6716,13 +6723,13 @@ pub const Core = struct {
     /// newest with changes, may have changed files too and can't be taken
     /// back: that one is the owner's newest, so none is passed over in
     /// silence. Null: none is known, or its folders were put back since.
-    fn cutAfter(c: *Core, a: std.mem.Allocator, conv: []const u8, newest: ?u64, log: *const Kept) !?[]const u8 {
+    fn cutAfter(c: *Core, a: std.mem.Allocator, conv: []const u8, newest: ?u64, log: *const Kept) !?struct { rid: u64, text: []const u8 } {
         var last: u64 = std.math.maxInt(u64);
         while (log.snaps.newestCut(conv, newest orelse 0, last)) |rid| : (last = rid) {
             var res: snapshots_mod.Undone = .{ .cut = try c.snaps.cutOf(a, rid) };
             try c.cutLeft(a, log, rid, &res);
             if (res.cut.len == 0) continue;
-            return try undo_mod.cannot(a, rid, res.cut, if (newest) |n| if (log.snaps.undone(n)) null else n else null);
+            return .{ .rid = rid, .text = try undo_mod.cannot(a, rid, res.cut, if (newest) |n| if (log.snaps.undone(n)) null else n else null) };
         }
         return null;
     }
@@ -6749,7 +6756,7 @@ pub const Core = struct {
         var same: std.ArrayList(snapshots_mod.Cut) = .empty;
         for (res.cut) |x| {
             const id = std.math.cast(i64, x.before) orelse continue;
-            if (snaps.putBack(x.name, id)) {
+            if (snaps.putBack(@intCast(rid), x.name, id)) {
                 res.already += 1;
                 continue;
             }
@@ -9576,6 +9583,7 @@ pub const Core = struct {
                 .media = c.media,
                 .docs = c.docsSettings(),
                 .tmp_root = c.paths.state,
+                .commands = &c.commands,
             },
             .limits = c.cfg.limits,
             .base_limits = c.cfg.limits,
@@ -12165,6 +12173,8 @@ pub const Core = struct {
 
     // ---- stop ----
 
+    const nothing_running = "Nothing was running.";
+
     pub fn stopAll(c: *Core) []const u8 {
         const chat_busy = c.busy.load(.acquire);
         const bg = c.bg_active.load(.acquire);
@@ -12192,13 +12202,61 @@ pub const Core = struct {
         // told (the run's stop flag stays set, so nothing follows it).
         const still = c.busy.load(.acquire) or c.bg_active.load(.acquire) -| c.researchCount() > 0;
         c.log.write(.chat, false, .{ .event = "stop", .chat_turn = chat_busy, .background_runs = bg, .client_requests = clients, .queued_dropped = dropped, .still_ending = still, .research = research_n }) catch {};
-        if (!chat_busy and bg == 0 and clients == 0 and dropped == 0) return "Nothing was running.";
+        if (!chat_busy and bg == 0 and clients == 0 and dropped == 0) return nothing_running;
         const report = " The research report of what was kept will come here.";
         if (still) {
             const said = "Stopped. Something already under way is still ending; what it gives back is dropped and nothing it asked for runs.";
             return if (research_n > 0) said ++ report else said;
         }
         return if (research_n > 0) "Stopped everything that was running." ++ report else "Stopped everything that was running.";
+    }
+
+    /// `/stop` ends the commands a killed harness left too, those it is sure
+    /// of; what it says then, `said` being what became of this one's runs.
+    fn stopLeft(c: *Core, a: std.mem.Allocator, conv: []const u8, said: []const u8) ![]const u8 {
+        const got = c.commands.end(a);
+        if (got.len == 0) return said;
+        var out: std.ArrayList(u8) = .empty;
+        const any = for (got) |x| {
+            if (x.how != .unsure) break true;
+        } else false;
+        if (!any or !std.mem.eql(u8, said, nothing_running)) try out.print(a, "{s} ", .{said});
+        for (got, 0..) |x, i| {
+            if (i > 0) try out.append(a, ' ');
+            const name = try x.left.named(a, !c.isShared(conv));
+            switch (x.how) {
+                .ended => try out.print(a, "Ended run {d}'s {s}.", .{ x.left.run, name }),
+                .stays => try out.print(a, "Run {d}'s {s} is still going: it couldn't be ended.", .{ x.left.run, name }),
+                .unsure => try out.print(a, "Run {d}'s {s} may still be going. Harness can't tell which process it is, so it ended none.", .{ x.left.run, name }),
+            }
+            const why: ?[]const u8 = switch (x.how) {
+                .ended => null,
+                .stays => "still going after it was ended",
+                .unsure => "not known which process it is",
+            };
+            c.log.write(.chat, false, .{ .event = if (why == null) "command ended" else "command not ended", .run = x.left.run, .conversation = x.left.conversation, .why = why }) catch {};
+        }
+        return out.items;
+    }
+
+    /// `/status`: the commands a killed harness left; "": none.
+    fn leftStatus(c: *Core, a: std.mem.Allocator, conv: []const u8) ![]const u8 {
+        const all = c.commands.going(a);
+        var out: std.ArrayList(u8) = .empty;
+        for ([_]bool{ true, false }) |sure| {
+            var names: std.ArrayList(u8) = .empty;
+            var n: usize = 0;
+            for (all) |x| if (x.sure == sure) {
+                n += 1;
+                const name = try x.named(a, !c.isShared(conv));
+                const words = std.mem.trimStart(u8, name["command".len..], " ");
+                try names.print(a, "{s}run {d}{s}{s}", .{ if (n > 1) "; " else "", x.run, if (words.len > 0) ": " else "", words });
+            };
+            if (n == 0) continue;
+            try out.print(a, "\n{s} from before harness stopped: {d} command{s} ({s}).", .{ if (sure) "Still going" else "May still be going", n, if (n == 1) "" else "s", names.items });
+            if (sure) try out.print(a, " /stop ends {s}.", .{if (n == 1) "it" else "them"});
+        }
+        return out.items;
     }
 
     /// `/stop NAME`: NAME's runs stop, and the runs they delegated; its
@@ -21254,7 +21312,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/stop")) {
             // everything: a live session on a desktop too
             if (rest.len == 0) c.liveStopWith(a);
-            return if (rest.len == 0) c.stopAll() else c.stopAgent(a, rest);
+            return if (rest.len == 0) c.stopLeft(a, conv, c.stopAll()) else c.stopAgent(a, rest);
         }
         if (eql(u8, cmd, "/new")) {
             c.resetContext(conv);
@@ -21267,10 +21325,11 @@ pub const Core = struct {
             var snap_note = std.mem.trimEnd(u8, try c.snaps.note(a), "\n");
             snap_note = try std.mem.replaceOwned(u8, a, snap_note, "\n", "; ");
             const mcp_text = try c.mcpStatus(a);
-            return std.fmt.allocPrint(a, "Chat: {s}. Background runs: {d}. Queued: {d}.\nPrivate: {s}. Dry run: {s}.\nBrowser: {s}. Logins: {d}.\nProviders: {s}.{s}{s}{s}{s}{s}{s}{s}{s}", .{
+            return std.fmt.allocPrint(a, "Chat: {s}. Background runs: {d}. Queued: {d}.{s}\nPrivate: {s}. Dry run: {s}.\nBrowser: {s}. Logins: {d}.\nProviders: {s}.{s}{s}{s}{s}{s}{s}{s}{s}", .{
                 if (c.busy.load(.acquire)) "working" else "idle",
                 c.bg_active.load(.acquire),
                 c.queue.items.len,
+                try c.leftStatus(a, conv),
                 onOff(c.convPrivate(conv)),
                 onOff(c.switches.dry_run.load(.acquire)),
                 if (c.browser.len == 0) "none found" else "found",
@@ -22228,7 +22287,10 @@ pub const Core = struct {
             .src => |x| x,
             .say => |m| return m,
         };
-        const r = c.snaps.restore(a, src, fi.id, .{}) catch |e| return switch (e) {
+        // a killed run's command may write there while and after it is put back
+        const log = if (c.commands.going(a).len > 0) c.readSnaps(a) else null;
+        const going: []const u64 = if (log) |*l| try l.snaps.goingIn(src.name) else &.{};
+        const r = c.snaps.restoreWhile(a, src, fi.id, .{}, going) catch |e| return switch (e) {
             error.NoSuchSnapshot => std.fmt.allocPrint(a, "No snapshot {d} of {s}.", .{ fi.id, src.name }),
             error.CannotUndo => std.fmt.allocPrint(a, "Not restored: {s} is too big to snapshot first, so a restore could not be undone.", .{src.name}),
             error.LinkOnTheWay => std.fmt.allocPrint(a, "Not restored: {s} is a symbolic link.", .{src.name}),
@@ -22262,6 +22324,7 @@ pub const Core = struct {
         }
         if (r.left_out > 0) try out.print(a, " {d} file{s} the snapshot had left out stay{s}.", .{ r.left_out, if (r.left_out == 1) "" else "s", if (r.left_out == 1) "s" else "" });
         if (r.written.len + r.deleted.len > 0) try out.print(a, " /restore {s} {d} undoes it.", .{ src.name, r.before_id });
+        if (log) |*l| try out.appendSlice(a, try l.snaps.goingText(going));
         return out.items;
     }
 
@@ -24156,7 +24219,7 @@ pub const Core = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const text = c.logTail(a) orelse return;
-        var going: Unanswered = .{ .c = c, .a = a, .snaps = .{ .c = c, .a = a } };
+        var going: Unanswered = .{ .c = c, .a = a, .snaps = .{ .c = c, .a = a, .commands = c.commands.going(a) } };
         var ahead = std.mem.splitScalar(u8, text, '\n');
         while (ahead.next()) |line| going.outcome(line);
         going.snaps.judge();
@@ -24263,14 +24326,16 @@ pub const Core = struct {
         missed: std.ArrayList(Missed) = .empty,
         /// The runs an undo put files of back.
         gone: std.ArrayList(Gone) = .empty,
+        /// The commands of killed runs that may go on yet.
+        commands: []const commands_mod.Left = &.{},
 
         /// Snapshot `id` of `folder`: run `rid`'s "before" or its "after",
         /// or another (`other`; 0: the owner's), with the files changed
         /// since the one before it.
         const Snapped = struct { rid: i64, folder: []const u8, id: i64, when: enum { before, after, other }, files: usize, conv: []const u8 };
         /// Folder `folder` as snapshot `id` has it; `first`: the snapshot of
-        /// what was there.
-        const Restored = struct { folder: []const u8, id: i64, first: i64 };
+        /// what was there; `going`: the runs that had a command going there.
+        const Restored = struct { folder: []const u8, id: i64, first: i64, going: []const std.json.Value };
         /// How `folder` was at the first start after run `rid` was cut off,
         /// beside its "before"; or, where it was missing or empty then, at
         /// the first that found files in it, which never tells whose the
@@ -24327,7 +24392,7 @@ pub const Core = struct {
                     .conv = jv.str(jv.get(v, "conversation")) orelse "",
                 }) catch {};
             } else if (eql(u8, ev, "restore")) {
-                const got: Restored = .{ .folder = folder, .id = Unanswered.num(v, "id"), .first = Unanswered.num(v, "before_id") };
+                const got: Restored = .{ .folder = folder, .id = Unanswered.num(v, "id"), .first = Unanswered.num(v, "before_id"), .going = jv.arr(jv.get(v, "going")) orelse &.{} };
                 for (u.gone.items) |*g| if (u.hasAgain(g, folder, got.id)) g.back.append(u.a, folder) catch {};
                 for (u.restores.items) |*r| if (eql(u8, r.folder, folder)) {
                     r.* = got;
@@ -24404,30 +24469,83 @@ pub const Core = struct {
         }
 
         /// Whether the owner put `folder` back to snapshot `id`, or to an
-        /// older one, last: a run whose "before" that is changed nothing
-        /// that is still there.
-        fn putBack(u: *const RunSnaps, folder: []const u8, id: i64) bool {
-            for (u.restores.items) |r| if (std.mem.eql(u8, r.folder, folder)) return r.first > id and r.id <= id;
+        /// older one, last: run `rid`, whose "before" that is, changed
+        /// nothing that is still there, unless a command of it went on.
+        fn putBack(u: *const RunSnaps, rid: i64, folder: []const u8, id: i64) bool {
+            for (u.restores.items) |r| if (std.mem.eql(u8, r.folder, folder)) {
+                for (r.going) |x| if (x == .integer and x.integer == rid) return false;
+                return r.first > id and r.id <= id;
+            };
             return false;
+        }
+
+        /// Whether a command of run `rid` may go on yet.
+        fn goesOn(u: *const RunSnaps, rid: i64) bool {
+            for (u.commands) |x| if (x.run == rid) return true;
+            return false;
+        }
+
+        /// Whether run `rid`, cut off, may have written in `folder`.
+        fn wasIn(u: *const RunSnaps, rid: i64, folder: []const u8) bool {
+            for (u.list.items) |b| if (b.when == .before and b.rid == rid and std.mem.eql(u8, b.folder, folder)) return true;
+            for (u.missed.items) |m| if (m.rid == rid and std.mem.eql(u8, m.folder, folder)) return true;
+            return false;
+        }
+
+        /// The runs whose commands may write in `folder` yet.
+        fn goingIn(u: *const RunSnaps, folder: []const u8) ![]const u64 {
+            var out: std.ArrayList(u64) = .empty;
+            for (u.commands) |x| {
+                if (!u.wasIn(std.math.cast(i64, x.run) orelse continue, folder)) continue;
+                if (std.mem.indexOfScalar(u64, out.items, x.run) == null) try out.append(u.a, x.run);
+            }
+            return out.items;
+        }
+
+        /// Those that may write in a folder of run `rid`, itself one of them.
+        fn goingBeside(u: *const RunSnaps, rid: u64) ![]const u64 {
+            var out: std.ArrayList(u64) = .empty;
+            const id = std.math.cast(i64, rid) orelse return &.{};
+            if (u.goesOn(id)) try out.append(u.a, rid);
+            for (u.list.items) |b| {
+                if (b.when != .before or b.rid != id) continue;
+                for (try u.goingIn(b.folder)) |x| if (std.mem.indexOfScalar(u64, out.items, x) == null) try out.append(u.a, x);
+            }
+            return out.items;
+        }
+
+        /// What an undo or a restore says behind its outcome of the runs
+        /// `runs`, whose commands go on; "": none.
+        fn goingText(u: *const RunSnaps, runs: []const u64) ![]const u8 {
+            var out: std.ArrayList(u8) = .empty;
+            for (runs) |rid| {
+                const sure = for (u.commands) |x| {
+                    if (x.run == rid and x.sure) break true;
+                } else false;
+                try out.print(u.a, " A command of run {d} {s}.", .{ rid, if (sure) "is still going there; /stop ends it" else "may still be going there" });
+            }
+            return out.items;
         }
 
         /// At harness's start: the runs its last end cut off, judged. A
         /// folder that is missing or empty (a volume that isn't there yet,
         /// or the run's own doing) tells nothing: the next start looks
-        /// again. What an earlier start couldn't judge, a later one judges
-        /// while the folder has no snapshot since.
+        /// again; so it does where nothing changed yet and a command of the
+        /// run goes on. What an earlier start couldn't judge, a later one
+        /// judges while the folder has no snapshot since.
         fn judge(u: *RunSnaps) void {
             const c = u.c;
             for (u.list.items, 0..) |b, i| {
                 if (b.when != .before or u.ended(b) or u.judged(b.rid, b.folder) != null) continue;
                 const id = std.math.cast(u64, b.id) orelse continue;
                 const first = i >= u.old;
-                if (!first and (u.putBack(b.folder, b.id) or u.unchangedNext(b.folder, b.id) or !c.snaps.isLast(u.a, b.folder, id))) continue;
+                if (!first and (u.putBack(b.rid, b.folder, b.id) or u.unchangedNext(b.folder, b.id) or !c.snaps.isLast(u.a, b.folder, id))) continue;
                 const files: Files = if (u.stands(b.folder, id)) |is| switch (is) {
                     .missing, .empty => continue,
                     .same => .same,
                     .differ => if (first) .differ else .unknown,
                 } else .unknown;
+                if (files == .same and u.goesOn(b.rid)) continue;
                 const d: Judged = .{ .rid = b.rid, .folder = b.folder, .files = files, .way = files == .differ and c.snaps.isLast(u.a, b.folder, id) };
                 u.verdicts.append(u.a, d) catch return;
                 c.log.write(.files, false, .{ .event = "cut off", .run = d.rid, .folder = d.folder, .before = b.id, .files = d.files, .way = d.way }) catch {};
@@ -24449,7 +24567,7 @@ pub const Core = struct {
         fn maybe(u: *const RunSnaps, rid: i64) []const snapshots_mod.Maybe {
             var out: std.ArrayList(snapshots_mod.Maybe) = .empty;
             for (u.list.items) |b| {
-                if (b.when != .before or b.rid != rid or u.over(b) or u.putBack(b.folder, b.id)) continue;
+                if (b.when != .before or b.rid != rid or u.over(b) or u.putBack(b.rid, b.folder, b.id)) continue;
                 const id = std.math.cast(u64, b.id) orelse continue;
                 const d = u.judged(rid, b.folder);
                 if (if (d) |x| x.files == .same else u.unchangedNext(b.folder, b.id)) continue;
@@ -24468,7 +24586,7 @@ pub const Core = struct {
         /// the owner put the folder back to its newest snapshot then, or an
         /// older one, or the next found no change.
         fn passed(u: *const RunSnaps, m: Missed) bool {
-            return m.last > 0 and (u.putBack(m.folder, m.last) or u.unchangedNext(m.folder, m.last));
+            return m.last > 0 and (u.putBack(m.rid, m.folder, m.last) or u.unchangedNext(m.folder, m.last));
         }
 
         /// Whether the folder's next snapshot after `id` found no change.
@@ -24927,6 +25045,18 @@ pub const Core = struct {
             if (eql(u8, ev, "start")) u.stopped();
         }
 
+        /// The commands of stopped run `rid` that go on, or may, a paragraph
+        /// each; "": none.
+        fn still(u: *Unanswered, conv: []const u8, rid: i64) []const u8 {
+            var out: std.ArrayList(u8) = .empty;
+            for (u.snaps.commands) |x| {
+                if (x.run != rid) continue;
+                const name = x.named(u.a, !u.c.isShared(conv)) catch continue;
+                out.print(u.a, "\n\nIts {s} {s}.", .{ name, if (x.sure) "is still going; /stop ends it" else "may still be going" }) catch {};
+            }
+            return out.items;
+        }
+
         const forwarded_stopped = "A forwarded message was not answered: harness stopped.";
 
         /// Harness had stopped.
@@ -24936,12 +25066,13 @@ pub const Core = struct {
                     if (m.asked) "A forwarded message was not answered: harness stopped before you answered." else forwarded_stopped
                 else if (m.asked) "Not answered: harness stopped before you answered." else "Not answered: harness stopped.";
                 const rid = m.rids.items[0];
-                u.say(m.conv, std.fmt.allocPrint(u.a, "{s}{s}{s}", .{ says, u.left(rid), u.maybe(rid) }) catch says, m.at);
+                u.say(m.conv, std.fmt.allocPrint(u.a, "{s}{s}{s}{s}", .{ says, u.still(m.conv, rid), u.left(rid), u.maybe(rid) }) catch says, m.at);
             }
             for (u.routines.items) |r| {
                 const what = u.left(r.rid);
                 const may = u.maybe(r.rid);
-                if (what.len + may.len > 0) u.say(r.conv, std.fmt.allocPrint(u.a, "[{s}] Not finished: harness stopped.{s}{s}", .{ r.name, what, may }) catch continue, r.at);
+                const on = u.still(r.conv, r.rid);
+                if (on.len + what.len + may.len > 0) u.say(r.conv, std.fmt.allocPrint(u.a, "[{s}] Not finished: harness stopped.{s}{s}{s}", .{ r.name, on, what, may }) catch continue, r.at);
             }
             for (u.waiting.items) |w| {
                 u.owners(w);
@@ -60072,6 +60203,158 @@ test "undo_of_a_run_that_changed_nothing_says_so_after_a_restore_too" {
         try t.expectEqualStrings(try std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{one.rid}), try f.core.command(a, undo_one));
         try t.expectEqualStrings(try std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{two}), try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{two})));
     }
+}
+
+/// `command` of run `rid`, still going in the workspace though the harness
+/// that started it is gone.
+fn leaveCommand(f: *Fix, child: *commands_mod.Child, rid: u64, command: []const u8) !void {
+    const a = f.e.arena.allocator();
+    try child.start(f.core.workspace, command);
+    errdefer child.stop();
+    const is = commands_mod.look(t.io, a, child.pid);
+    try t.expect(is == .here);
+    _ = try f.core.commands.note(a, .{ .run = rid, .conversation = "main", .text = command, .pid = child.pid, .start = is.here.start, .boot = commands_mod.bootOf(t.io, a), .harness = 2_000_000_000, .harness_start = "1" });
+}
+
+fn thereSoon(f: *Fix, name: []const u8) !void {
+    const path = try std.fs.path.join(f.e.arena.allocator(), &.{ f.core.workspace, name });
+    var waited: u32 = 0;
+    while (waited < 5000) : (waited += 10) {
+        if (Io.Dir.cwd().statFile(t.io, path, .{})) |_| return else |_| {}
+        t.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    return error.NotWritten;
+}
+
+test "desk_alone_a_command_that_goes_on_after_a_kill_is_said_counted_and_ended_by_stop" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try writingNow(&f, 1, 1, "b");
+    const run = try lastBefore(&f);
+    var child: commands_mod.Child = undefined;
+    try leaveCommand(&f, &child, run.rid, "echo x >> notes/gate.md; echo x > up; until [ -e go ]; do sleep 0.02; done; echo x >> notes/gate.md; echo x > wrote; sleep 30; echo x > late");
+    defer child.stop();
+    try thereSoon(&f, "up");
+    const named = "`echo x >> notes/gate.md; echo x > up; until [ -e go ]; do sl...`";
+    const lines = try std.fmt.allocPrint(a, "you: M1\nharness: Not answered: harness stopped.||Its command {s} is still going; /stop ends it.||{s}\n", .{ named, try mayText(a, run.id) });
+    for (0..2) |n| {
+        if (n == 0) _ = try killedNow(&f) else try reopenAlone(&f, null);
+        try t.expectEqualStrings(lines, try deskSays(&f, "main"));
+        try expectHas(try f.core.command(a, "/status"), try std.fmt.allocPrint(a, "\nStill going from before harness stopped: 1 command (run {d}: {s}). /stop ends it.", .{ run.rid, named }));
+    }
+    const going = try std.fmt.allocPrint(a, " A command of run {d} is still going there; /stop ends it.", .{run.rid});
+    const undo = try std.fmt.allocPrint(a, "/undo {d}", .{run.rid});
+    const restore = try std.fmt.allocPrint(a, "/restore notes {d}", .{run.id});
+    const cut = try cutText(&f, run.id);
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "{s}{s}", .{ cut, going }), try f.core.command(a, undo));
+    // what was asked is done all the same
+    const put = try f.core.command(a, restore);
+    try expectHas(put, "Restored notes to");
+    try t.expect(std.mem.endsWith(u8, put, going));
+    try t.expect(!isIn(&f, notes, "b.md") and !isIn(&f, notes, "gate.md"));
+    // it writes there again, so its run isn't taken back by that
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.workspace, "go" }), .data = "" });
+    try thereSoon(&f, "wrote");
+    try t.expect(isIn(&f, notes, "gate.md"));
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "{s}{s}", .{ cut, going }), try f.core.command(a, undo));
+    // nothing but /stop ends it
+    try t.expect(commands_mod.look(t.io, a, child.pid) == .here);
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "Ended run {d}'s command {s}.", .{ run.rid, named }), try f.core.command(a, "/stop"));
+    try t.expect(commands_mod.look(t.io, a, child.pid) == .none);
+    try t.expectEqualStrings("Nothing was running.", try f.core.command(a, "/stop"));
+    try expectLacks(try f.core.command(a, "/status"), "Still going");
+    try t.expectEqualStrings(cut, try f.core.command(a, undo));
+    const again = try f.core.command(a, restore);
+    try expectHas(again, "Restored notes to");
+    try expectLacks(again, "still going");
+    try t.expect(!isIn(&f, notes, "gate.md"));
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{run.rid}), try f.core.command(a, undo));
+    try reopenAlone(&f, null);
+    try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.\n", try deskSays(&f, "main"));
+}
+
+test "desk_alone_a_folder_isn_t_judged_while_a_command_of_the_run_goes_on" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "a.md" }), .data = "x" });
+    // it wrote what stood there, and its command nothing yet
+    try writingNow(&f, 1, 1, "a");
+    const run = try lastBefore(&f);
+    var child: commands_mod.Child = undefined;
+    try leaveCommand(&f, &child, run.rid, "until [ -e go ]; do sleep 0.02; done; echo x > notes/late.md; echo x > wrote");
+    defer child.stop();
+    _ = try killedNow(&f);
+    try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.||Its command `until [ -e go ]; do sleep 0.02; done; echo x > notes/late.md...` is still going; /stop ends it.\n", try deskSays(&f, "main"));
+    try expectLacks(try logText(&f), "\"files\":\"same\"");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.workspace, "go" }), .data = "" });
+    try thereSoon(&f, "wrote");
+    var waited: u32 = 0;
+    while (waited < 5000 and commands_mod.look(t.io, a, child.pid) != .none) : (waited += 10) t.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    // the file is there: not a word that says it isn't
+    try t.expectEqualStrings("Can't be undone: harness stopped before it kept what the run changed.", try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{run.rid})));
+    try reopenAlone(&f, null);
+    try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.||It may have changed files in notes/.\n", try deskSays(&f, "main"));
+}
+
+test "stop_leaves_alone_a_command_harness_isn_t_sure_of" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    var child: commands_mod.Child = undefined;
+    try child.start(f.core.workspace, "echo x > up; exec sleep 30");
+    defer child.stop();
+    try thereSoon(&f, "up");
+    const is = commands_mod.look(t.io, a, child.pid).here;
+    // the system said nothing of its start
+    _ = try f.core.commands.note(a, .{ .run = 5, .conversation = "main", .text = "sleep 30", .pid = child.pid, .harness = 2_000_000_000 });
+    try expectHas(try f.core.command(a, "/status"), "\nMay still be going from before harness stopped: 1 command (run 5: `sleep 30`).");
+    try t.expectEqualStrings("Nothing was running. Run 5's command `sleep 30` may still be going. Harness can't tell which process it is, so it ended none.", try f.core.command(a, "/stop"));
+    try t.expectEqualStrings(is.start, commands_mod.look(t.io, a, child.pid).here.start);
+    // the number is another's now
+    child.stop();
+    try child.start(f.core.workspace, "exec sleep 30");
+    try expectLacks(try f.core.command(a, "/status"), "going from before");
+    const now_is = commands_mod.look(t.io, a, child.pid).here;
+    _ = try f.core.commands.note(a, .{ .run = 5, .text = "sleep 30", .pid = child.pid, .start = is.start, .boot = commands_mod.bootOf(t.io, a), .harness = 2_000_000_000 });
+    try t.expectEqualStrings("Nothing was running.", try f.core.command(a, "/stop"));
+    try t.expectEqualStrings(now_is.start, commands_mod.look(t.io, a, child.pid).here.start);
+}
+
+test "a_run_s_command_is_noted_under_its_run_while_it_goes" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell sleep *\n" });
+    _ = try f.core.reload();
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"sleep 2\"}"));
+    try f.e.script(2, model.textReply("Done."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    var text: []const u8 = "";
+    var waited: u32 = 0;
+    while (waited < 5000 and text.len == 0) : (waited += 10) {
+        t.io.sleep(.fromMilliseconds(10), .awake) catch {};
+        var d = Io.Dir.cwd().openDir(t.io, f.core.commands.dir, .{ .iterate = true }) catch continue;
+        defer d.close(t.io);
+        var it = d.iterate();
+        if (try it.next(t.io)) |e| text = d.readFileAlloc(t.io, e.name, a, .limited(4096)) catch "";
+    }
+    // it is this harness's own: nothing to say of it
+    try t.expectEqual(@as(usize, 0), f.core.commands.going(a).len);
+    _ = try waitDesk(&f, "history", "conv=main", "Done.");
+    try expectHas(text, try std.fmt.allocPrint(a, "{{\"run\":{d},\"conversation\":\"main\",\"text\":\"sleep 2\",\"pid\":", .{try lastRunId(&f, "chat")}));
 }
 
 test "undo_doesn_t_pass_over_a_run_that_was_cut_off" {

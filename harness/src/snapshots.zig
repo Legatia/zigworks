@@ -1126,6 +1126,12 @@ pub const Store = struct {
     /// as it is, and is named (`kept`). A database goes back with its side
     /// files, or stays with them.
     pub fn restore(s: *Store, arena: std.mem.Allocator, src: Source, id: u64, by: By) !Restored {
+        return s.restoreWhile(arena, src, id, by, &.{});
+    }
+
+    /// `restore` while a command of each of the runs `going` may still write
+    /// there: the log's line names them, so that none counts as put back.
+    pub fn restoreWhile(s: *Store, arena: std.mem.Allocator, src: Source, id: u64, by: By, going: []const u64) !Restored {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
         const fdir = try s.folderDir(arena, src.name);
@@ -1224,7 +1230,7 @@ pub const Store = struct {
             try written.append(arena, f.path);
         }
         const stays = try keptList(arena, &kept);
-        s.logLine(.{ .event = "restore", .folder = src.name, .id = id, .before_id = first.id, .written = written.items.len, .deleted = deleted.items.len, .left = keptFiles(stays) });
+        s.logLine(.{ .event = "restore", .folder = src.name, .id = id, .before_id = first.id, .written = written.items.len, .deleted = deleted.items.len, .left = keptFiles(stays), .going = if (going.len > 0) going else null });
         return .{ .before_id = first.id, .written = try sorted(arena, written.items), .deleted = try sorted(arena, deleted.items), .failed = failed.items, .left_out = left_out, .kept = stays };
     }
 

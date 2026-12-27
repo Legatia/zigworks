@@ -205,6 +205,10 @@ under `harness-vVERSION`.
   desk's chat says where it may have changed files. `/undo` said "too old
   to undo, or it changed no folder that keeps snapshots", the chat nothing. A full disk is
   called that, where the words had "NoSpaceLeft".
+- A run's command that goes on after harness was killed (Linux, macOS) is
+  said in the chat at the next start: "Its command `sleep 25` is still going;
+  /stop ends it." `/status` counts it, `/undo` and `/restore` of its folder
+  say so too. `/stop` said "Nothing was running." and left it.
 - `/undo` without a number no longer passes over a run that can't be undone:
   "Run 16 can't be undone: harness stopped before it kept what the run
   changed.", with its `/restore`, and "/undo 14 takes back the run before

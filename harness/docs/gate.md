@@ -336,7 +336,14 @@ way too: its request is closed), any shell command and everything it
 started, and background runs. (On Windows, which has no
 process groups, each shell command, MCP server and browser runs in a job
 object of its own, so what it started ends with it, harness's own end
-included.) `/new` starts a fresh
+included.) On Linux and macOS a run's command goes on when harness itself
+is killed (a crash, SIGKILL). The next harness ends none by itself: the
+chat says "Its command `sleep 25` is still going; /stop ends it.",
+`/status` counts it, and `/stop` ends it with its whole process group. It
+knows the command by its process number, when that process started and the
+boot, as it noted them while the command ran (`state/commands/`). Where it
+can't be sure, it says that the command may still be going and ends
+nothing. `/new` starts a fresh
 conversation; memory stays. Ctrl-C or a kill (SIGINT, SIGTERM; on Windows
 Ctrl-C or closing the console) does what `/stop` does, logs it, and ends
 harness; another instance can start at once.

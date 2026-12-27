@@ -240,7 +240,8 @@ that, the line says "It may have changed files in notes/." and names the
 `/restore` that puts the whole folder back, unless the folder has a later
 snapshot (that would take back later work too). A folder that isn't there then
 is looked at again at the next start: "It may have changed files in notes/,
-which isn't there now." Where no snapshot was taken
+which isn't there now." A command of the run that outlived harness is named
+before that: "Its command `sleep 25` is still going; /stop ends it." Where no snapshot was taken
 before the run (the folder is over the limits, the disk was full), it isn't
 known whether files changed, and the line has no `/restore`. It says the same at every
 later start, whatever you change there. A message's Undo button is gone after a restart; while the run can

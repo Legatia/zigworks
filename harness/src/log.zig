@@ -344,7 +344,8 @@ fn value(line: *std.ArrayList(u8), gpa: std.mem.Allocator, comptime name: []cons
         else => {},
     }
     // a list of strings (a gate line's outside text): each as a string is
-    if (V == []const []const u8) {
+    // or of numbers (the runs whose commands were going at a restore)
+    if (V == []const []const u8 or V == []const u64) {
         try line.append(gpa, '[');
         for (v, 0..) |x, i| {
             if (i > 0) try line.append(gpa, ',');

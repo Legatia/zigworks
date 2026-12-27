@@ -6054,6 +6054,8 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     // a tool gets what is left of the turn, no more; fetch and search
     // send each redirect through the gate
     var env = redirectEnv(r);
+    // what a command is called while it goes (a private run's isn't noted)
+    if (!r.isPrivate()) env.command.text = if (tool == .shell) arg else name;
     // a download's hops are downloads: its own rules and grants decide
     if (tool == .download) env.redirect = .{ .ctx = r, .allow = redirectAllowDownload };
     if (outside_read) env.read_outside = r.gate.outsidePath(a, arg) catch null;
@@ -7684,6 +7686,7 @@ fn redirectEnv(r: *Run) tools.Env {
     env.net_run = r.label;
     env.net_rid = r.rid;
     env.net_private = r.isPrivate();
+    env.command = .{ .run = r.parent_rid orelse r.rid, .conversation = r.conversation };
     return env;
 }
 
