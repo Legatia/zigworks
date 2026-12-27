@@ -9460,8 +9460,31 @@ pub const Core = struct {
         c.inbox.mutex.lockUncancelable(c.io);
         defer c.inbox.mutex.unlock(c.io);
         if (id) |n| if (c.inbox.find(n)) |it| if (it.status == .open) return false;
+        return c.secretWaits();
+    }
+
+    /// Whether a question for a secret waits for its answer. Under
+    /// inbox.mutex.
+    fn secretWaits(c: *Core) bool {
         for (c.inbox.items.items) |it| if (it.status == .open and it.asksSecret()) return true;
         return false;
+    }
+
+    /// The word that is shown and kept of the owner's line `text` when it
+    /// begins with "/" but is no command, while a question for a secret
+    /// waits: what follows may be the secret ("/anser 482135", "/ answer
+    /// 482135"), and so may what isn't a letter of the word itself
+    /// ("/anser482135"). null: all of `text` is.
+    fn slipWord(c: *Core, a: std.mem.Allocator, text: []const u8) ?[]const u8 {
+        const w = util.splitWord(text);
+        if (!std.mem.startsWith(u8, w.word, "/") or c.behindAnswer(a, text) != null or isCommand(c.commandWord(a, w.word))) return null;
+        const end = for (w.word[1..], 1..) |ch, i| {
+            if (!std.ascii.isAlphabetic(ch)) break i;
+        } else w.word.len;
+        if (end == w.word.len and w.rest.len == 0) return null;
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        return if (c.secretWaits()) w.word[0..end] else null;
     }
 
     /// `/answer`'s words `rest`, sent in `conv`, as the log and the desk's
@@ -9490,8 +9513,10 @@ pub const Core = struct {
     /// The owner's words `text` as the desk's chat keeps them: `/answer 14
     /// (withheld)` for an answer to a question that asks for a secret, taken
     /// or not, and `/answer (withheld)` where all of it may be one
-    /// (`answerHidden`). (Such an answer on the item's card stands nowhere.)
+    /// (`answerHidden`, `slipWord`). (Such an answer on the item's card
+    /// stands nowhere.)
     fn withoutSecret(c: *Core, a: std.mem.Allocator, text: []const u8) []const u8 {
+        if (c.slipWord(a, text)) |word| return std.fmt.allocPrint(a, "{s} (withheld)", .{word}) catch "/ (withheld)";
         const rest = c.behindAnswer(a, text) orelse return text;
         if (c.answerHidden(rest)) return "/answer (withheld)";
         const to = util.splitWord(rest);
@@ -22068,6 +22093,30 @@ pub const Core = struct {
         return std.fmt.allocPrint(a, "start {s} (withheld)", .{name}) catch "start (withheld)";
     }
 
+    /// The commands `commandFrom` takes, without their "/".
+    const command_words = [_][]const u8{
+        "access", "agent", "agents", "answer", "app", "apps", "ask", "away", "bedtime", "brief",
+        "card", "case", "cases", "change", "changes", "connect", "conversation",
+        "conversations", "correct", "deep", "deliveries", "dryrun", "env", "envs", "errand",
+        "errands", "evening", "focus", "folders", "forget", "goal", "goals", "grant", "grants",
+        "help", "history", "inbox", "job", "jobs", "join", "lesson", "list", "lists", "live",
+        "logins", "matters", "med", "meds", "member", "members", "memory", "new", "objection",
+        "objections", "order", "overview", "owntool", "owntools", "pair", "people", "person",
+        "persona", "principle", "principles", "private", "promise", "promises", "quiet", "race",
+        "reach", "receipt", "record", "reload", "remember", "restore", "say", "session",
+        "setup", "skill", "skills", "snapshot", "snapshots", "standing", "start", "status",
+        "stop", "task", "tasks", "topic", "topics", "trigger", "triggers", "trips", "undo",
+        "upkeep", "work", "worker", "workers", "workflow", "workflows",
+    };
+
+    /// Whether `cmd` (as `commandWord` gives it) is a command of harness.
+    fn isCommand(cmd: []const u8) bool {
+        if (!std.mem.startsWith(u8, cmd, "/")) return false;
+        return for (command_words) |x| {
+            if (std.mem.eql(u8, x, cmd[1..])) break true;
+        } else false;
+    }
+
     /// A command sent in conversation `conv` itself; returns its reply.
     fn commandIn(c: *Core, a: std.mem.Allocator, conv: []const u8, text: []const u8) ![]const u8 {
         return c.commandFrom(a, conv, text, c.viaOf(conv));
@@ -22084,7 +22133,14 @@ pub const Core = struct {
         // a token pasted into /setup is not kept, in the log either
         // nor a medication's name (Meds), nor an answer (answerShown)
         const logged = if (std.mem.eql(u8, cmd, "/setup") and butler.anyTokenLike(rest)) "(withheld: it looks like a token)" else if (std.mem.eql(u8, cmd, "/med") or std.mem.eql(u8, cmd, "/meds")) meds_mod.loggedArgs(rest) else if (std.mem.eql(u8, cmd, "/workflow") or std.mem.eql(u8, cmd, "/workflows")) c.workflowLoggedArgs(a, rest) else if (std.mem.eql(u8, cmd, "/answer")) c.answerShown(a, conv, rest) else rest;
-        try c.log.write(.chat, c.convPrivate(conv), .{ .event = "command", .command = cmd, .args = logged });
+        const slip = c.slipWord(a, text);
+        try c.log.write(.chat, c.convPrivate(conv), .{
+            .event = "command",
+            .command = if (slip) |word| c.commandWord(a, word) else cmd,
+            .args = if (slip != null) "(withheld)" else logged,
+        });
+        // (first, so that a command that isn't in the list never works)
+        if (!isCommand(cmd)) return unknown_command;
         const eql = std.mem.eql;
         if (eql(u8, cmd, "/help") or eql(u8, cmd, "/start")) return help_text;
         if (eql(u8, cmd, "/pair")) return "Already paired.";
@@ -22372,8 +22428,10 @@ pub const Core = struct {
         }
         if (eql(u8, cmd, "/owntools")) return c.masks.scrubAlloc(a, try owntools.listText(c.io, a, c.ownSetup()));
         if (eql(u8, cmd, "/owntool")) return c.ownToolCommand(a, rest);
-        return "Unknown command. Send /help for the list.";
+        return unknown_command;
     }
+
+    const unknown_command = "Unknown command. Send /help for the list.";
 
     /// Where the tools the agent wrote are (owntools.zig).
     fn ownSetup(c: *const Core) owntools.Setup {
@@ -26593,9 +26651,9 @@ pub const Core = struct {
         const words: FieldWords = if (text[0] == '/') .message else FieldWords.of(v);
         if (text[0] != '/') if (c.fieldRefuses(conv, words)) |why| return deskErr(a, .conflict, why);
         // a token pasted here isn't sent on to Telegram, nor is an answer (it isn't on the item's card either)
-        // (/answer's words neither, where the log hasn't them: answerShown)
+        // (/answer's words neither, where the log hasn't them: answerShown; nor those behind a slip: slipWord)
         if (c.cfg.desk.echo and words != .answers and !butler.anyTokenLike(text)) {
-            c.deskEcho(a, conv, if (c.behindAnswer(a, text)) |rest| std.fmt.allocPrint(a, "/answer {s}", .{c.answerShown(a, conv, rest)}) catch "/answer" else text);
+            c.deskEcho(a, conv, if (c.behindAnswer(a, text)) |rest| std.fmt.allocPrint(a, "/answer {s}", .{c.answerShown(a, conv, rest)}) catch "/answer" else c.withoutSecret(a, text));
         }
         // (only a command can be a control's: anything else is the owner's words whatever the page says)
         const control = (jv.boolean(jv.get(v, "control")) orelse false) and text[0] == '/';
@@ -63709,6 +63767,90 @@ test "a_number_behind_answer_may_be_the_secret_a_question_waits_for_and_stands_n
     waitIdle(f.core);
     for (parts) |x| try expectNot(try f.e.request(1), x);
     try noneHas(&f, 0, &parts);
+}
+
+test "a_slip_in_a_commands_name_stands_without_its_words_while_a_question_for_a_secret_waits" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.setBot("housebot", false);
+    const unknown = "Unknown command. Send /help for the list.";
+    // no such question waits: all as it was typed
+    try t.expectEqual(1, try openQuestion(&f, "main", "Which size?"));
+    try deskSends(&f, "main", "/anser 1 wide");
+    outDone(&f);
+    try expectHas(try deskSays(&f, "main"), "you: /anser 1 wide\nharness: " ++ unknown ++ "\n");
+    try t.expectEqual(1, f.rec.count("You, on the desk: /anser 1 wide"));
+    try expectHas(try logText(&f), "\"command\":\"/anser\",\"args\":\"1 wide\"");
+    // one waits, in another conversation too
+    try addTopic(&f, "house-search", 5012);
+    try t.expectEqual(2, try openQuestion(&f, "house-search", "What is the login code?"));
+    try t.expect(f.core.inbox.find(2).?.asksSecret());
+    const from = f.core.desk_feed.last();
+    const slips = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "/anser 48213590", "/anser", "/anser" },
+        .{ "/Anser 2 48213590", "/Anser", "/anser" },
+        .{ "/ answer 48213590", "/", "/" },
+        .{ "/anser\n482 13590", "/anser", "/anser" },
+        .{ "/anser48213590", "/anser", "/anser" },
+        .{ "/48213590", "/", "/" },
+        .{ "/anser\u{a0}wordsX", "/anser", "/anser" },
+        .{ "/aswer wordsX", "/aswer", "/aswer" },
+        .{ "/help@otherbot wordsX", "/help", "/help" },
+    };
+    var said: std.ArrayList(u8) = .empty;
+    for (slips) |x| {
+        try deskSends(&f, "main", x[0]);
+        try f.core.handleTextIn("main", x[0]);
+        for (0..2) |_| try said.print(a, "you: {s} (withheld)\nharness: {s}\n", .{ x[1], unknown });
+    }
+    outDone(&f);
+    try expectHas(try deskSays(&f, "main"), said.items);
+    for (slips) |x| {
+        try t.expect(f.rec.count(try std.fmt.allocPrint(a, "You, on the desk: {s} (withheld)", .{x[1]})) > 0);
+        try expectHas(try logText(&f), try std.fmt.allocPrint(a, "\"command\":\"{s}\",\"args\":\"(withheld)\"", .{x[2]}));
+    }
+    const parts = [_][]const u8{ "48213590", "482 13590", "wordsX" };
+    try noneHas(&f, from, &parts);
+    // nothing behind the word: nothing to withhold
+    try deskSends(&f, "main", "/anser");
+    // a command, one's other name and one in capitals stay as they are,
+    // and so does a message
+    const whole = [_][]const u8{ "/goal pausse 7", "/goals pausse 7", "/Person Nobody 7", "/PAIR 7", "/pair 7", "/LIVE stop" };
+    for (whole) |x| try deskSends(&f, "main", x);
+    try deskSends(&f, "main", "/Person@housebot Nobody 7");
+    try deskSends(&f, "main", "anser / 7");
+    outDone(&f);
+    const says = try deskSays(&f, "main");
+    try expectHas(says, "you: /anser\nharness: " ++ unknown ++ "\n");
+    for (whole) |x| {
+        try expectHas(says, try std.fmt.allocPrint(a, "you: {s}\nharness: ", .{x}));
+        try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "You, on the desk: {s}", .{x})));
+        const w = util.splitWord(x);
+        try expectHas(try logText(&f), try std.fmt.allocPrint(a, "\"command\":\"{s}\",\"args\":\"{s}\"", .{ try std.ascii.allocLowerString(a, w.word), w.rest }));
+    }
+    try expectHas(says, "you: /Person@housebot Nobody 7\nharness: ");
+    try expectHas(says, "you: anser / 7\n");
+    // after a restart the same, in what /history says of the log too
+    try restart(&f);
+    try deskSends(&f, "main", "/history");
+    outDone(&f);
+    try noneHas(&f, 0, &parts);
+}
+
+test "every_command_the_help_names_is_known_as_one" {
+    var words = std.mem.tokenizeAny(u8, Core.help_text, " \n:;,.()[]\"'|");
+    var n: usize = 0;
+    while (words.next()) |x| {
+        if (x[0] != '/' or x.len < 2) continue;
+        errdefer std.debug.print("not known: {s}\n", .{x});
+        try t.expect(Core.isCommand(x));
+        n += 1;
+    }
+    try t.expect(n > 50);
+    try t.expect(Core.isCommand("/meds") and Core.isCommand("/pair") and Core.isCommand("/live"));
+    try t.expect(!Core.isCommand("/anser") and !Core.isCommand("/") and !Core.isCommand("help"));
 }
 
 /// None of `words` is in main's chat, what the desk's pages were told since
