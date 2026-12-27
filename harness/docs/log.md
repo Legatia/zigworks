@@ -75,9 +75,9 @@ saved or removed is a line of kind `agent`: `saved` (`name`, `by`,
 items are lines of kind `inbox`, each with the `item` and its `title`:
 `open` (`type`, `conversation`, `rid`), `shown`, `answered` (`key`, `via`,
 `answer` in words, as "allowed once" or "denied with your reason", and the
-size of a text typed for it, but `null` for a password or a code), `expired`, `void`, `withdrawn`, `done` (one
-that closes with a message of which only the first part arrived has `rest`,
-as a post does); and
+size of a text typed for it, but `null` for a password or a code), `expired`,
+`void`, `withdrawn`, `done` (one that closes with a message of which only the
+first part arrived has `rest`, as a post does); and
 `remind`; gate lines name the item ("allowed once by the owner
 (item 41)"). Triggers are lines of kind `trigger` (`name`, `event`):
 `poll` (status, bytes, new, queued, why), `check` (events, yes, tokens),
