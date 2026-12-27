@@ -825,6 +825,10 @@ under `harness-vVERSION`.
   "Workflow told" and "Held before, sent" with "no" further on in the line. A
   message whose file didn't arrive is "Sent without its file", not "Failed",
   and one that arrived with some of them "Sent with 1 of 3 files".
+- A desk or an app that stayed open while harness was updated says "harness was
+  updated." with "Reload" beside it, which keeps what is typed in the desk's
+  message field. It went on with the old page and said nothing. The floating
+  window loads its new page by itself when nothing in it is open.
 - A long message whose first part arrived and whose rest did not is "Sent in
   part" in the Log, and the desk says under it "Only the first part is
   delivered to Telegram yet.". Both said it wasn't delivered. Only the rest is

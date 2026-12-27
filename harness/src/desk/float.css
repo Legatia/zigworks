@@ -135,6 +135,9 @@ body[data-state="lost"] .state { color: var(--bad); }
    target; the window is still dragged by what is around it. */
 .line.live { display: block; overflow: visible; }
 .line .link { display: block; min-height: 44px; margin: -8px 0 -16px; padding: 8px 0 16px; border: 0; background: none; color: var(--cyan); text-align: left; overflow-wrap: anywhere; }
+/* harness was replaced: the sentence, and "Reload" beside it or under it */
+.line.upd { display: block; -webkit-line-clamp: none; line-clamp: none; overflow: visible; }
+.line.upd .link { display: inline-block; min-width: 44px; }
 .line .link span { text-decoration: underline; text-underline-offset: 3px; }
 .line .link:focus-visible { outline: none; }
 .line .link:focus-visible span { outline: 2px solid var(--cyan); outline-offset: 2px; }

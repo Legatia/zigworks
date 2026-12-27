@@ -27,6 +27,8 @@ function node(doc, tag) {
     tagName: String(tag || 'div').toUpperCase(), className: '', children: [], parentNode: null, attrs: {}, listeners: {},
     hidden: false, disabled: false, value: '', open: false, text: '',
     style: { setProperty(k, v) { this[k] = v; } }, scrollTop: 0, offsetHeight: 0, getBoundingClientRect() { return doc.placeOf ? doc.placeOf(this) : doc.place; },
+    get firstChild() { return this.children[0] || null; },
+    get lastChild() { return this.children[this.children.length - 1] || null; },
     get textContent() { return this.text + this.children.map((c) => c.textContent).join(''); },
     set textContent(v) { for (const c of this.children) c.parentNode = null; this.children = []; this.text = String(v); },
     classList: {
@@ -82,7 +84,8 @@ function node(doc, tag) {
 // `search`: the page's address after its "?". `more`: what else the script
 // finds (`window`, `sessionStorage`), `frame`, the app in the bar's page,
 // `code`, the script itself where it is no file of its own, and `ready(p)`,
-// what is on the page before the script runs.
+// what is on the page before the script runs. (`p.serves`: the version of its
+// files harness says it has, in the head of every answer.)
 function page(file, hidden = false, answer = () => ({ items: [] }), search = '', { code = '', frame = null, ready = null, ...more } = {}) {
   const p = { fetched: [], posted: [], timers: [], timeouts: [], frames: [], asked: 0, drawn: [], still: false, listeners: {}, hidden, answer, held: false, waiting: [] };
   p.draw = (f) => { p.drawn.push(f); try { f.fn(); } finally { p.drawn.pop(); } };
@@ -145,7 +148,7 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     const status = got && got.status ? got.status : 200;
     // (a plain line, as harness sends one, isn't JSON)
     const body = got && got.status ? got.body : got, text = typeof body === 'string' ? body : JSON.stringify(body);
-    return Promise.resolve({ never: !!(got && got.never), ok: status >= 200 && status < 300, status, json: () => Promise.resolve(JSON.parse(text)), text: () => Promise.resolve(text) });
+    return Promise.resolve({ never: !!(got && got.never), headers: { get: (k) => (k === 'x-harness-built' && p.serves) || null }, ok: status >= 200 && status < 300, status, json: () => Promise.resolve(JSON.parse(text)), text: () => Promise.resolve(text) });
   };
   const ctx = {
     document,
@@ -1715,6 +1718,65 @@ await check('shell.js: signed out, the app is told so; signed in again elsewhere
     p.fetched.length = 0;
     await p.poll();
     eq(p.fetched[0], '/s/two/api/inbox', name + ', and it goes on with the new link:');
+  }
+});
+
+// an app's page as harness serves it: with the version of harness's files it was served (`built`)
+const servedPage = async (built, attrs) => {
+  const p = await appPage(frameOf(attrs), null, { ready: (q) => { q.serves = 'one'; q.document.currentScript = { getAttribute: (k) => (k === 'data-built' ? built : null) }; } });
+  const read = p.answer;
+  p.version = 3;
+  p.answer = (url, opts) => (url.startsWith('/shell/api/app/') ? { version: p.version } : read(url, opts));
+  return p;
+};
+await check('shell.js: harness replaced while the page is open is said once, over an app\'s new version, and "Reload" waits half a second', async () => {
+  const notes = { 'data-app': 'notes', 'data-version': '3' };
+  for (const [attrs, name] of [[notes, 'an owner\'s app'], [{}, 'Log']]) {
+    const p = await servedPage('one', attrs);
+    await p.poll();
+    await p.poll();
+    await p.poll();
+    eq(p.newer(), '', name + ', the same version:');
+    p.serves = 'two';
+    await p.poll();
+    eq(p.newer(), 'harness was updated.Reload', name + ', another one:');
+    const line = p.el('header').querySelector('.newer'), n = p.fetched.length;
+    p.version = 4;
+    await p.poll();
+    await p.poll();
+    eq(p.newer() + ' ' + p.el('header').querySelectorAll('.newer').length + ' ' + (p.el('header').querySelector('.newer') === line), 'harness was updated.Reload 1 true', name + ', once:');
+    eq(p.fetched.slice(n).join(' '), '/shell/api/inbox /shell/api/inbox', name + ', nothing is asked for it:');
+    eq(!!p.reloaded, false, name + ', the page is never loaded anew by itself:');
+  }
+  const p = await servedPage('one', notes);
+  p.version = 4;
+  await p.poll();
+  eq(p.newer(), 'This app has a new version.Reload', 'the app\'s new version:');
+  p.serves = 'two';
+  await p.poll();
+  eq(p.newer() + ' ' + p.el('header').querySelectorAll('.newer').length, 'harness was updated.Reload 1', 'harness\'s own in its place:');
+  const q = await servedPage('one', notes);
+  q.serves = 'two';
+  await q.poll();
+  const again = q.el('header').querySelector('.newer').querySelector('button');
+  again.click();
+  eq(!!q.reloaded, false, 'a press as it comes:');
+  q.press(again);
+  eq(!!q.reloaded, true, 'and after half a second:');
+  // a page, or a harness, that names no version
+  const none = await servedPage('', notes), old = await servedPage('one', notes);
+  none.serves = 'two';
+  old.serves = '';
+  await none.poll();
+  await old.poll();
+  eq(none.newer() + old.newer(), '', 'no version, nothing to say:');
+  // stopped and started again as another build: signed in again, the page says why it is to be loaded anew
+  for (const attrs of [notes, {}]) {
+    const w = await servedPage('one', attrs);
+    restarted(w, { session: 'new' });
+    w.serves = 'two';
+    await w.poll();
+    eq(w.newer(), 'harness was updated.Reload', 'a new start with other files:');
   }
 });
 

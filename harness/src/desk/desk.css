@@ -196,6 +196,11 @@ button:disabled, button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 .top.lost .facts > span { display: none; }
 /* (with "Stop session" beside them they keep their room: it stays where it is) */
 @media (min-width: 1181px) { .top.lost.live-on .facts > span:not([hidden]) { display: inline; visibility: hidden; } }
+/* harness was updated while the page was open: the same place, with "Reload"
+   beside the words. In a narrow window the facts and the mark make room. */
+.updated-note { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 12px; font-size: 13px; line-height: 17px; }
+.updated-note p { min-width: 0; margin: 0; }
+.updated-note .btn { flex: none; }
 /* A live session on a desktop: what it is on, the last action, Stop session.
    In the bar's free middle: a line each, cut short when long (whole in its
    tip), and the button at the same place whatever they say. While it is
@@ -1069,7 +1074,7 @@ label.block { display: block; margin: 2px 0 6px; }
   :root[data-avatar="small"] .main { max-height: max(calc(140px + var(--chat-least)), calc(100vh - var(--above, 53px))); }
 }
 @media (max-width: 1180px) {
-  .top.live-on .facts > span:not([hidden]) { display: none; }
+  .top:is(.live-on, .updated) .facts > span:not([hidden]) { display: none; }
 }
 @media (max-width: 760px) {
   .live-lead { display: none; }
@@ -1082,7 +1087,7 @@ label.block { display: block; margin: 2px 0 6px; }
   /* (where the mark's second word has no room it is on a line that isn't shown) */
   .brand .mark { display: flex; flex-wrap: wrap; column-gap: 0.45em; height: 20px; line-height: 20px; overflow: hidden; }
   /* (from sight only: the mark is the page's main heading, which a screen reader still needs) */
-  .top.lost .brand, .top.live-on .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .top:is(.lost, .live-on, .updated) .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   /* a live session: the app and until when, and whether it is paused or a dry run under them (a long app name gives way, the time never). With harness not answering, what came of a press on its Stop is there in place of both */
   .live-what, .live-how { display: block; }
   .live-desk, .live-dot { display: none; }
@@ -1103,7 +1108,8 @@ label.block { display: block; margin: 2px 0 6px; }
   .top.live-on { column-gap: 4px; }
   /* (with a live session or without: one that begins moves no button) */
   .facts { gap: 0; }
-  #liveStop { padding: 0 6px; }
+  #liveStop, .updated-note .btn { padding: 0 6px; }
+  .updated-note { column-gap: 8px; }
   /* "Stop" would leave the field room for one word: the buttons always go under it, so none of them coming or going moves it */
   .compose { flex-wrap: wrap; justify-content: flex-end; }
   .compose .field { flex: 1 0 100%; }

@@ -49,6 +49,16 @@ harness ends every session, and the app enters again on its own. Nothing
 reusable is written to disk. Without a session every address of the desk
 says "Signed out. Open the desk from the Gweyn Harness app."
 
+**After an update.** The pages are in the program, so a page that stayed
+open over an update, or over a new build, runs the scripts of before. Once it
+is signed in again the bar says "harness was updated." with "Reload" beside
+it; nothing is loaded anew without you. "Reload" keeps the open conversation,
+the words typed in every conversation, under an item and in "Your own words"
+of Settings, and messages on their way; it doesn't keep the open Settings
+dialog, a photo being fitted or what stands in a connector's form. While a
+live session runs, or harness isn't answering, the bar says that first. When
+the desk app signs in again it loads the desk anew by itself.
+
 A limit: a program running as you on this computer could read the code
 file within its 60 s, or talk to harness the way the app does. That's the
 same as for any local app. harness's own commands run sandboxed when
@@ -578,6 +588,12 @@ For the desk apps (harness's side, on the app server's port):
   lost session answers 401 `{"error":"signed out"}`; a page of the desk's
   asked for without one is 401 "Signed out", and what a page loads gets
   that page's sentence as plain text.
+- Every answer of `/desk/api/` but the 401 names in `x-harness-built` the
+  version of the pages harness serves: 16 characters made at the start from
+  the names and bytes of the page files in the program, so two builds of one
+  release differ. `/desk` and `/desk/float` have the version they were served
+  with in `<meta name="built">`, and an app's page in `data-built` of its
+  `shell.js`. A page that finds the two differ says "harness was updated.".
 - `POST answer` names the item by its number and its `created`. Another
   item can have the number when harness was started on an empty or restored
   folder while a page stayed open: such an answer is for no item
