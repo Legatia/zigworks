@@ -467,11 +467,17 @@ test "a_process_is_known_by_its_number_and_its_start" {
     try t.expect(one == .here);
     try t.expectEqual(@as(i64, c.pid), one.here.group);
     try t.expect(one.here.start.len > 0);
-    // the same at the next look, another process' own
+    // the same at the next look, a later process' another (Linux counts in
+    // steps of 10 ms: this one's own may be the child's)
     try t.expectEqualStrings(one.here.start, look(t.io, a, c.pid).here.start);
-    const own = look(t.io, a, pidNumber());
-    try t.expect(own == .here);
-    try t.expect(!std.mem.eql(u8, own.here.start, one.here.start));
+    try t.expect(look(t.io, a, pidNumber()) == .here);
+    try t.io.sleep(.fromMilliseconds(50), .awake);
+    var later: Child = undefined;
+    try later.start(f.root, "exec sleep 30");
+    defer later.stop();
+    const two = look(t.io, a, later.pid);
+    try t.expect(two == .here);
+    try t.expect(!std.mem.eql(u8, two.here.start, one.here.start));
     try t.expect(bootOf(t.io, a).len > 0);
     try t.expectEqualStrings(bootOf(t.io, a), bootOf(t.io, a));
     try t.expect(look(t.io, a, 2_000_000_000) == .none);
