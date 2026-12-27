@@ -85,6 +85,15 @@ pub const List = struct {
         var s = try scrub.Scrubber.init(arena.allocator(), try l.snapshot(arena.allocator()));
         return s.scrubAlloc(gpa, text);
     }
+
+    /// Where the value that lies over byte `at` of `text` begins; `at` when
+    /// none does.
+    pub fn startAt(l: *List, gpa: std.mem.Allocator, text: []const u8, at: usize) !usize {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const s = try scrub.Scrubber.init(arena.allocator(), try l.snapshot(arena.allocator()));
+        return s.startAt(text, at);
+    }
 };
 
 const t = std.testing;

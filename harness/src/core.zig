@@ -11421,7 +11421,8 @@ pub const Core = struct {
                 .to = p.to,
                 .text = text,
                 .sent = went,
-                .rest = if (restOfSent(went)) |x| restOf(a, went, went.len - x.len, if (md) |m| m.ents else &.{}, filled.items) catch x else "",
+                .ents = if (md) |m| m.ents else &.{},
+                .filled = filled.items,
                 .own = if (own.len < body.len) text.len - body.len + own.len else 0,
                 .links = if (sc) |x| x.links else &.{},
                 .keep = if (sc) |x| x.keep else null,
@@ -12681,10 +12682,11 @@ pub const Core = struct {
     const Undelivered = struct {
         to: []const u8,
         text: []const u8,
-        /// The text as it was sent, where that isn't `text`, and its end
-        /// that did not arrive, as it is to be sent again (`restOfSent`).
+        /// The text as it was sent, where that isn't `text`, with its
+        /// entities and the apps' links filled in.
         sent: ?[]const u8 = null,
-        rest: []const u8 = "",
+        ents: []const topics_mod.Entity = &.{},
+        filled: []const Filled = &.{},
         /// How much of it the agent wrote (`inbox.Post.own`).
         own: usize = 0,
         links: []const []const u8 = &.{},
@@ -12708,8 +12710,7 @@ pub const Core = struct {
         const a = arena.allocator();
         const text = c.masks.scrubAlloc(a, d.text) catch return 0;
         const head = c.masks.scrubAlloc(a, d.text[0..d.own]) catch return 0;
-        // of one that broke off its end alone goes again; all of it, where
-        // it broke off within what is masked
+        // of one that broke off its end alone goes again
         const rest = c.maskedRest(a, d) catch "";
         if (rest.len == 0) broke_off = .{};
         // (the item's own message below is another one)
@@ -12759,12 +12760,13 @@ pub const Core = struct {
         return id;
     }
 
-    /// What of `d` is still to arrive, masked as what is kept is; "": all.
+    /// What of `d` is still to arrive, masked as what is kept is (a value
+    /// that was cut goes whole, as its name); "": all.
     fn maskedRest(c: *Core, a: std.mem.Allocator, d: Undelivered) ![]const u8 {
         const sent = d.sent orelse d.text;
         const end = restOfSent(sent) orelse return "";
-        if (!std.mem.endsWith(u8, try c.masks.scrubAlloc(a, sent), try c.masks.scrubAlloc(a, end))) return "";
-        return c.masks.scrubAlloc(a, if (d.rest.len > 0) d.rest else end);
+        const from = try c.masks.startAt(a, sent, sent.len - end.len);
+        return c.masks.scrubAlloc(a, try restOf(a, sent, from, d.ents, d.filled));
     }
 
     /// Sends the post item `id` keeps to its channel: of one that arrived
@@ -60749,6 +60751,41 @@ test "the_rest_of_a_post_keeps_its_links_addresses" {
     f.core.resendItem(1);
     const url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/s/{s}/notes", .{ s.port, &s.shell_token });
     try t.expectEqualStrings(try std.fmt.allocPrint(a, "{s}" ++ rest, .{ first, url }), try f.rec.wentIn(a, "main"));
+}
+
+test "a_secret_in_the_rest_of_a_post_is_kept_masked" {
+    const secret = "hunter2-is-the-word";
+    // in the rest; over the end of what arrived
+    for ([_]usize{ 5000, 4096 - 11 }) |at| {
+        var f: Fix = undefined;
+        try f.init("", "", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        try f.core.masks.add("word", secret);
+        const said = try a.alloc(u8, 9000);
+        for (said, 0..) |*c, i| c.* = 'a' + @as(u8, @intCast(i % 23));
+        @memcpy(said[at..][0..secret.len], secret);
+        try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":{f}}}],\"stop_reason\":\"end_turn\"}}", .{std.json.fmt(said, .{})}));
+        f.rec.setArrive(1);
+        f.core.chatTurn("the word?");
+        try t.expectEqualStrings(said[0..4096], try f.rec.wentIn(a, "main"));
+        // one that was cut goes whole, as its name
+        const rest = try std.fmt.allocPrint(a, "{s}[secret:word]{s}", .{ said[4096..@max(at, 4096)], said[at + secret.len ..] });
+        try t.expectEqualStrings(rest, f.core.inbox.find(1).?.post.?.rest);
+        // nothing of it is on the disk, nor what of it had not arrived
+        for ([_][]const u8{ try inboxFile(&f), try logText(&f) }) |x|
+            for ([_][]const u8{ secret, secret[0..11], secret[11..] }) |y| try t.expect(std.mem.indexOf(u8, x, y) == null);
+        // the chat and the item say the same, after a restart too
+        const part = "Only the first part is delivered to Telegram yet.";
+        for (0..2) |n| {
+            if (n > 0) try restart(&f);
+            try expectHas(try deskNotes(&f, "main"), part);
+            try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"note\":\"" ++ part ++ "\"");
+        }
+        f.rec.setArrive(null);
+        f.core.resendItem(1);
+        try expectHas(try f.rec.wentIn(a, "main"), rest);
+    }
 }
 
 test "a_notice_that_arrived_in_part_is_finished" {
