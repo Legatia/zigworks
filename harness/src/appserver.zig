@@ -3748,6 +3748,94 @@ test "fit_files_are_judged_as_they_are_served" {
     try t.expect(!fitFilesThere(t.io, a, dirs));
 }
 
+// The parts of the desk page that hold a press or an Enter back until the
+// owner can have seen what it does, one by one: none of them goes unnoticed.
+test "desk_a_press_or_an_enter_does_only_what_stood_there_long_enough" {
+    const js = deskFile("desk.js").?;
+    // K18-3 and its approvals: what the line over the message field hasn't
+    // named long enough takes no Enter, and the words stay where they are
+    try expectHas(js, "  const to = namedBy(text);\n  if (lineDue(text, to)) return;\n  fieldHead = \"\";");
+    try expectHas(js, "  if (!back && lineNow.hold && tooSoon(lineNow.at)) return true;\n  if (to) return pressAt() < lineNow.at;");
+    try expectHas(js, "  if (!meant.it || meant.it.secret || meant.it.conversation !== S.conv) return false;\n  if (meant.read) return true;");
+    try expectHas(js, "  return openItems().some((box) => keyOf(box.it) === meant.key && (fresh ? inView(box).some((t) => t.first || t.line || t.end) : inView(box).every((t) => t.first && t.end)));");
+    // its time counts from its first frame: of a new approval, and of the
+    // change when what it named has closed
+    try expectHas(js, "  Object.assign(line, { hold, at: Infinity });\n  requestAnimationFrame(() => {\n    line.at = Date.now();\n  });");
+    try expectHas(js, "  const now = still ? again.key : n > 0 ? denied.key : meant.read ? meant.key : \"\";\n  const does = said || now === lineNow.does ? now : \"\";");
+    try expectHas(js, "  if (same && does === lineNow.does && S.conv === lineNow.conv) return;\n  const turns = !!lineNow.does && does !== lineNow.does && S.conv === lineNow.conv;");
+    try expectHas(js, "  lineNow = { does, conv: S.conv };\n  lineAnew(turns || (n > 0 && Date.now() - denied.at < 500));");
+    try expectHas(js, "    // (its line went with these words: the next ones are held by none)\n    lineNow = { does: \"\", conv: S.conv, hold: false, at: 0 };");
+    try expectHas(js, "  if (all ? lineNow.does : lineNow.hold && Date.now() - lineNow.at < 500) lineAnew(true);");
+    // D18-3: words that came back go where the line says, once it has said so
+    // for half a second
+    try expectHas(js, "const lineStood = () => !!turned.key && !tooSoon(turned.at);");
+    try expectHas(js, "  if (again && !lineStood()) return again;");
+    try expectHas(js, "    turned = { key, read: !!key, at: Infinity };\n    if (key) meantShown(turned);\n  } else if (lineStood()) resend = null;");
+    // D18-1: every way the open questions can lie has its sentence
+    try expectHas(js, "  else if (asks.length > 1) said = \"This answers none of the open questions. Answer each on its card.\";");
+    try expectHas(js, "  else if (meant.it && meant.it.secret) said = \"This doesn't answer the open question. Answer it on its card.\";");
+    try expectHas(js, "(asks.some((it) => it.secret) ? \" A password or code goes on its card.\" : \"\");");
+    // R18-10: the browser keeps, corrects and capitalises nothing of a secret
+    try expectHas(js, "    if (it.secret) for (const [k, v] of Object.entries({ autocomplete: \"off\", spellcheck: \"false\", autocapitalize: \"off\" })) input.setAttribute(k, v);");
+    // the dots of an answer whose reply was lost go once facts asked for after
+    // that say that harness hasn't got it
+    try expectHas(js, "  for (const i of document.querySelectorAll(\".item:not(.sent):not(.gone) .answer input.withheld\")) if (asked >= i.known) i.classList.remove(\"withheld\");");
+    try expectHas(js, "  answersOver(asked);\n  withheldOver(asked);");
+    // N5: the number behind /answer is read as harness reads it
+    try expectHas(js, "  const id = /^\\+?\\d[\\d_]*$/.test(first) ? Number(first.replace(/\\D/g, \"\")) : null;");
+    // K18-2: an item that goes leaves the one being read where it is
+    try expectHas(js, "  settled(() => keepRead(list, () => {");
+    try expectHas(js, "  const were = (v.far > 0 && !gliding() ? [...list.querySelectorAll(\".item\")] : []).map((box) => {");
+    try expectHas(js, "  change();\n  const boxes = [...list.querySelectorAll(\".item\")];");
+    try expectHas(js, "  const read = were.filter((w) => w.now && w.seen > 0 && (w.on || w.whole || w.seen > most)).sort((a, b) => b.on - a.on || b.seen - a.seen)[0];");
+    try expectHas(js, "  const to = read || (most > 0 && were.slice(gone).find((w) => w.now));\n  if (!to) return;");
+    try expectHas(js, "  const by = read ? top - read.top : Math.min(0, top - v.from);");
+    try expectHas(js, "    v.by ? (v.by.scrollTop += by) : window.scrollBy(0, by);");
+    try expectHas(js, "    box.style.overflowAnchor = \"none\";");
+    try expectHas(js, "  readKept = { box: to.now, read: !!read };");
+    // S2: after an answer the pointer rests on what the page scrolls under it, or
+    // has gone on, and then the next key brings the item into view first
+    try expectHas(js, "  rested = { it: box && box.it, at: pointerAt, gone: false };");
+    try expectHas(js, "  const gone = rested.gone && !!rested.it && keyOf(rested.it) === keyOf(box.it);");
+    try expectHas(js, "  aside = \"\";\n  if (!its) return;\n  const top = box.getBoundingClientRect().top;\n  intoView(box);");
+    // DR-1: an "Undo" that asks and was moved takes no press for half a second
+    try expectHas(js, "    // on its way before the question was there, or was where it is now\n    shoved();\n    if (tooSoon(b.settledAt)) return;");
+    try expectHas(js, "    if (!armed || !b.isConnected) return;\n    shoved();\n    requestAnimationFrame(watch);");
+    // and a press on its way to answers that have gone does nothing to what
+    // lies there now: for half a second, along with what the owner scrolls, and
+    // until that press is over
+    try expectHas(js, "  holdPlaces(stoodAt.filter(([r, x]) => x && (!r.isConnected || shifted(was.get(r), seenAt(r)))).map(([, x]) => x));");
+    try expectHas(js, "  for (const x of places) x.far = x.far.map((far, i) => far + by[i]);");
+    try expectHas(js, "  for (const x of more) places.push(Object.assign(x, { far, at: Infinity }));\n  requestAnimationFrame(() => {\n    for (const x of more) x.at = Date.now();\n  });");
+    try expectHas(js, "function strays(e) {\n  const on = e.target.closest?.(CONTROLS);");
+    try expectHas(js, "  if (!on || on.closest(\".choices, .actions, dialog\")) return false;");
+    try expectHas(js, "    return Date.now() - x.at < 500 && e.clientX >= x.left && e.clientX <= x.right && e.clientY >= x.top - up && e.clientY <= x.foot - up;");
+    try expectHas(js, "for (const on of [\"pointerdown\", \"pointerup\", \"pointercancel\", \"mousedown\", \"click\"]) addEventListener(on, (e) => {\n  if (on === \"pointerdown\" && !e.button) straying = strays(e) ? { id: e.pointerId, up: Infinity } : null;");
+    try expectHas(js, "    if (e.pointerId === straying.id) straying.up = e.timeStamp;");
+    try expectHas(js, "  if (e.timeStamp - straying.up > 500) return void (straying = null);\n  if (on !== \"pointerdown\") e.preventDefault();\n  e.stopPropagation();\n  if (on === \"click\" && e.pointerId === straying.id) straying = null;\n}, true);");
+    // D18-2: a message's own button that gives way leaves the focus on the message
+    try expectHas(js, "      const own = (old === active && old.matches(\".msg\")) || (at >= 0 && !!old.of && !made.of && !!active.closest(\".choices\"));\n      if (own) refocus = { made };");
+    try expectHas(js, "    if (to === refocus.made) to.tabIndex = -1;");
+    // R18-4: what came of a press comes into view
+    try expectHas(js, "function outcomeShown(what) {\n  const log = $(\"log\");");
+    try expectHas(js, "    log.scrollTop += off(l.top + 16, Math.min(l.top + logRoom(), l.bottom - 16));");
+    try expectHas(js, "    window.scrollBy(0, off(v.top + 8, v.foot - 8));\n  }, true);");
+    try expectHas(js, "      if (seen && msgRow(m.id)) outcomeShown(saidOf(msgRow(m.id)));");
+    try expectHas(js, "  if (seen) outcomeShown(saidOf(row()));");
+    try expectHas(js, "  for (const [m, was] of came) outcomeShown(wordsNew(msgRow(m.id), m, was));");
+    // S18-1, S18-2: a list of Settings drawn anew stays under what the owner
+    // is at over it
+    try expectHas(js, "  const at = overList(list);\n  const stood = pane.scrollTop;");
+    try expectHas(js, "    pane.scrollTop = stood;\n    pane.scrollTop += at.getBoundingClientRect().top - was;");
+    try expectHas(js, "  if (its.contains(bubbleOf)) return bubbleOf;\n  return its.contains(at) && !list.contains(at) && at.getClientRects().length && !outOfView(at) ? at : null;");
+    // b9: a layout told of a second time changes nothing
+    try expectHas(js, "  if (e.matches === wasNarrow) return;");
+    // the card under the edge keeps its place, and is brought into view when a
+    // new size has put it out of view
+    try expectHas(js, "&& midSeen(a) && !reading(a) && !(a.matches(\".item\") && topOf(a) < sideView().top);");
+    try expectHas(js, "  const was = s.at !== null && s.size === windowSize();");
+}
+
 test "desk_assets_never_leave_their_places" {
     var f: Fix = undefined;
     try f.init();
