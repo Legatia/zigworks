@@ -220,21 +220,22 @@ header .newer.in { justify-content: flex-end; }
 #bar .item.worded .answer button:focus-visible { outline-color: var(--on-accent); outline-offset: -4px; }
 #bar .item.worded .answer button:focus-visible, #bar .item.worded .answer button.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
 /* an answer on its way: the pressed button keeps its strength and gets a
-   frame, the rest of the row is off (by aria-disabled: the focus stays) */
-#bar .choices button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
+   frame, the rest of the row is off (by aria-disabled: the focus stays).
+   One too far down in the list to take a press looks the same (.far) */
+#bar .choices button[aria-disabled="true"], #bar .choices button.far { cursor: default; opacity: 0.5; }
 #bar .choices button.pressed { opacity: 1; --focus-edge: var(--fg); --focus-w: 2px; }
 /* The keyboard's ring on an answer that is off or held isn't dimmed: its
    words alone are, and a lit one's fill, by as much as the whole button is
    without the ring. (A web view without color-mix or :has dims all of it.) */
 @supports (color: color-mix(in srgb, red 50%, transparent)) and selector(:has(a)) {
-  #bar .choices button[aria-disabled="true"]:focus-visible:not(.pressed) { opacity: 1; color: color-mix(in srgb, var(--fg) 50%, transparent); }
+  #bar .choices button:is([aria-disabled="true"], .far):focus-visible:not(.pressed) { opacity: 1; color: color-mix(in srgb, var(--fg) 50%, transparent); }
   #bar.settling .choices:has(:focus-visible), #bar .choices.held:has(:focus-visible) { opacity: 1; }
   #bar.settling .choices:has(:focus-visible) button, #bar .choices.held:has(:focus-visible) button { opacity: 0.55; }
   #bar.settling .choices button:focus-visible:not(.pressed), #bar .choices.held button:focus-visible:not(.pressed) { opacity: 1; color: color-mix(in srgb, var(--fg) 55%, transparent); }
-  #bar .item.worded .answer button[aria-disabled="true"]:focus-visible:not(.pressed) { --focus-edge: var(--accent); --focus-in: 0px; --lit: var(--need); --on: var(--panel-2); background: color-mix(in srgb, var(--lit) 50%, var(--on)); color: color-mix(in srgb, var(--on-accent) 50%, var(--on)); }
-  #bar .item.urgent.worded .answer button[aria-disabled="true"]:focus-visible { --lit: var(--alert); --on: var(--urgent-bg); }
+  #bar .item.worded .answer button:is([aria-disabled="true"], .far):focus-visible:not(.pressed) { --focus-edge: var(--accent); --focus-in: 0px; --lit: var(--need); --on: var(--panel-2); background: color-mix(in srgb, var(--lit) 50%, var(--on)); color: color-mix(in srgb, var(--on-accent) 50%, var(--on)); }
+  #bar .item.urgent.worded .answer button:is([aria-disabled="true"], .far):focus-visible { --lit: var(--alert); --on: var(--urgent-bg); }
 }
-#bar .choices button:not([aria-disabled="true"]):active { transform: scale(0.97); }
+#bar .choices button:not([aria-disabled="true"], .far):active { transform: scale(0.97); }
 
 /* "Show all" and "Dismiss": the desk's link, in a 44 px
    target that reaches over the lines beside it; the keyboard's ring is
@@ -279,6 +280,15 @@ iframe { flex: 1; width: 100%; border: 0; }
 .under > iframe:focus-visible { outline: none; }
 /* (in a low window it gets what the header and the strip at the foot leave) */
 .under > iframe { min-height: 0; }
+/* harness's own app is in view from its first word on (shell.js: hear),
+   and should no script be there to hear it, after a while all the same; what
+   stands in its place until then, or when it didn't load */
+.under > iframe:not([data-app]):not(.spoke) { animation: late 0s 15s backwards; }
+@keyframes late { from { opacity: 0; } }
+.under > iframe.off { visibility: hidden; }
+.unloaded { position: absolute; z-index: 1; inset: 0; padding: 16px; background: var(--bg); color: var(--soft); }
+.unloaded p { margin: 0; overflow-wrap: anywhere; }
+.unloaded button { min-width: 44px; min-height: 44px; margin-left: -8px; padding: 0 8px 1px; border: 0; background: none; color: var(--fg); font: 500 13px var(--display); letter-spacing: 0.02em; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 main.arrived:focus-visible { outline: none; }
 /* with the list open: a clear layer over the app, so that a press there is
    the owner's for certain (shell.js: layer) */
@@ -333,9 +343,9 @@ main.review iframe { min-height: 480px; border: 1px solid var(--line); }
   header .needs[aria-expanded="true"]:hover { background: var(--hover); }
   /* (on that fill the bright theme's alert red is too light for words) */
   header .needs[aria-expanded="true"]:hover .urg { color: var(--bad); }
-  #bar .choices button:not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
+  #bar .choices button:not([aria-disabled="true"], .far):hover { --edge: var(--muted); border-color: var(--muted); }
   /* (the lit one: an edge of its own text's colour, which shows on any fill) */
-  #bar .item.worded .answer button:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
+  #bar .item.worded .answer button:not([aria-disabled="true"], .far):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
   #bar input:not(:read-only):hover { border-color: var(--muted); }
 }
 
@@ -353,9 +363,9 @@ main.review iframe { min-height: 480px; border: 1px solid var(--line); }
   #bar .choices button { clip-path: none; border: 1px solid ButtonText; }
   #bar .choices button::after { content: none; }
   #bar .choices button:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
-  #bar .choices button[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
-  #bar .choices button[aria-disabled="true"]:focus-visible:not(.pressed) { color: GrayText; }
-  #bar .item.worded .answer button:not([aria-disabled="true"]) { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  #bar .choices button:is([aria-disabled="true"], .far) { border-color: GrayText; color: GrayText; opacity: 1; }
+  #bar .choices button:is([aria-disabled="true"], .far):focus-visible:not(.pressed) { color: GrayText; }
+  #bar .item.worded .answer button:not([aria-disabled="true"], .far) { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
   #bar .item.worded .answer button:focus-visible { outline-color: HighlightText; }
 }
 

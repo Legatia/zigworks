@@ -10,6 +10,11 @@
   var text = document.getElementById("text");
   var image = document.getElementById("image");
   var win = typeof window === "undefined" ? null : window;
+  // (the fonts' addresses end with this start of harness, as this page's own does)
+  if (document.fonts)
+    document.fonts.forEach(function (face) {
+      face.load().catch(function () {});
+    });
   // the newest path asked for: an answer to an earlier press is dropped
   var asked = 0;
   // the path shown (null: none yet), and where the reader was in each one
@@ -550,24 +555,38 @@
     }
   }
 
+  // the path of `name` in the folder `path`
+  function inside(path, name) {
+    return (path ? path + "/" : "") + name;
+  }
+
   // After a path is drawn: the address, the place in the page, the focus.
   // `how`: "load" (the page's first), "press" (a row or the trail), "back"
   // (Back or Forward). `still`: the focus stays where it is.
   function arrive(from, how, still) {
     if (!win) return;
+    // (loaded by Back: the row that was pressed here is kept with the address)
+    var kept = from === null && how === "back" && win.history.state;
+    if (kept && typeof kept.row === "string") from = inside(here, kept.row);
     if (how === "press" && pathOf() !== here) {
       try {
+        // (what is left keeps its place, and the row that was pressed there;
+        // where Back has left it already, before its answer came, the address
+        // is another one's, which has its own)
+        var row = from !== null && from !== here && here.indexOf(inside(from, "")) === 0 ? here.slice(inside(from, "").length).split("/")[0] : undefined;
+        if (from === null || pathOf() === from) win.history.replaceState({ y: places[from] || 0, row: row }, "");
         win.history.pushState(null, "", "#" + encodeURIComponent(here));
       } catch (_) {
         // (a web view that keeps no history for a frame: the trail still leads back)
       }
-      tellPlace();
     }
     // up the trail, back or come here again: where the reader was; into a folder or a file: its top
-    var up = from !== null && from !== here && (here === "" || from.indexOf(here + "/") === 0);
+    var up = from !== null && from !== here && from.indexOf(inside(here, "")) === 0;
     var known = (how !== "press" || up) && places[here] != null;
     if (known || how !== "load") win.scrollTo(0, known ? places[here] : 0);
     if (win.scrollY !== stood) hold(true);
+    // (every address has its state, also of a page nobody scrolls)
+    if (heard || win.parent === win) stay();
     if (how === "load" || still) return;
     if (!document.hasFocus()) return;
     // The focus: on the row the reader came out of, or, where that is gone, on
@@ -808,7 +827,8 @@
   });
   // The place in the page is kept with its address in the frame's history too:
   // a page that is come back to from another one is loaded anew, and the browser
-  // puts back only what was drawn before the load was over.
+  // puts back only what was drawn before the load was over. With it the row that
+  // was pressed there, for the focus.
   var keeping = 0;
   function left(entry) {
     var path = pathOf();
@@ -816,17 +836,23 @@
   }
   function stay() {
     clearTimeout(keeping);
-    if (here === null || unread || pathOf() !== here) return;
+    var was = win.history.state;
+    if (here === null || (unread && was) || pathOf() !== here) return;
     try {
-      win.history.replaceState({ y: win.scrollY }, "");
+      win.history.replaceState({ y: win.scrollY, row: was ? was.row : undefined }, "");
     } catch (_) {}
     tellPlace();
   }
   // A load of harness's page gives this frame its first address again, so that
   // page keeps where this one stands, and tells it to each page that comes into
   // the frame. Until it has, it is told nothing. The browser's own address is
-  // the better one, where it kept that (Back and Forward).
+  // the better one, where it kept that (Back and Forward): the page was then
+  // loaded by going to that very address, and stays there (`came`).
   var heard = false;
+  var came = false;
+  try {
+    came = performance.getEntriesByType("navigation")[0].type === "back_forward";
+  } catch (_) {}
   function tellPlace(word) {
     if (!win || win.parent === win || !(heard || word)) return;
     try {
@@ -836,7 +862,7 @@
   function given(kept) {
     var first = !heard;
     heard = true;
-    if (first && kept && /^(#[^\s<>"]*)?$/.test(kept.at) && !win.history.state && (!location.hash || location.hash === kept.at)) {
+    if (first && !came && kept && /^(#[^\s<>"]*)?$/.test(kept.at) && !win.history.state && (!location.hash || location.hash === kept.at)) {
       var same = (location.hash || "") === kept.at;
       if (!same)
         try {
@@ -846,6 +872,7 @@
       if (!same) open(pathOf(), "load");
       else if (here !== null && !unread && places[here] != null) win.scrollTo(0, places[here]);
     }
+    if (first && !win.history.state) stay();
     tellPlace();
   }
   function setShut(why, from) {
@@ -887,6 +914,6 @@
     });
   setInterval(reread, 20000);
   document.addEventListener("visibilitychange", reread);
-  open(pathOf(), "load");
+  open(pathOf(), came ? "back" : "load");
   tellPlace({ place: null });
 })();

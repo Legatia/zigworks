@@ -26,6 +26,11 @@
   var fresh = $("fresh");
   var going = $("going");
   var win = typeof window === "undefined" ? null : window;
+  // (the fonts' addresses end with this start of harness, as this page's own does)
+  if (document.fonts)
+    document.fonts.forEach(function (face) {
+      face.load().catch(function () {});
+    });
 
   // the lines of "all lines" as drawn, and those written since (they wait)
   var live = [];
@@ -307,6 +312,15 @@
     return !!end && end !== "answered" && end !== "Stopped.";
   }
 
+  // The line harness writes at its next start for a run it was killed in, and
+  // how such a run ended (`cut_off_words` in session.zig). (Before 0.5.2 it
+  // had one for each folder, without the run's `rid`: that one reads as all
+  // others do.)
+  var CUT_OFF = "Cut off: harness stopped.";
+  function cutOff(l) {
+    return l.kind === "files" && l.event === "cut off" && l.rid != null;
+  }
+
   // a run's label: that of a schedule's, a goal's or a trigger's own run by
   // the name the desk has for it ("Schedule: morning"; the log has "task
   // morning"). A message that begins with such a word stays as it is.
@@ -335,6 +349,7 @@
     "app desk entered": "Signed in to the desk",
     "app read": "read data",
     "app refused": "request refused",
+    "chat rate limited": "Channel asked to wait",
     "chat reply shape": "Reply's shape",
     "config ending": "Harness stopping",
     "config reload": "Configuration reloaded",
@@ -345,7 +360,7 @@
     "inbox not written": "Inbox not written",
     "inbox open": "opened",
     "inbox remind": "Reminder of what waits",
-    "inbox void": "withdrawn",
+    "inbox void": "cancelled",
     "job input-required": "needs input",
     "memory add": "added",
     "memory correct": "corrected",
@@ -392,12 +407,16 @@
   var ASIDE = { seq: 1, time: 1, kind: 1, event: 1, prev: 1, rid: 1, parent: 1, run: 1, by: 1, started_by: 1, sha256: 1 };
   // where an answer came from, and an undo; another line's "via" stays as the log has it
   var VIA = { bar: "from the desk", desk: "from the desk", telegram: "from Telegram", terminal: "from the terminal", whatsapp: "from WhatsApp", imessage: "from iMessage", phone: "on a call", acp: "from a client", harness: "by harness", fallback: "by harness, as nobody answered" };
+  // what didn't get through, where its log line says more than that it was a
+  // message (`Outgoing.What` in core.zig)
+  var OUTGOING = { list: "a list with buttons", echo: "what you typed on the desk", edit: "a change to a message", clear: "a change to a message", remove: "a change to a message", item: "an item", point: "an item", card: "the topic's card", again: "a post sent again", file: "a file", pin: "a pin" };
   // fields that are sentences
   var SENTENCE = { title: 1, text: 1, why: 1, detail: 1, note: 1 };
 
-  // the run a line is about: its own, or the one whose changes it put back
+  // the run a line is about: its own, the one whose changes it put back, or
+  // the one whose command, left by a killed harness, /stop ended or couldn't
   function about(l) {
-    return l.rid != null ? l.rid : l.event === "undo" && typeof l.run === "number" ? l.run : null;
+    return l.rid != null ? l.rid : /^(undo|command ended|command not ended)$/.test(l.event) && typeof l.run === "number" ? l.run : null;
   }
 
   // Files that an undo or a restore left as they are though nobody changed
@@ -421,12 +440,52 @@
       l.undone > 0 ? "Undone: " + l.undone + (l.undone === 1 ? " file" : " files") + " in " + folders : folders ? "Undo: nothing put back in " + folders : "Undo: no changes to put back",
       l.left > 0 ? l.left + " changed since, left as " + (l.left === 1 ? "it is" : "they are") : "",
       l.kept > 0 ? uncopied(l.kept) : "",
+      l.links > 0 ? l.links + (l.links === 1 ? " is a link now, not undone" : " are links now, not undone") : "",
       l.failed > 0 ? l.failed + " could not be put back" : "",
       l.already > 0 ? l.already + " undone already" : "",
       text(l.why),
     ]
       .filter(Boolean)
       .join("; ");
+  }
+
+  // What the line of a run that was cut off says of its files, and so the one
+  // of a folder that only a later start could look at: the command that puts
+  // them back first, as `harness log session` has it, then each folder beside
+  // the snapshot of before the run.
+  function looked(l, first) {
+    var folders = Array.isArray(l.folders) ? l.folders : [];
+    var way = typeof l.way === "string" && l.way ? l.way + "." : "";
+    var stands = folders.map(function (f, i) {
+      var is = { differ: "differs from", same: "is as in" }[(l.files || [])[i]] || "may differ from";
+      return (f === "/" ? "the workspace" : text(f)) + " " + is + " snapshot" + TIE + text((l.before || [])[i]);
+    });
+    return { head: [first ? CUT_OFF : folders.length > 1 ? "Folders looked at." : "Folder looked at.", way].filter(Boolean).join(" "), stands: stands };
+  }
+
+  // The runs of a killed harness that had a command going in the folder a
+  // restore wrote.
+  function commanded(runs) {
+    var last = runs[runs.length - 1];
+    if (runs.length === 1) return "run " + last + " had a command going there";
+    return "runs " + runs.slice(0, -1).join(", ") + " and " + last + " had commands going there";
+  }
+
+  // Where a run's outside text came from: a case and a job's report in the
+  // words of harness's question (`line` in outside.zig), all else by the
+  // log's name for it. null: the line names neither. A case's name comes back
+  // in `names`.
+  function sources(l, names) {
+    var own = false;
+    var said = [].concat(l.outside).map(function (s) {
+      var m = /^(case|job) (.+)$/.exec(typeof s === "string" ? s : "");
+      if (!m || (m[1] === "job" && !/^\d+$/.test(m[2]))) return words(s);
+      own = true;
+      if (m[1] === "job") return "the report of job" + TIE + m[2];
+      names.push(m[2]);
+      return "the case “" + m[2] + "”";
+    });
+    return own ? said.join(", ") + (l.outside_more > 0 ? ", and " + l.outside_more + " more" : "") : null;
   }
 
   function spaced(k) {
@@ -462,6 +521,8 @@
       var v = left[k];
       // (some lines have a time as its seconds)
       if (typeof v === "number" && v > 1e9 && /(^|_)(at|until)$/.test(k)) v = new Date(v * 1000).toISOString();
+      // (and some why in a word of the program's, "first_home")
+      if (k === "why" && /^[a-z]+(_[a-z]+)+$/.test(v)) v = spaced(v);
       return v == null ? "" : words(v);
     }
     function take(k) {
@@ -474,6 +535,11 @@
       if (!left[k]) delete left[k];
     }
     if (l.kind === "job" && l.event == null) delete left.state;
+    // (why a goal's run failed stands before whether its message was sent)
+    if (id === "task goal run failed" && left.sent != null) {
+      delete left.sent;
+      left.sent = l.sent;
+    }
     if (left.agent === "main") delete left.agent;
     drop("is_error");
     var number = NUMBER[l.kind] ? take(NUMBER[l.kind]) : "";
@@ -499,6 +565,7 @@
     }
     if (id === "chat command") of = [take("command"), take("args")].filter(Boolean).join(" ");
     else if (id === "config change undone") of = [take("what"), take("name")].filter(Boolean).join(" ");
+    else if (id === "chat not delivered") of = OUTGOING[take("what")] || "";
     else if (id === "files snapshot") of = take("folder").replace(/^\/$/, "the workspace");
     else if (id === "config quiet" && left.on != null) {
       head = left.on ? "Quiet hours on" : "Quiet hours off";
@@ -517,7 +584,16 @@
     } else if (id === "files undo") {
       head = undid(left);
       left = {};
-    } else if (id === "files restore") ["left", "kept"].forEach(drop);
+    } else if (cutOff(l) || id === "files folder looked at") {
+      var is = looked(left, cutOff(l));
+      head = is.head;
+      rest = is.stands;
+      sentence = true;
+      left = { conversation: left.conversation };
+    } else if (id === "files restore") {
+      ["left", "kept"].forEach(drop);
+      if (Array.isArray(left.going) && !left.going.length) delete left.going;
+    } else if (id === "chat rate limited") of = left.wait_s == null ? "" : take("wait_s") + TIE + "s";
     else if (/^(chat|config) (context|conversation) /.test(id) && typeof left.name === "string") of = place(take("name"));
     else if (l.kind === "model") {
       of = take(left.model != null ? "model" : "provider");
@@ -531,8 +607,14 @@
       drop("cache_read");
       drop("cache_write");
     } else if (l.kind === "send") {
+      // (its channel asked to wait: it goes out there after that, or what its
+      // first messages don't have; one that then fails has a line of its own)
+      if (left.later === true) {
+        head = left.parts > 0 ? "Sent in part, the rest later" : "Sent later";
+        rest.push("its channel asked to wait");
+      }
       // (a long one goes in several messages: the first arrived, the rest not)
-      if (left.rest > 0) head = "Sent in part";
+      else if (left.rest > 0) head = "Sent in part";
       // (its words went out before a file of it didn't: harness counts those
       // that arrived; an older line has no count)
       else if (event === "failed" && left.parts > 0) {
@@ -569,6 +651,8 @@
       });
       if (id === "app read" && left.read === of) delete left.read;
     }
+    var from = left.outside == null ? null : sources(left, names);
+    if (from) delete left.outside_more;
     add(head + (of ? (l.kind === "send" && l.tag ? " " : ": ") + of : ""), sentence);
     if (own) add("added by harness: " + own, true, BELOW);
     rest.forEach(function (s) {
@@ -579,6 +663,8 @@
       if (k === "conversation") {
         if (left[k] !== "main") add("in " + place(left[k]), false);
       } else if (id === "files restore" && (k === "left" || k === "kept")) add(uncopied(left[k]), false);
+      else if (id === "files restore" && k === "going" && Array.isArray(left[k])) add(commanded(left[k]), false);
+      else if (k === "outside" && from) add("outside: " + from, false);
       else if (k === "via" && VIA[left[k]]) add(VIA[left[k]], false);
       else if (l.kind === "inbox" && k === "rest") add("only the first part was delivered", false);
       else add((k === "is_error" ? "error" : spaced(k)) + ": " + value(k), !!SENTENCE[k]);
@@ -734,7 +820,7 @@
       .reverse()
       .map(function (d) {
         var l = d.l;
-        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) ? "bad" : null), what: say(el("div", "what"), d.what, l.arg == null && l.output == null ? "" : "code", d.of), meta: say(el("div", "meta"), d.meta, "label", d.names), more: null };
+        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) || cutOff(l) ? "bad" : null), what: say(el("div", "what"), d.what, l.arg == null && l.output == null ? "" : "code", d.of), meta: say(el("div", "meta"), d.meta, "label", d.names), more: null };
         m.li.append(m.what, m.meta);
         lines.append(m.li);
         return m;
@@ -748,7 +834,7 @@
       if (total === 0) counted = "No lines yet.";
       else if (total > ROWS) counted = "The newest " + ROWS + (part ? "" : " of " + total) + " lines";
       else counted = (part ? "The newest " : "") + total + (total === 1 ? " line" : " lines");
-    } else if (n === 0) counted = "No line matches.";
+    } else if (n === 0) counted = part ? "No match in the newest " + total + (total === 1 ? " line." : " lines.") : "No line matches.";
     else if (named) counted = n === 1 ? "1 line" : n + " lines";
     else counted = n + " of " + (part ? "the newest " : "") + total + (total === 1 ? " line" : " lines") + (n > ROWS ? SEP + "the newest " + ROWS + " shown" : "");
     status();
@@ -967,7 +1053,9 @@
     news();
   }
 
-  // is this line of the open run: its own, or a helper's it delegated
+  // is this line of the open run: its own, or a helper's it delegated, or one
+  // of what became of it later: an undo, a command it left (those are what
+  // harness gives as the run's: `raw` in session.zig)
   function ofRun(l) {
     if (l.seq <= run.last) return false;
     if (l.seq === l.rid && l.parent != null && run.members[l.parent]) run.members[l.rid] = true;
@@ -1088,7 +1176,8 @@
     return m;
   }
 
-  // A run's own last line says how it ended (a last line has the run's steps):
+  // A run's own last line says how it ended (a last line has the run's steps),
+  // and of one that harness was killed in the line it has from the next start:
   // the list as read may not say it yet, and never does of a run that is older
   // by then than the newest it holds.
   // Its first line has what started it, the lines after it only its label.
@@ -1105,6 +1194,7 @@
       mended(l);
       if (l.rid != null && l.seq === l.rid) whose[l.rid] = l.by;
       if (l.kind === "turn" && l.rid != null && l.steps != null) ends[l.rid] = { end: l.ended_by || "answered", steps: l.steps, running: false };
+      else if (cutOff(l) && l.rid != null && !ends[l.rid]) ends[l.rid] = { end: CUT_OFF, steps: null, running: false };
     });
   }
   function over(list) {
@@ -1265,6 +1355,7 @@
   // it is the reader's no more); `owed`: its place is still to be gone back to.
   var entry = null;
   var owed = false;
+  var filled = "";
   var stoodAt = 0;
   var keeping = 0;
   function come(kept) {
@@ -1293,6 +1384,7 @@
     ["keydown", "pointerdown", "click", "wheel", "touchmove"].forEach(function (kind) {
       document.addEventListener(kind, elsewhere, { capture: true, passive: true });
     });
+    fill("");
     starts(win.history && win.history.state);
   }
   // the page's first drawing: as it was left
@@ -1301,13 +1393,32 @@
     if (!entry) return;
     runsAll = entry.all === true;
     // (a run opens over the filter of all lines)
-    filter.value = String((asksFor() ? entry.typed : entry.words) || "");
+    fill((asksFor() ? entry.typed : entry.words) || "");
   }
+  // What stands in the filter is the reader's word or the page's own. A browser
+  // that puts back what it remembers of the field, once the page is loaded,
+  // mixes up the run's and the list's: the page's own is put back over it.
+  function fill(words) {
+    filter.value = filled = String(words);
+  }
+  if (win)
+    win.addEventListener("pageshow", function () {
+      if (filter.value === filled) return;
+      fill(filled);
+      if (!run && !loaded) return;
+      take();
+      draw();
+    });
   // A load of harness's page gives this frame its first address again, so that
   // page keeps where this one stands, and tells it to each page that comes into
   // the frame. Until it has, it is told nothing. The browser's own address is
-  // the better one, where it kept that (Back and Forward).
+  // the better one, where it kept that (Back and Forward): the page was then
+  // loaded by going to that very address, and stays there (`came`).
   var heard = false;
+  var came = false;
+  try {
+    came = performance.getEntriesByType("navigation")[0].type === "back_forward";
+  } catch (_) {}
   function tellPlace(word) {
     if (!win || win.parent === win || !(heard || word)) return;
     try {
@@ -1317,13 +1428,13 @@
   function given(kept) {
     var first = !heard;
     heard = true;
-    if (first && kept && /^(#run-\d+)?$/.test(kept.at) && !win.history.state && (!asksFor() || location.hash === kept.at)) {
+    if (first && !came && kept && /^(#run-\d+)?$/.test(kept.at) && !win.history.state && (!asksFor() || location.hash === kept.at)) {
       try {
         win.history.replaceState(kept.state || null, "", kept.at || "#");
       } catch (_) {}
       if (runsRead || loaded || run) {
-        if (kept.state && asksFor() && !run) filter.value = String(kept.state.typed || "");
-        returned(kept.state);
+        if (kept.state && asksFor() && !run) fill(kept.state.typed || "");
+        returned(kept.state, "load");
       } else starts(kept.state);
     }
     tellPlace();
@@ -1404,9 +1515,19 @@
       return b && inView(b);
     })[0];
   }
+  // The page was loaded by Back: the focus as without a load (where a row was
+  // pressed, and the reader has it nowhere yet). Any other load moves none.
+  function refocus() {
+    var on = document.activeElement;
+    if (!came || !entry.pressed || (on && on !== document.body) || !document.hasFocus()) return;
+    var b = pressed() || button(entry.pressed);
+    if (b) stop(b);
+    (b || filter).focus({ preventScroll: true });
+  }
   function inView(e) {
+    if (!e || e === document.body) return false;
     var box = e.getBoundingClientRect();
-    return e !== document.body && box.bottom > 0 && box.top < win.innerHeight;
+    return box.bottom > 0 && box.top < win.innerHeight;
   }
 
   // The run asked for is let go of, and what was said about it with it.
@@ -1440,11 +1561,12 @@
   // A run opened from further down the list than the window is high: its
   // title and lines come into view, and the focus with them (one that opened
   // by itself, `later`, takes it from nothing that has it).
-  function reveal(later) {
+  function reveal(later, quiet) {
     if (!win) return;
     if (title.getBoundingClientRect().top >= 0 && lines.getBoundingClientRect().top + 44 <= win.innerHeight) return;
     win.scrollBy(0, title.parentNode.getBoundingClientRect().top - 12);
     hold(true);
+    if (quiet) return;
     if (later && document.activeElement && document.activeElement !== document.body) return;
     if (document.hasFocus()) title.focus({ preventScroll: true });
   }
@@ -1486,7 +1608,7 @@
         // own, or as it was left
         var left = run ? run.rid : null;
         if (!run) typed = filter.value;
-        filter.value = entry ? entry.words : "";
+        fill(entry ? entry.words : "");
         // it follows while it runs: its lines written from now on wait behind "N new lines"
         run = { rid: rid, lines: got, late: [], members: members, last: d.last || 0 };
         opening = 0;
@@ -1507,12 +1629,15 @@
         mark();
         draw();
         busy(false);
-        if (!putBack()) reveal(!!again);
-        else if (document.hasFocus() && (!inView(document.activeElement) || document.activeElement === title)) {
+        // (a load moves no focus; Back and Forward do, loaded or not)
+        var quiet = how === "load" && !came;
+        if (!putBack()) reveal(!!again, quiet);
+        else if (!quiet && document.hasFocus() && (!inView(document.activeElement) || document.activeElement === title)) {
           // (Forward to where the runs are out of view: on the title, as it opened)
           var b = pressed(left) || (inView(title) ? title : null);
           if (b) b.focus({ preventScroll: true });
         }
+        if (how === "press") keep();
       })
       .catch(function (e) {
         if (mine !== asked) return;
@@ -1568,7 +1693,7 @@
           if (!run) {
             if (win) still();
             draw();
-            if (!asksFor()) putBack();
+            if (!asksFor() && putBack()) refocus();
           }
         } else if (got.length) {
           // written since the page was drawn: they wait; the runs' list is asked for again with them
@@ -1603,8 +1728,8 @@
     var was = run ? run.rid : null;
     asked += 1;
     opening = 0;
-    if (there && entry) filter.value = entry.words;
-    else if (run) filter.value = typed;
+    if (there && entry) fill(entry.words);
+    else if (run) fill(typed);
     run = null;
     back.hidden = true;
     title.textContent = "Lines, newest first";
@@ -1632,6 +1757,7 @@
     keep();
     step("");
     close(false);
+    keep();
   });
   fresh.addEventListener("click", function () {
     take();
@@ -1650,6 +1776,7 @@
   filter.addEventListener("input", function () {
     elsewhere(); // (words may come without a key: pasted from a menu, dictated)
     letGo();
+    filled = filter.value;
     take();
     draw();
     soon();
@@ -1687,7 +1814,7 @@
   });
   if (win) win.addEventListener("resize", fit);
   // the page as it was left, with the address it is at by now
-  function returned(kept) {
+  function returned(kept, how) {
     var rid = asksFor();
     come(kept);
     // (the list of runs is the same over every run and over all lines)
@@ -1695,13 +1822,13 @@
       runsAll = entry.all === true;
       if (runsRead) drawRuns(true);
     }
-    if (rid && !(run && run.rid === rid)) openRun(rid, "back");
+    if (rid && !(run && run.rid === rid)) openRun(rid, how || "back");
     else if (!rid && run) close(true);
     else {
       // (it shows that: a run asked for meanwhile is let go, and why another didn't open goes with it)
       forget();
       if (entry && filter.value !== entry.words) {
-        filter.value = entry.words;
+        fill(entry.words);
         take();
         draw();
       }

@@ -18,6 +18,12 @@
   var built = (document.currentScript && document.currentScript.getAttribute("data-built")) || "";
   var serves = built;
   var header = document.querySelector("header");
+  // The addresses of the fonts end with this start of harness: all are loaded
+  // now, not when the first letter in one comes.
+  if (document.fonts)
+    document.fonts.forEach(function (face) {
+      face.load().catch(function () {});
+    });
   // Each open item's box, by id. A box stays as it is while its item does:
   // what is typed in it, the focus and that its text was read stay.
   var boxes = {};
@@ -227,6 +233,7 @@
   // would take much of the little that is in view.)
   function fade() {
     bar.classList.toggle("more", bar.clientHeight >= 160 && bar.scrollTop + bar.clientHeight < bar.scrollHeight - 2);
+    every(nears);
   }
 
   // A box is new, was made again, or went and those under it moved up, or
@@ -319,8 +326,10 @@
 
   // What is in view of the list, from its head to its foot: not what lies
   // outside the window, under the line at the page's foot or under the
-  // list's fade (shell.css: 40 px, above the strip where there is one).
-  function view() {
+  // list's fade (shell.css: 40 px, above the strip where there is one). For
+  // an `answer` the upper half of the fade, which covers less than half of
+  // what lies under it, is in view; letters there aren't read.
+  function view(answer) {
     var r = bar.getBoundingClientRect();
     // (a page zoomed with two fingers shows a part of its window, sideways too)
     var v = window.visualViewport || { offsetTop: 0, offsetLeft: 0, height: window.innerHeight, width: window.innerWidth };
@@ -328,14 +337,14 @@
     var off = bar.classList.contains("off");
     var line = strip();
     if (line) foot = Math.min(foot, topOf(line));
-    if (bar.classList.contains("more")) foot = Math.min(foot, r.bottom - (off ? 72 : 40));
+    if (bar.classList.contains("more")) foot = Math.min(foot, r.bottom - (off ? 72 : 40) + (answer ? 20 : 0));
     return { head: Math.max(r.top, v.offsetTop), foot: foot, left: Math.max(r.left, v.offsetLeft), right: Math.min(r.right, v.offsetLeft + v.width) };
   }
   // Whether `part` of what has the place `r` is in view: of what is taller or
   // wider than the room there is, that much of the room. (A letter may have
   // no width of its own: an accent.)
-  function inView(r, part) {
-    var v = view();
+  function inView(r, part, answer) {
+    var v = view(answer);
     var high = upright(r, v);
     var broad = Math.min(r.right - r.left, v.right - v.left);
     var wide = Math.min(r.right, v.right) - Math.max(r.left, v.left);
@@ -347,6 +356,17 @@
     var tall = Math.min(r.bottom - r.top, v.foot - v.head);
     var high = Math.min(r.bottom, v.foot) - Math.max(r.top, v.head);
     return tall <= 0 || high < 1 ? 0 : high / tall;
+  }
+
+  // Whether an answer that allows something is itself in sight, at least half
+  // of it: only then is a press on it taken, and only then does it look so.
+  function near(x) {
+    return inView(x.getBoundingClientRect(), 0.5, true);
+  }
+  function nears(b) {
+    b.allows.forEach(function (x) {
+      x.classList.toggle("far", !sent(b) && !bar.hidden && !near(x));
+    });
   }
 
   // One of the item's texts: its `words` as they stand in the page's `nodes`
@@ -460,6 +480,7 @@
       // (what the browser has just scrolled isn't the reader's)
       shown();
       if (!bar.hidden && !document.hidden) every(reads);
+      every(nears);
     });
   }
   function reads(b) {
@@ -716,9 +737,24 @@
   var stood = null;
   var frames = 0;
   function stands() {
+    resized();
     if (!frames) stood = bar.hidden ? null : places();
   }
+  // The page may be told of a key, a letter, a new list or a press after the
+  // window took its new size and before "resize": the places kept then would
+  // be those at the new size, and nothing would tell that the answers moved.
+  // So the size is looked at before the places are, each time.
+  var size = "";
+  function resized() {
+    var now = window.innerWidth + " " + window.innerHeight;
+    if (now === size) return;
+    size = now;
+    if (!stood || !went(stood)) return;
+    settle();
+    jumps += 1;
+  }
   function shown() {
+    resized();
     if (!frames || !stood || !went(stood)) return;
     rolls(document.activeElement);
     jumps += 1;
@@ -802,7 +838,7 @@
       });
       if (hit && !sent(b) && !away() && p.at - Math.max(moved, rolled.at, b.since) >= 500) p.item = b;
       b.allows.forEach(function (x) {
-        if (x.contains(e.target)) p.hid = !inView(x.getBoundingClientRect(), 0.5);
+        if (x.contains(e.target)) p.hid = !near(x);
       });
     });
     return p;
@@ -1233,6 +1269,7 @@
       else c.removeAttribute("title");
       c.classList.toggle("pressed", over && c === b.pressed);
     });
+    nears(b);
   }
 
   // Returns where the focus goes that was in it: to the box that takes its
@@ -1380,15 +1417,15 @@
     // the press began too (a key or a screen reader presses it where it isn't:
     // it is brought there)
     if (b.allows.indexOf(pressed) >= 0) {
-      var near = inView(pressed.getBoundingClientRect(), 0.5) && !atWork(e).some(function (p) {
+      var seen = near(pressed) && !atWork(e).some(function (p) {
         return p.hid;
       });
-      if (!near || !b.read) say(b, b.read ? OUT : UNSEEN, false);
-      if (!near) {
+      if (!seen || !b.read) say(b, b.read ? OUT : UNSEEN, false);
+      if (!seen) {
         bring(pressed);
         pause(b);
       }
-      if (!near || !b.read) return;
+      if (!seen || !b.read) return;
     }
     b.busy = true;
     b.unsure = false;
@@ -1839,6 +1876,10 @@
     if (line) line.classList.toggle("in", wide);
     if (wide && line.offsetHeight > 44) line.classList.remove("in");
     bar.classList.toggle("off", !!strip());
+    // (the strip takes from what is in sight of the list)
+    requestAnimationFrame(function () {
+      every(nears);
+    });
     lies();
     if (!newer) return;
     var room = "";
@@ -1938,12 +1979,23 @@
   // couldn't do ("signed out."), so that it agrees with the header.
   var appAt = null;
   var shut = "";
-  // the app has said a word since the frame was loaded; how often the frame was sent to `src` for want of one
+  // the app in the frame has said a word; the frame was sent to `src` for want
+  // of one, and that wasn't answered yet; `by`: the link its page came by
   var spoke = false;
-  var tried = 0;
+  var tried = false;
   var unheard = 0;
+  var by = "";
+  // An app says its first word before its page's load is told (`ahead`): a load
+  // without one (`silent`) is of a page that is none of harness's. `first`: the
+  // frame's first page, whose load may have been over before this script was
+  // there; the window's own load comes after it for certain.
+  var first = true;
+  var ahead = false;
+  var silent = false;
+  // the frame's first address is known to be of an earlier start of harness
+  var past = false;
   // how much of its foot the line above lies over (fitLost): what the app
-  // says there stands clear of it
+  // says there stands clear of it, in whole px, with no slit between the two
   var covered = 0;
   var src = "";
   // the frame's new address, once this page took a new link
@@ -1969,7 +2021,7 @@
     return shut ? shut.charAt(0).toUpperCase() + shut.slice(1) : AWAY;
   }
   function lies() {
-    var now = strip() === lost && lost && ours() ? Math.max(0, Math.ceil(frame.getBoundingClientRect().bottom - lost.getBoundingClientRect().top)) : 0;
+    var now = strip() === lost && lost && ours() ? Math.max(0, Math.floor(frame.getBoundingClientRect().bottom - lost.getBoundingClientRect().top)) : 0;
     if (now === covered) return;
     covered = now;
     tellApp({ under: covered });
@@ -1983,34 +2035,101 @@
   function hear(e) {
     if (!ours() || e.source !== frame.contentWindow || !e.data || !("place" in Object(e.data))) return;
     var p = e.data.place;
+    if (p === null || first) ahead = !silent;
+    silent = tried = past = false;
     spoke = true;
-    tried = 0;
+    clearTimeout(unheard);
+    clearTimeout(slow);
+    slow = 0;
+    frame.classList.add("spoke");
+    instead("");
     if (p === null) return stoodAt();
     if (typeof p !== "object" || !/^(#[^\s<>"]*)?$/.test(p.at) || typeof p.state !== "object") return;
     var now = { at: p.at, state: p.state };
     var said = JSON.stringify(now);
     if (said.length > 20000 || said === JSON.stringify(appAt)) return;
     appAt = now;
+    keepAt();
+  }
+  function keepAt() {
     try {
-      history.replaceState({ app: appAt }, "");
+      history.replaceState({ app: appAt, by: by }, "");
     } catch (_) {
       // (a web view that keeps nothing with an address)
     }
   }
   // Back may lead the frame to an address of an earlier start of harness,
-  // where nothing is any more: an app that says no word gets today's address.
+  // where nothing is any more: an app that says no word gets today's address,
+  // once. (The long wait is for one whose load isn't told.)
   function reload() {
-    tried += 1;
+    tried = true;
+    first = ahead = silent = past = false;
+    by = src;
+    unseen();
+    if (notice && !notice.hidden) instead("Loading…");
     frame.contentWindow.location.replace(src);
+    keepAt();
+    listen(8000);
   }
   function loaded() {
-    spoke = false;
+    first = false;
+    if (ahead) {
+      ahead = false;
+      return;
+    }
+    if (past) return reload();
+    silent = true;
+    unseen();
     stoodAt();
+    // (sent on just now, it may be the load of the page before)
+    listen(tried ? 1000 : 500);
+  }
+  function listen(ms) {
     clearTimeout(unheard);
-    if (appAt)
-      unheard = setTimeout(function () {
-        if (!spoke && !away() && tried < 2) reload();
+    unheard = setTimeout(function () {
+      // (while harness isn't answering there is no page to go on to either)
+      if (away()) {
+        tried = false;
+        listen(1000);
+      } else if (!tried) return reload();
+      instead((frame.title === "Files" ? "" : "The ") + frame.title + " didn't load.", true);
+    }, ms);
+  }
+  // The app is in view from its first word on (shell.css: .spoke): until then
+  // the browser's page about an address that is no more may stand in the frame,
+  // or a white one. In its place this page says that it is loading, where that
+  // takes a second, and that it didn't, with a way to try again.
+  var notice = null;
+  var slow = 0;
+  function unseen() {
+    spoke = false;
+    frame.classList.remove("spoke");
+    if (!slow)
+      slow = setTimeout(function () {
+        if (!notice || notice.hidden) instead("Loading…");
       }, 1000);
+  }
+  function instead(text, over) {
+    if (!notice) {
+      if (!text) return;
+      notice = el("div", "unloaded");
+      notice.hidden = true;
+      var said = el("p");
+      said.setAttribute("role", "status");
+      var again = el("button", null, "Try again");
+      again.type = "button";
+      again.addEventListener("click", reload);
+      notice.append(said, again);
+      frame.after(notice);
+    }
+    if (!text && notice.hidden) return;
+    var held = document.activeElement === frame || notice.contains(document.activeElement);
+    notice.hidden = !text;
+    notice.lastChild.hidden = !over;
+    if (notice.firstChild.textContent !== text) notice.firstChild.textContent = text;
+    // (the keys have nothing to go to in the frame then)
+    frame.classList.toggle("off", !!over);
+    if (held) go(over ? notice.lastChild : frame);
   }
 
   // A page of the desk is opened by its session, not by a link. The link in it
@@ -2373,18 +2492,38 @@
     frame.addEventListener("load", enter);
     // (a theme that changed while the app was loading)
     frame.addEventListener("load", tint);
+    by = src = frame.getAttribute("src");
+    // Back gives the frame the address it had. Where that is known to be of an
+    // earlier start of harness, it goes on to today's without another wait, but
+    // once its load is over: browsers drop what is asked of a frame before.
+    try {
+      // (the address opened again over itself is a new visit; browsers leave its state)
+      var how = window.performance && performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+      var kept = (!how || how.type !== "navigate") && history.state;
+      if (kept && ours()) appAt = kept.app || null;
+      past = !!kept && !!how && how.type === "back_forward" && !!kept.by && kept.by !== src;
+    } catch (_) {}
     if (ours()) {
-      src = frame.getAttribute("src");
-      try {
-        // (the address opened again over itself is a new visit; browsers leave its state)
-        var how = window.performance && performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
-        if (!how || how.type !== "navigate") appAt = (history.state && history.state.app) || null;
-      } catch (_) {}
       frame.addEventListener("load", loaded);
       window.addEventListener("message", hear);
+      window.addEventListener("load", function () {
+        if (!first) return;
+        first = ahead = false;
+        if (!spoke) loaded();
+      });
+      unseen();
       // (it may be there already)
       tellApp({ ended: "", place: appAt });
+      listen(8000);
+    } else if (past) {
+      var on = function () {
+        if (past) frame.contentWindow.location.replace(src);
+        past = false;
+      };
+      frame.addEventListener("load", on);
+      window.addEventListener("load", on);
     }
+    keepAt();
     enter();
   }
 

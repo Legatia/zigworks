@@ -362,7 +362,8 @@ under `harness-vVERSION`.
   feed https://…` is taken as its own help writes it. A second topic of the
   same name is refused: "There is a topic “news” already."
 - The Log page says where an answer was given, "from the desk", where it had
-  "via: bar", and "Item 8 withdrawn" where it had "Item 8 void". The Inbox
+  "via: bar", and "Item 8 cancelled", the Inbox's word for a question harness
+  closed itself, where it had "Item 8 void". The Inbox
   says "from the desk" too for an answer on the chat's card, by `/answer` or
   in the message field, where it had "under Needs you".
 - What was posted in a topic stands on its card, in `/card` and in the
@@ -454,6 +455,10 @@ under `harness-vVERSION`.
 - The floating window zoomed with two fingers: a message that comes over an
   item no longer moves its answers, and Tab pressed just as the window
   changes its size no longer lets a moved answer take a press at once.
+- In "Needs you" on the pages of the apps, answers that another size of the
+  window moves are held for their half second also when a key, a letter or a
+  new list reached the page before it was told of the new size. A press right
+  after was taken then.
 - An answer on its way stays pressed when you open another conversation and
   come back; until now the same button could be pressed again.
 - The same goes for answers that scroll because you type or press Tab.
@@ -1010,6 +1015,43 @@ under `harness-vVERSION`.
   a change that couldn't be undone; a portrait that is gone.
 - System shows the workspace folder, and says when the provider in use has no
   address set.
+- Back to the Log, Files or the Inbox after harness was started again opens
+  them, every time, at the run or folder that was open; often the page
+  stayed empty. No page of the browser's own shows on the way, nor a white
+  one in the dark theme. When an app doesn't load, the page says so ("The Log
+  didn't load.") and has "Try again".
+- After a load of the page, or by way of the desk, Back in Files leads to the
+  folder a file was opened from, also where that was never scrolled; nothing
+  happened before. In the Log, Back then has what was typed in the filter,
+  and a run's own filter is no longer mixed up with it. In both, the focus is
+  on the row that was pressed, as without a load.
+- A load of the Log with a run open leaves the focus alone in a narrow window
+  too.
+- The Log's filter says "No match in the newest 500 lines." where older lines
+  weren't looked through; "No line matches." was there for both.
+- An app's page left open while harness was started again keeps harness's fonts
+  also for what comes later, such as a question's title; it was shown in the
+  system's.
+- In a narrow window no slit is left between the two lines at the foot of the
+  Log while harness isn't answering.
+- A run harness was killed in reads "Cut off: harness stopped." in the Log's
+  list and on its own page after the next start, also in a page left open
+  meanwhile; it had no end there. Its line names the `/restore` that puts the
+  files back, and which folders differ from the snapshot of before the run.
+- The Log says "Sent later" of a message whose channel asked to wait, and
+  "Sent in part, the rest later" where its first messages had arrived; it
+  said "Sent" of both. "Channel asked to wait: 20 s" says how long.
+- In the Log an undo says how many files are links now, a `/restore` which
+  runs of a killed harness had a command going in the folder, and the line of
+  such a command that `/stop` ended names its run and stands on that run's
+  page, as in `harness log session`.
+- The Log says what did not get through in plain words ("Not delivered: the
+  topic's card"), where it had "what: card" and "what: raw", and why a goal's
+  run failed before whether its message was sent.
+- In the bar over an app and in the Inbox an answer at the foot of a long list
+  takes the first press wherever it looks ready. Just over the foot a press
+  said "The answer wasn't in view." while the whole answer was to be seen. One
+  that is cut by more than that is dimmed until you scroll on.
 
 ### Times
 

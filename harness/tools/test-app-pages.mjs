@@ -183,6 +183,8 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     cancelAnimationFrame(id) { p.frames = p.frames.filter((f) => f.id !== id); },
     setTimeout(fn, ms) { p.timeouts.push({ fn, ms }); return p.timeouts.length; },
     clearTimeout(id) { if (id > 0 && p.timeouts[id - 1]) p.timeouts[id - 1].fn = null; },
+    // (a browser's page has a window. The apps' pages are given one where it matters: alone, they are in no frame)
+    ...(file === SHELL ? { window: windowOf() } : {}),
     ...more,
   };
   p.location = ctx.location;
@@ -407,6 +409,66 @@ await check('shell.js: a text is read by what the reader scrolls over, not by wh
   once.click();
   await p.settle();
   eq(p.posted.length, 1, 'POSTs:');
+});
+
+await check('shell.js: at the foot of the list an answer looks ready where a press on it is taken, and only there; the letters under the fade aren\'t read', async () => {
+  // the list is 600 px high and fades over its last 40: of an answer 44 px high, half is in sight down to 22 px over the middle of the fade
+  const at = async (top) => {
+    const p = await bar([approval(31), approval(32)], () => ({ took: 'open', said: 'Not now.' }), true);
+    drawnAt(p, [[[0, 20], [[20, 1000]], [1040, 1084]], [[1500, 1520], [[1520, 1540]], [1560, 1604]]]);
+    p.toggle().click();
+    p.later(600);
+    for (const y of [200, 400, 500, 560]) p.scroll(y);
+    p.later(600);
+    const [once, deny] = p.parts(p.rows()[0]).buttons;
+    p.scroll(1040 - top);
+    p.later(600);
+    const look = [once, deny].map((x) => (p.off(x) ? 'off' : x.classList.contains('far') ? 'far' : 'ready')).join(' ');
+    p.document.scrolled = [];
+    once.click();
+    await p.settle();
+    return look + ', ' + (p.posted.length ? 'sent' : p.parts(p.rows()[0]).note.textContent + (p.document.scrolled[0] === once ? ' Brought into view.' : ''));
+  };
+  for (const top of [400, 516, 536, 556, 558]) eq(await at(top), 'ready ready, sent', 'its head at ' + top + ' of 600:');
+  for (const top of [559, 570, 590]) eq(await at(top), "far ready, The answer wasn't in view. Brought into view.", 'its head at ' + top + ' of 600:');
+  // one that is on its way is no more to be pressed, wherever it stands; nor is anything in a closed list
+  {
+    const p = await bar([approval(31), approval(32)], () => ({ took: 'open', said: 'Not now.' }), true);
+    drawnAt(p, [[[0, 20], [[20, 1000]], [1040, 1084]], [[1500, 1520], [[1520, 1540]], [1560, 1604]]]);
+    p.toggle().click();
+    p.later(600);
+    for (const y of [200, 400, 500, 640]) p.scroll(y);
+    p.later(600);
+    const once = p.parts(p.rows()[0]).buttons[0], look = () => (once.classList.contains('far') ? 'far' : 'not');
+    p.scroll(450);
+    eq(look(), 'far', 'at the foot:');
+    p.scroll(640);
+    p.held = true;
+    once.click();
+    eq(p.posted.length, 1, 'sent:');
+    p.scroll(450);
+    eq(look(), 'not', 'at the foot, while it is on its way:');
+    p.held = false;
+    await p.release();
+    p.later(600);
+    p.scroll(640);
+    p.scroll(450);
+    eq(look(), 'far', 'taken back, it is again:');
+    p.toggle().click();
+    p.scroll(450);
+    eq(look(), 'not', 'in the closed list:');
+  }
+  // the last line of its text: under the fade, wherever in it, it isn't read
+  const read = async (y) => {
+    const p = await bar([approval(33), approval(34)], () => ({ took: 'open', said: 'Not now.' }), true);
+    drawnAt(p, [[[0, 20], [[20, 1000]], [1010, 1054]], [[1500, 1520], [[1520, 1540]], [1560, 1604]]]);
+    p.toggle().click();
+    p.later(600);
+    for (const v of [100, 200, 300, y]) p.scroll(v);
+    p.later(600);
+    return p.off(p.parts(p.rows()[0]).buttons[0]) ? 'not read' : 'read';
+  };
+  eq([await read(405), await read(425), await read(436), await read(441)].join(', '), 'not read, not read, not read, read', 'its last line 5, 25, 36 and 41 px over the foot:');
 });
 
 await check('shell.js: what allows something is taken once the first and the last line of each text were in view, and while it is in view itself', async () => {
@@ -716,6 +778,50 @@ await check('shell.js: while an answer is on its way the pressed button stays li
   p.parts(b).buttons[0].click();
   eq(p.posted.length, 1, 'POSTs after a press on a box that just moved:');
   eq(p.el('bar').classList.contains('settling'), true, 'the list shows it:');
+});
+
+await check('shell.js: answers the window\'s new size moved are held, whatever the page is told before its "resize"', async () => {
+  // (the list stands at the window's right)
+  const at = async (way, wide = 1000) => {
+    const win = windowOf({ innerWidth: 700 });
+    const p = await bar([approval(11), approval(12)], () => ({ took: 'taken', said: '' }), false, { window: win });
+    p.document.placeOf = () => ({ top: 0, bottom: 44, left: win.innerWidth - 300, right: win.innerWidth });
+    p.el('bar').getBoundingClientRect = () => ({ top: 0, bottom: 800, left: win.innerWidth - 300, right: win.innerWidth });
+    p.toggle().click();
+    p.later(600);
+    p.frame();
+    const press = () => { p.parts(p.rows()[0]).buttons[0].click(); return p.posted.length; };
+    const tell = (kind, ev) => (p.listeners[kind] || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {}, target: p.parts(p.rows()[1]).buttons[1], ...ev }));
+    // the window is wider, and no frame has shown it yet
+    p.still = true;
+    win.innerWidth = wide;
+    await way({ p, win, tell });
+    const said = [press()];
+    // (the time before that frame doesn't count)
+    p.later(3000);
+    said.push(press());
+    win.fire('resize');
+    p.frame();
+    p.later(400);
+    said.push(press());
+    p.later(200);
+    said.push(press());
+    return said.join(' ');
+  };
+  const ways = {
+    'the Tab key': ({ tell }) => tell('keydown', { key: 'Tab' }),
+    'a letter': ({ tell }) => tell('beforeinput', {}),
+    'the focus': ({ tell }) => tell('focusin', {}),
+    'the list, as it was': ({ p }) => p.poll(),
+    'a new item in the list': ({ p }) => { p.state.items = [approval(11), approval(12), approval(13)]; return p.poll(); },
+    'an item gone from the list': ({ p }) => { p.state.items = [approval(11)]; return p.poll(); },
+    'a scroll': ({ p }) => { p.el('bar').scrollTop = 1; p.el('bar').fire('scroll'); },
+    'the press itself': () => {},
+    'its "resize"': ({ win }) => win.fire('resize'),
+  };
+  for (const [name, way] of Object.entries(ways)) eq(await at(way), '0 0 0 1', name + ', POSTs at once, before a frame, 400 ms and 600 ms after it:');
+  // as wide as it was: nothing moved, nothing is held
+  for (const name of ['the Tab key', 'a letter', 'the list, as it was', 'the press itself']) eq(await at(ways[name], 700), '1 1 1 1', name + ' at the same size:');
 });
 
 await check('shell.js: the room that kept an answer under the pointer goes with the pointer; only a focus that shows keeps it', async () => {
@@ -1566,7 +1672,7 @@ await check('shell.js: words that were on their way as the page was left come ba
 
 await check('shell.js and the apps: a theme changed elsewhere is worn from the answer the bar reads, and the app in the frame is told', async () => {
   const told = [];
-  const frame = { contentWindow: { postMessage: (m, to) => { if ('theme' in m) told.push(JSON.stringify(m) + ' ' + to); } }, listeners: {}, getAttribute: () => null, addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); }, focus() {} };
+  const frame = { contentWindow: { postMessage: (m, to) => { if ('theme' in m) told.push(JSON.stringify(m) + ' ' + to); } }, listeners: {}, classList: { remove() {} }, getAttribute: () => null, addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); }, focus() {} };
   const p = await bar([], () => ({}), false, { state: { theme: 'system' }, frame });
   const root = p.document.documentElement;
   eq(root.getAttribute('data-theme') + ' ' + told.length, 'system 0', 'as it came:');
@@ -1600,7 +1706,11 @@ await check('shell.js and the apps: a theme changed elsewhere is worn from the a
 // the app's frame in harness's page, as the shell sees it: what it is told, and where it is sent
 function frameOf(attrs = {}) {
   const f = {
-    attrs: { src: '/a/one/?in=page&view=', ...attrs }, listeners: {}, style: {}, told: [], sent: [],
+    attrs: { src: '/a/one/?in=page&view=', ...attrs }, listeners: {}, style: {}, told: [], sent: [], title: 'Log', className: '', beside: [],
+    classList: { add(c) { this.toggle(c, true); }, remove(c) { this.toggle(c, false); }, toggle(c, on) { const has = f.className.split(' ').filter((x) => x && x !== c); f.className = (on ? [...has, c] : has).join(' '); } },
+    after(e) { this.beside.push(e); },
+    // in view, and what stands in its place
+    seen() { const n = this.beside[0]; return [this.className || '-', ...(n && !n.hidden ? n.children.filter((c) => !c.hidden).map((c) => plain(c.textContent)) : [])].join(' | '); },
     getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
     addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); },
     load() { (this.listeners.load || []).forEach((fn) => fn({})); },
@@ -1633,11 +1743,11 @@ await check("shell.js: where harness's own app stands is kept with this page's a
   eq(f.told.join(), '{"ended":"","place":null}', 'nothing was kept:');
   const at = { at: '#run-9', state: { words: 'gate', typed: '', all: true, line: 40, top: 12 } };
   p.says(at);
-  eq(JSON.stringify(p.win.history.state), JSON.stringify({ app: at }), 'kept:');
+  eq(JSON.stringify(p.win.history.state), JSON.stringify({ app: at, by: '/a/one/?in=page&view=' }), 'kept:');
   // only its own frame's word, and only what has that form
   p.win.fire('message', { source: {}, data: { place: { at: '#run-1', state: null } } });
   for (const bad of [null, 'x', { at: 3 }, { at: 'https://x.test/' }, { at: '#a', state: 'x'.repeat(20000) }]) p.says(bad);
-  eq(JSON.stringify(p.win.history.state), JSON.stringify({ app: at }), 'nothing else is:');
+  eq(JSON.stringify(p.win.history.state), JSON.stringify({ app: at, by: '/a/one/?in=page&view=' }), 'nothing else is:');
   // the page is loaded again: the frame has its first address
   const g = frameOf(), q = await appPage(g, p.win.history.state);
   eq(g.told[0], JSON.stringify({ ended: '', place: at }), 'told at once (the app may be there already):');
@@ -1659,7 +1769,7 @@ await check("shell.js: where harness's own app stands is kept with this page's a
   const h = frameOf({ 'data-app': 'notes', 'data-version': '3' }), r = await appPage(h, { app: at });
   h.load();
   r.says({ at: '#other', state: null });
-  eq(h.told.join() + JSON.stringify(r.win.history.state), JSON.stringify({ app: at }), 'an owner\'s app is neither told nor heard:');
+  eq(h.told.join() + JSON.stringify(r.win.history.state), JSON.stringify({ app: null, by: '/a/one/?in=page&view=' }), 'an owner\'s app is neither told nor heard:');
 });
 
 // harness after it was stopped and started again, as such a page finds it. `st`: `session` ('none', 'new',
@@ -1683,6 +1793,7 @@ await check('shell.js: signed out, the app is told so; signed in again elsewhere
   for (const own of [true, false]) {
     const f = frameOf(own ? {} : { 'data-app': 'notes', 'data-version': '3' }), p = await appPage(f), st = { session: 'none' };
     if (own) p.says(at);
+    f.load();
     f.told.length = 0;
     restarted(p, st);
     const name = own ? 'Log' : 'an owner\'s app';
@@ -1887,20 +1998,164 @@ await check("shell.js: a page opened by a link says the link is an old one, to i
   eq(p.fetched.some((u) => u.startsWith('/desk')), false, 'it asks the desk for nothing:');
 });
 
+await check("shell.js: the link its app's page came by is kept as it is: the new one once that page is loaded anew, and not before", async () => {
+  const at = { at: '#run-9', state: null };
+  for (const spoke of [true, false]) {
+    const f = frameOf(), p = await appPage(f);
+    if (spoke) p.says(at);
+    restarted(p, { session: 'new' });
+    await p.poll();
+    eq(f.sent.join() + ' ' + p.win.history.state.by, spoke ? ' /a/one/?in=page&view=' : '/a/two/?in=page&view= /a/two/?in=page&view=', spoke ? 'an app that spoke stays:' : 'one that didn\'t is loaded by the new link:');
+  }
+});
+
+// the browser's word on how the page was come to
+const came = (type) => ({ performance: { now: () => 0, getEntriesByType: (k) => (k === 'navigation' ? [{ type }] : []) } });
+const TODAY = '/a/one/?in=page&view=', DIDNT = "off | The Log didn't load. | Try again";
+
 await check("shell.js: a frame that Back led to an address of an earlier start gets today's", async () => {
   const f = frameOf(), p = await appPage(f), at = { at: '', state: { words: 'gate' } };
+  p.says(null);
   f.load();
   p.says(at);
   await p.elapse();
-  eq(f.sent.join(), '', 'an app that answers is left alone:');
+  eq(f.sent.join() + f.seen(), 'spoke', 'an app that spoke before its load is left alone, and in view:');
+  f.load();
+  eq(f.seen(), '-', 'a page without a word is not in view:');
+  eq(f.told[f.told.length - 1], JSON.stringify({ ended: '', place: at }), 'and is asked:');
+  p.says(at);
+  await p.elapse();
+  eq(f.sent.join() + f.seen(), 'spoke', 'one that answers is left alone:');
   f.load();
   await p.elapse();
-  eq(f.sent.join(), '/a/one/?in=page&view=', 'one that doesn\'t is loaded anew:');
+  eq(f.sent.join(), TODAY, 'one that doesn\'t is loaded anew:');
+  p.says(null);
+  eq(f.told[f.told.length - 1], JSON.stringify({ ended: '', place: at }), 'and told where it was:');
   f.load();
   await p.elapse();
+  eq(f.sent.length + ' ' + f.seen(), '1 spoke', 'once:');
+});
+
+await check('shell.js: an app that says no word is sent on once, whether its load was before or after the script; then the page says so', async () => {
+  const at = { at: '#run-9', state: { words: '', typed: '', all: false } };
+  for (const how of ['before', 'after', 'never']) {
+    const f = frameOf(), p = await appPage(f, { app: at, by: TODAY }, came('back_forward'));
+    eq(f.seen() + f.sent.join(), '-', 'load ' + how + ', at first:');
+    if (how === 'after') f.load();
+    if (how !== 'never') p.win.fire('load');
+    eq(p.timeouts.some((t) => t.fn && t.ms === 8000), how === 'never', 'load ' + how + ', the long wait:');
+    await p.elapse();
+    eq(f.sent.join() + ' ' + f.seen(), TODAY + ' - | Loading…', 'load ' + how + ', sent on:');
+    f.load();
+    await p.elapse();
+    eq(f.sent.length + ' ' + f.seen(), '1 ' + DIDNT, 'load ' + how + ', silent all the same:');
+    await p.elapse();
+    eq(f.sent.length, 1, 'load ' + how + ', and not again by itself:');
+    f.beside[0].children[1].click();
+    eq(f.sent.length + ' ' + f.seen(), '2 - | Loading…', 'load ' + how + ', "Try again":');
+    p.says(null);
+    eq(f.seen() + f.told[f.told.length - 1], 'spoke' + JSON.stringify({ ended: '', place: at }), 'load ' + how + ', there, where it was:');
+    f.load();
+    await p.elapse();
+    eq(f.sent.length + ' ' + f.seen(), '2 spoke', 'load ' + how + ', it stays:');
+  }
+  // the load of what it was sent on to isn't told either
+  const f = frameOf(), p = await appPage(f), waits = (ms) => p.timeouts.filter((t) => t.fn && t.ms === ms).length;
+  // (the waits a load begins)
+  const loads = () => { const was = [waits(500), waits(1000)]; f.load(); return (waits(500) - was[0]) + ' ' + (waits(1000) - was[1]); };
+  p.says(at);
+  f.load();
+  // (the second is the one until "Loading…")
+  eq(loads(), '1 1', 'a page without a word gets half a second:');
+  // (the reader is in the frame)
+  p.document.activeElement = f;
+  f.focus = () => { p.document.activeElement = f; };
+  await p.elapse();
+  eq(f.sent.length + ' ' + waits(8000), '1 1', 'sent on, the long wait:');
+  await p.elapse();
+  eq(f.sent.length + ' ' + f.seen(), '1 ' + DIDNT, 'over:');
+  const again = f.beside[0].children[1];
+  eq(p.document.activeElement === again, true, 'the keys are on "Try again":');
+  again.click();
+  eq(p.document.activeElement === f, true, 'pressed, in the frame again:');
+  eq(loads(), '0 1', 'sent on, one gets a second:');
+  // the words are the app's name's
+  for (const [title, words] of [['Files', "Files didn't load."], ['Inbox', "The Inbox didn't load."]]) {
+    const f = frameOf(), p = await appPage(f);
+    f.title = title;
+    f.load();
+    await p.elapse();
+    f.load();
+    await p.elapse();
+    eq(f.seen(), 'off | ' + words + ' | Try again', title + ':');
+  }
+});
+
+await check('shell.js: an app that is only slow is left alone once it spoke, also where its first word came before the script', async () => {
+  const at = { at: '#run-9', state: null };
+  // (the script comes after the app's first word, and before the load of its page, or after that)
+  for (const order of ['word, load', 'load, word', 'word, window', 'window, word', 'question, load', 'load, question', 'question, window', 'window, question']) {
+    const f = frameOf(), p = await appPage(f);
+    for (const step of order.split(', ')) {
+      if (step === 'word') p.says(at);
+      if (step === 'question') p.says(null);
+      if (step === 'load') f.load();
+      if (step === 'window') p.win.fire('load');
+    }
+    await p.elapse();
+    eq(f.sent.join() + f.seen(), 'spoke', order + ':');
+    // a page without a word after it is known for one
+    f.load();
+    eq(f.seen(), '-', order + ', then Back to an old address:');
+    await p.elapse();
+    eq(f.sent.length, 1, order + ', sent on:');
+  }
+  // a second without a word: "Loading…"; its word takes that away, however late
+  const f = frameOf(), p = await appPage(f);
+  p.timeouts.filter((t) => t.fn && t.ms === 1000).forEach((t) => t.fn());
+  eq(f.seen(), '- | Loading…', 'after a second:');
+  p.says(null);
+  eq(f.seen(), 'spoke', 'its word:');
+});
+
+await check("shell.js: Back to a page whose app is known to be of an earlier start goes to today's as soon as that is loaded; so does an owner's app", async () => {
+  const at = { at: '#run-9', state: null };
+  for (const own of [true, false]) for (const [type, by, sent] of [['back_forward', '/a/old/', TODAY], ['back_forward', TODAY, ''], ['reload', '/a/old/', ''], ['navigate', '/a/old/', '']]) {
+    const f = frameOf(own ? {} : { 'data-app': 'notes', 'data-version': '3' }), p = await appPage(f, { app: own ? at : null, by }, came(type)), name = (own ? 'Log' : 'an owner\'s app') + ', ' + type + ', ' + by;
+    eq(f.sent.join(), '', name + ', what is asked of a frame before its load is dropped:');
+    eq(p.win.history.state.by, TODAY, name + ', kept from then on:');
+    // (its load, or the window's where that one wasn't heard)
+    if (own) f.load();
+    p.win.fire('load');
+    eq(f.sent.join(), sent, name + ':');
+    if (!own) {
+      f.load();
+      eq(f.sent.join(), sent, name + ', once:');
+    }
+    if (!own || !sent) continue;
+    p.says(null);
+    eq(f.told[f.told.length - 1], JSON.stringify({ ended: '', place: at }), name + ', told where it was:');
+    f.load();
+    p.says(at);
+    await p.elapse();
+    eq(f.sent.length + ' ' + f.seen(), '1 spoke', name + ', once:');
+  }
+});
+
+await check("shell.js: an app that says no word while harness isn't answering is sent on when it answers again", async () => {
+  const f = frameOf(), p = await appPage(f), read = p.answer;
+  p.says(null);
+  f.load();
+  p.answer = () => { throw new Error('gone'); };
+  await p.poll();
+  await p.poll();
   f.load();
   await p.elapse();
-  eq(f.sent.length, 2, 'twice, not for ever:');
+  eq(f.sent.length + ' ' + f.seen(), '0 ' + DIDNT, 'meanwhile:');
+  p.answer = read;
+  await p.poll();
+  await p.elapse();
+  eq(f.sent.length + ' ' + f.seen(), '1 - | Loading…', 'then:');
 });
 
 await check('shell.js: its line over the app\'s foot is told to the app by its height, and that it went', async () => {
@@ -1925,6 +2180,13 @@ await check('shell.js: its line over the app\'s foot is told to the app by its h
   p.answer = read;
   await p.poll();
   eq(p.lost() + f.told.join(), '{"under":0},{"under":32},{"under":0}', 'gone again:');
+  // of half a pixel the app's own line lies under this one: no slit between them
+  p.answer = () => { throw new Error('gone'); };
+  p.document.placeOf = (e) => (e.className === 'lost' ? { top: 767.5, bottom: 800, height: 32.5, left: 0, right: 390 } : p.document.place);
+  f.told.length = 0;
+  await p.poll();
+  await p.poll();
+  eq(f.told.join(), '{"under":32}', '32.5 px high:');
 });
 
 await check('inbox/app.js: while an urgent alert is open "No open items." is not all it says; the desk, the bar and the Inbox have the same words', async () => {
@@ -1961,7 +2223,7 @@ async function files(tree, win) {
     if ('raw' in e) return e.raw;
     if (e.error) return { status: 403, body: { error: e.error } };
     return { path, ...e };
-  }, '', win ? { window: win, location: win.location } : {});
+  }, '', win ? { window: win, location: win.location, performance: win.performance } : {});
   await p.settle();
   p.tree = tree;
   p.rows = () => p.el('entries').children.map((li) => li.children[0]);
@@ -1995,6 +2257,8 @@ function framed(past = [{ url: '', state: null }]) {
   win.parent = win;
   return win;
 }
+// the page as the browser loads it for Back or Forward, and for anything else
+const byWay = (type) => ({ getEntriesByType: (kind) => (kind === 'navigation' ? [{ type }] : []) });
 const folder = (...entries) => ({ kind: 'folder', entries: entries.map(([name, size]) => ({ name, kind: size == null ? 'folder' : 'file', size: size || 0 })) });
 
 await check('files/app.js: a folder is rows that open, each with what it is; sizes have one decimal and never ".0"; the trail leads back', async () => {
@@ -2315,7 +2579,7 @@ await check('files/app.js: the place in the page is kept with its address, so a 
   win.scrollTo(0, 120);
   win.scrollTo(0, 140);
   await p.elapse();
-  eq(JSON.stringify(win.list), '[{"url":"","state":{"y":300}},{"url":"#a","state":{"y":140}}]', 'kept:');
+  eq(JSON.stringify(win.list), '[{"url":"","state":{"y":300,"row":"a"}},{"url":"#a","state":{"y":140}}]', 'kept:');
   // loaded anew
   const again = framed(win.list), q = await files(tree, again);
   eq(again.location.hash + ' ' + again.scrollY, '#a 140', 'the same folder at the same place:');
@@ -2330,12 +2594,75 @@ await check('files/app.js: the place in the page is kept with its address, so a 
   eq(JSON.stringify(again.list[1].state), '{"y":75}', 'left at once:');
   again.history.back();
   await q.settle();
-  // a path that was not read has no place of its own
+  // a path that was not read has no place of its own, but its state as every address
   tree['b.txt'] = { gone: true };
   await q.open('b.txt');
   again.scrollTo(0, 30);
   await q.elapse();
-  eq(JSON.stringify(again.list[1]), '{"url":"#b.txt","state":null}', 'not read:');
+  eq(JSON.stringify(again.list[1]), '{"url":"#b.txt","state":{"y":0}}', 'not read:');
+});
+
+await check('files/app.js: Back after a load shows the list, also one that nobody scrolled, with the focus on the row that was pressed', async () => {
+  const tree = { '': folder(['a.txt', 5], ['r'], ['z']), r: folder(['in.txt', 5]), z: folder(), 'a.txt': { kind: 'file', size: 5, text: 'one\n' }, 'r/in.txt': { kind: 'file', size: 5, text: 'two\n' } };
+  const on = (q) => { const e = q.document.activeElement; return e ? e.getAttribute('data-name') || e.textContent : 'nowhere'; };
+  const win = framed(), page = inPage(win), p = await files(tree, win);
+  page.say({ ended: '', place: null });
+  eq(JSON.stringify(win.list), '[{"url":"","state":{"y":0}}]', 'a state of its own before anything is done:');
+  await p.open('r');
+  await p.open('in.txt');
+  eq(JSON.stringify(win.list), '[{"url":"","state":{"y":0,"row":"r"}},{"url":"#r","state":{"y":0,"row":"in.txt"}},{"url":"#r%2Fin.txt","state":{"y":0}}]', 'and every address after it:');
+  eq(page.last(), '{"place":{"at":"#r%2Fin.txt","state":{"y":0}}}', 'told:');
+  const kept = page.told[page.told.length - 1].place;
+  // the page is loaded: the focus is nowhere; then Back, which loads this one anew too
+  const came = async (list, type, place = kept) => { const w = framed(list), other = inPage(w); w.performance = byWay(type); w.parent.postMessage = (m) => { other.told.push(m); if (!m.place) other.say({ ended: '', place }); }; return [w, await files(tree, w), other]; };
+  let [w, q] = await came([...win.list.slice(0, 2), { url: '', state: null }], 'navigate');
+  eq(q.trail() + ', ' + on(q), 'Workspace /r /in.txt, nowhere', 'a load alone:');
+  [w, q] = await came(win.list.slice(0, 2), 'back_forward');
+  eq(q.trail() + ', ' + on(q), 'Workspace /r, in.txt', 'Back after it:');
+  w.history.back();
+  await q.settle();
+  eq(q.trail() + ', ' + on(q), 'Workspace, r', 'and once more:');
+  [w, q] = await came(win.list, 'back_forward');
+  eq(q.trail() + ', ' + on(q), 'Workspace /r /in.txt, in.txt', 'Forward to a file: on the trail, as without a load:');
+  // an address with no state (an older harness kept none)
+  [w, q] = await came([{ url: '', state: null }], 'back_forward');
+  eq(q.trail(), 'Workspace', 'Back to an address with no state stays there:');
+  [w, q] = await came([{ url: '', state: null }], 'reload');
+  eq(q.trail(), 'Workspace /r /in.txt', 'and a load goes to where the page stood:');
+  // the row is gone
+  delete tree.r;
+  tree[''] = folder(['a.txt', 5], ['z']);
+  [w, q] = await came(win.list.slice(0, 1), 'back_forward');
+  eq(on(q), 'Workspace', 'the row gone: on the trail, never nowhere:');
+  // pressed by the trail, there is no row
+  [w, q] = await came([{ url: '#z', state: { y: 0, row: 'old' } }], 'back_forward', null);
+  q.press(q.el('crumbs').children[0].querySelector('button'));
+  await q.settle();
+  eq(JSON.stringify(w.list), '[{"url":"#z","state":{"y":0}},{"url":"","state":{"y":0}}]', 'up the trail:');
+});
+
+await check("files/app.js: a row pressed while Back's answer is on its way leaves the step Back led to its own row and place", async () => {
+  const tree = { '': folder(['a.txt', 5], ['r']), r: folder(['in.txt', 5], ['sub']), 'r/sub': folder(['deep.txt', 5]), 'r/in.txt': { kind: 'file', size: 5, text: 'two\n' } };
+  const win = framed(), p = await files(tree, win);
+  win.scrollTo(0, 40);
+  await p.open('r');
+  win.scrollTo(0, 90);
+  const root = tree[''];
+  tree[''] = { never: true };
+  win.history.back();
+  await p.settle();
+  eq(p.trail(), 'Workspace /r', "Back's answer is on its way:");
+  await p.open('sub');
+  tree[''] = root;
+  eq(p.trail(), 'Workspace /r /sub', 'the press is what counts:');
+  eq(JSON.stringify(win.list), '[{"url":"","state":{"y":40,"row":"r"}},{"url":"#r%2Fsub","state":{"y":0}}]', 'the steps:');
+  win.history.back();
+  await p.settle();
+  eq(p.trail() + ', ' + p.document.activeElement.getAttribute('data-name') + ', ' + win.scrollY, 'Workspace, r, 40', 'Back from there:');
+  // read on there, the row stays with the step
+  win.scrollTo(0, 60);
+  await p.elapse();
+  eq(JSON.stringify(win.list[0]), '{"url":"","state":{"y":60,"row":"r"}}', 'scrolled:');
 });
 
 // Files laid out as in a window: the trail, the line under it, then rows or lines of 40 px from 80 px on (`p.head()`)
@@ -2780,7 +3107,7 @@ async function log(more = {}, hash = '', win = null) {
     const after = Number(/after=(\d+)/.exec(url)[1]);
     const lines = st.lines.filter((l) => l.seq > after);
     return { lines, last: lines.length ? lines[lines.length - 1].seq : after, utc_offset: 0, utc_changes: st.changes };
-  }, '', win ? { window: win, location: win.location, ready: (p) => logLaid(p, win) } : { location: { hash } });
+  }, '', win ? { window: win, location: win.location, performance: win.performance, ready: (p) => logLaid(p, win) } : { location: { hash } });
   await p.settle();
   p.st = st;
   p.rows = () => p.el('lines').children;
@@ -3055,6 +3382,80 @@ await check('log/app.js: Back puts the focus on the row that was pressed, also w
   eq(p.document.activeElement === p.el('filter'), true, 'the focus in the filter stays:');
 });
 
+await check('log/app.js: Back after a load puts the focus on the row that was pressed; a load moves none', async () => {
+  const on = (p) => { const e = p.document.activeElement; return !e || e === p.document.body ? 'nowhere' : e.getAttribute('data-run') || (e === p.el('filter') ? 'the filter' : e === p.el('title') ? 'the title' : '?'); };
+  const list = { words: 'step', typed: '', all: false, pressed: 180 }, open = { words: '', typed: 'step', all: false };
+  const came = async (type, past, more = longLog(), high = 700) => { const win = framed(past); win.innerHeight = high; win.performance = byWay(type); return [win, await log(more, '', win)]; };
+  let [win, p] = await came('navigate', [{ url: '', state: list }, { url: '#run-180', state: open }]);
+  eq(page1(p) + ', ' + on(p), 'Run 180, nowhere', 'a load of an open run:');
+  [win, p] = await came('back_forward', [{ url: '', state: list }]);
+  eq(page1(p) + ', ' + p.el('filter').value + ', ' + on(p), 'All, step, 180', 'Back after it:');
+  [win, p] = await came('back_forward', [{ url: '', state: { ...list, pressed: 7 } }]);
+  eq(on(p), 'the filter', 'the row gone:');
+  for (const own of [false, true]) {
+    [win, p] = await came('back_forward', [{ url: '', state: list }], { ...longLog(), down: true });
+    if (own) p.el('verify').focus();
+    p.st.down = false;
+    await p.next();
+    eq(page1(p) + ', ' + (p.document.activeElement === p.el('verify') ? '"Verify the log"' : on(p)), 'All, ' + (own ? '"Verify the log"' : '180'), own ? 'the focus is elsewhere already, and stays:' : 'an answer that came late:');
+  }
+  [win, p] = await came('back_forward', [{ url: '', state: { ...list, pressed: undefined } }]);
+  eq(on(p), 'nowhere', 'where none was pressed:');
+  [win, p] = await came('reload', [{ url: '', state: list }]);
+  eq(on(p), 'nowhere', 'a load of the list:');
+  for (const [type, where] of [['back_forward', 'the title'], ['navigate', 'nowhere']]) {
+    [win, p] = await came(type, [{ url: '', state: list }, { url: '#run-110', state: open }], longLog(110));
+    eq(page1(p) + ', ' + on(p), 'Run 110, ' + where, 'to the run, ' + type + ':');
+  }
+  // the title out of view, as in a narrow window: a load moves no focus there either
+  for (const [type, where] of [['navigate', 'nowhere'], ['back_forward', 'the title']]) {
+    [win, p] = await came(type, [{ url: '#run-100', state: null }], longLog(), 100);
+    eq(page1(p) + ', ' + on(p), 'Run 100, ' + where, 'a run further down, ' + type + ':');
+  }
+});
+
+await check("log/app.js: what the browser remembers of the filter goes under the page's own; a run's word is never the list's", async () => {
+  const words = (p) => p.el('filter').value + ' ' + p.rows().length;
+  const list = { words: 'step 17', typed: '', all: false, pressed: 180 };
+  // the browser puts its own back once the page is loaded, without a word to it
+  const back = async (past, theirs) => { const win = framed(past), p = await log(longLog(), '', win); p.el('filter').value = theirs; win.fire('pageshow'); await p.settle(); return [win, p]; };
+  let [win, p] = await back([{ url: '', state: list }], '');
+  eq(words(p), 'step 17 12', "the list's, and its lines:");
+  [win, p] = await back([{ url: '', state: null }], 'mv');
+  eq(p.el('filter').value, '', 'where nothing was typed:');
+  // (lines came by the browser's word before that)
+  win = framed([{ url: '', state: list }]);
+  p = await log({ ...longLog(), down: true }, '', win);
+  p.el('filter').value = 'no such word';
+  p.st.down = false;
+  await p.next();
+  eq(p.rows().length, 0, "drawn by the browser's word:");
+  win.fire('pageshow');
+  eq(words(p), 'step 17 12', 'drawn anew by its own:');
+  [win, p] = await back([{ url: '#run-180', state: { words: '', typed: 'step 17', all: false } }], 'mv');
+  eq(p.el('filter').value + '|' + page1(p), '|Run 180', "a run's:");
+  p.press(p.el('back'));
+  eq(words(p), 'step 17 12', '"All lines":');
+  // what the reader typed before that stays
+  win = framed([{ url: '', state: list }]);
+  p = await log(longLog(), '', win);
+  p.el('filter').value = 'step 18';
+  p.el('filter').fire('input');
+  win.fire('pageshow');
+  eq(p.el('filter').value, 'step 18', "the reader's own:");
+  eq(/<input[^>]* id="filter"[^>]* autocomplete="off"/.test(readFileSync(new URL('../src/apps/log/index.html', import.meta.url), 'utf8')), true, 'the field asks the browser to keep out:');
+  // a run that was only opened: its address keeps the list's word at once, for a load
+  win = framed();
+  p = await log(longLog(), '', win);
+  p.el('filter').value = 'step 17';
+  p.el('filter').fire('input');
+  p.press(p.runs()[1]);
+  await p.settle();
+  eq(JSON.stringify(win.list[1]), '{"url":"#run-180","state":{"words":"","typed":"step 17","all":false}}', 'kept with the run:');
+  p.press(p.el('back'));
+  eq(JSON.stringify(win.list[2]), '{"url":"","state":{"words":"step 17","typed":"","all":false}}', '"All lines" is a step with its own:');
+});
+
 await check("log/app.js: a key, a press or a scroll of the reader's ends the going back", async () => {
   const state = { words: '', typed: '', all: false, line: 165, top: 60 };
   const late = async (then) => {
@@ -3245,7 +3646,7 @@ await check('log/app.js: a run that opens by itself holds the buttons it moved, 
   [p, win] = await opens((p, win) => { p.el('verify').focus({ preventScroll: true }); far(p, win); });
   eq(win.moves + ' ' + p.el('title').getBoundingClientRect().top + ' ' + (p.document.activeElement === p.el('verify')), '2 12 true', 'the focus on a button:');
   [p, win] = await opens((p, win) => { p.document.activeElement = p.document.body; far(p, win); });
-  eq(p.document.activeElement === p.el('title'), true, 'on nothing:');
+  eq(p.document.activeElement === p.document.body, true, 'on nothing, after a load: it moves no focus:');
   // a run pressed while its address's place is still to come back opens at its title
   const state = { words: 'step 17', typed: '', all: false, line: 173, top: 45 };
   win = framed([{ url: '', state }]);
@@ -3284,7 +3685,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'inbox', event: 'answered', item: 5, title, answer: 'Allow once', key: 'once', via: 'whatsapp', bytes: 9 }, 'Item 5 answered: ' + title + ' · answer: Allow once · from WhatsApp | Inbox'],
     [{ kind: 'inbox', event: 'answered', item: 6, title, answer: 'Work', key: 'work', via: 'fallback', bytes: 9 }, 'Item 6 answered: ' + title + ' · answer: Work · by harness, as nobody answered | Inbox'],
     // (an item that harness's end took with it)
-    [{ kind: 'inbox', event: 'void', item: 8, title, why: 'harness restarted' }, 'Item 8 withdrawn: ' + title + ' · why: harness restarted | Inbox'],
+    [{ kind: 'inbox', event: 'void', item: 8, title, why: 'harness restarted' }, 'Item 8 cancelled: ' + title + ' · why: harness restarted | Inbox'],
     [{ kind: 'config', event: 'change undone', change: 4, what: 'trigger', name: 'check', via: 'desk' }, 'Change undone: trigger check · change: 4 · from the desk | Config'],
     [{ kind: 'config', event: 'signed in', server: 'mail', via: 'chat' }, 'Signed in: mail · via: chat | Config'],
     [{ kind: 'inbox', event: 'open', item: 4, title: { bytes: 44 } }, 'Item 4 opened: Private, 44 bytes | Inbox'],
@@ -3334,6 +3735,23 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'workflow', event: 'told', instance: 'trips#3', step: 'tell', member: 'anna', delivered: true }, 'Workflow told: trips#3 · step: tell · member: anna · delivered: yes | Workflow'],
     [{ kind: 'chat', event: 'held before, sent', conversation: 'family', delivered: false, why: 'ConnectionRefused', item: 9 }, 'Still not sent · in family · why: ConnectionRefused · item: 9 | Chat'],
     [{ kind: 'chat', event: 'held before, sent', item: 9, shown: false }, 'Still not sent · item: 9 | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'raw' }, 'Not delivered · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'house-search', what: 'raw' }, 'Not delivered · why: the messenger refused it · in House search | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'say' }, 'Not delivered · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'post' }, 'Not delivered · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'a_new_kind' }, 'Not delivered · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'house-search', what: 'card' }, 'Not delivered: the topic\'s card · why: the messenger refused it · in House search | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'list' }, 'Not delivered: a list with buttons · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'echo' }, 'Not delivered: what you typed on the desk · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'edit' }, 'Not delivered: a change to a message · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'clear' }, 'Not delivered: a change to a message · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'remove' }, 'Not delivered: a change to a message · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'item' }, 'Not delivered: an item · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'point' }, 'Not delivered: an item · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'again' }, 'Not delivered: a post sent again · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'file' }, 'Not delivered: a file · why: the messenger refused it | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'pin' }, 'Not delivered: a pin · why: the messenger refused it | Chat'],
+    [{ kind: 'config', event: 'away off', why: 'first_home' }, 'Away off · why: first home | Config'],
     [{ kind: 'chat', event: 'away summary', delivered: false, why: 'ConnectionRefused', item: 9 }, 'Away summary not delivered · why: ConnectionRefused · item: 9 | Chat'],
     [{ kind: 'inbox', event: 'answered', item: 3, title: title, answer: 'denied with your reason', key: 'text', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: denied with your reason · from the desk | Inbox'],
     [{ kind: 'config', event: 'ending' }, 'Harness stopping | Config'],
@@ -3372,6 +3790,51 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'gate', run: 'job 4', by: 'job:4', agent: 'coder', tool: 'worker', call: 'edit', decision: 'deny', why: 'out of its copy', arg: 'notes/a.md' }, 'worker · call: edit · decision: deny · why: out of its copy · arg: notes/a.md | Gate · job 4 · by the job “4”'],
     [{ kind: 'edit', run: 'job 4', by: 'job:4', agent: 'coder', tool: 'worker', decision: 'deny', why: 'out of its copy', arg: 'notes/a.md' }, 'worker · call: edit · decision: deny · why: out of its copy · arg: notes/a.md | Gate · job 4 · by the job “4”'],
     [{ kind: 'turn', rid: 260, run: 'task check', answer: 'The first of the', cut: true, steps: 1 }, "answered: The first of the · cut at the model's output limit · 1 step | Turn · Run 260 · Schedule: check"],
+    // (one harness took back; the one above, closed with it, is "cancelled" as the Inbox says)
+    [{ kind: 'inbox', event: 'withdrawn', item: 9, title, why: 'its run stopped' }, 'Item 9 withdrawn: ' + title + ' · why: its run stopped | Inbox'],
+    // a run harness was killed in, by the line it has from the next start (src/core.zig, cutLine), in the words of
+    // `harness log session`; then each folder beside the snapshot of before the run
+    [{ kind: 'files', rid: 202, conversation: 'main', run: 'chat', event: 'cut off', why: 'harness stopped', folders: ['notes'], before: [9], files: ['differ'], way: '/restore notes 9 puts the folder back' }, 'Cut off: harness stopped. /restore notes 9 puts the folder back · notes differs from snapshot 9 | Files · Run 202 · chat'],
+    [{ kind: 'files', rid: 203, conversation: 'house-search', run: 'chat/h1', event: 'cut off', why: 'harness stopped' }, 'Cut off: harness stopped · in House search | Files · Run 203 · chat/h1'],
+    [{ kind: 'files', rid: 204, conversation: 'main', run: 'chat', event: 'cut off', why: 'harness stopped', folders: ['notes', 'site', '/'], before: [9, 4, 2], files: ['differ', 'same', 'unknown'], way: '/restore notes 9 and /restore / 2 put the folders back' }, 'Cut off: harness stopped. /restore notes 9 and /restore / 2 put the folders back · notes differs from snapshot 9 · site is as in snapshot 4 · the workspace may differ from snapshot 2 | Files · Run 204 · chat'],
+    [{ kind: 'files', rid: 204, conversation: 'main', run: 'chat', event: 'cut off', why: 'harness stopped', folders: ['site'], before: [4], files: ['same'] }, 'Cut off: harness stopped · site is as in snapshot 4 | Files · Run 204 · chat'],
+    // (what only a later start could look at)
+    [{ kind: 'files', rid: 202, conversation: 'main', run: 'chat', event: 'folder looked at', folders: ['notes'], before: [9], files: ['unknown'], way: '/restore notes 9 puts the folder back' }, 'Folder looked at. /restore notes 9 puts the folder back · notes may differ from snapshot 9 | Files · Run 202 · chat'],
+    // (the line of before 0.5.2, one for each folder: its fields by their names, and no run's own line)
+    [{ kind: 'files', event: 'cut off', run: 202, folder: 'notes', before: 9, files: 'differ', way: true }, 'Cut off · folder: notes · before: 9 · files: differ · way: yes | Files · 202'],
+    // a command a killed harness left, that /stop ended or couldn't (it has the run's number alone)
+    [{ kind: 'chat', event: 'command ended', run: 205, conversation: 'main', why: null }, 'Command ended | Chat · Run 205'],
+    [{ kind: 'chat', event: 'command not ended', run: 205, conversation: 'house-search', why: 'still going after it was ended' }, 'Command not ended · in House search · why: still going after it was ended | Chat · Run 205'],
+    [{ kind: 'chat', event: 'command not ended', run: 205, conversation: 'main', why: 'harness was started from it' }, 'Command not ended · why: harness was started from it | Chat · Run 205'],
+    [{ kind: 'chat', event: 'command not ended', run: 205, conversation: 'main', why: 'not known which process it is' }, 'Command not ended · why: not known which process it is | Chat · Run 205'],
+    // a goal's runs; the runs of an older log are "done" as a schedule's
+    [{ kind: 'task', name: 'garden', event: 'goal run started' }, 'Goal run started: garden | Schedule'],
+    [{ kind: 'task', name: 'garden', event: 'goal run done', sent: true }, 'Goal run done: garden · sent: yes | Schedule'],
+    [{ kind: 'task', name: 'garden', event: 'goal run done', sent: false, why: 'the answer was NOTHING' }, 'Goal run done: garden · sent: no · why: the answer was NOTHING | Schedule'],
+    // (why the run failed, not why its message wasn't sent)
+    [{ kind: 'task', event: 'goal run failed', name: 'garden', sent: true, why: 'Model budget used up: 3 of 3.' }, 'Goal run failed: garden · why: Model budget used up: 3 of 3 · sent: yes | Schedule'],
+    [{ kind: 'task', event: 'goal run failed', name: 'garden', sent: false, why: 'Model budget used up: 3 of 3.' }, 'Goal run failed: garden · why: Model budget used up: 3 of 3 · sent: no | Schedule'],
+    [{ kind: 'task', name: 'garden', event: 'goal run failed', why: 'its agent is not defined', agent: 'coder' }, 'Goal run failed: garden · why: its agent is not defined · agent: coder | Schedule'],
+    [{ kind: 'task', name: 'garden', event: 'goal done', run: 'goal garden/9', outside: false }, 'Goal done: garden · outside: no | Schedule · goal garden/9'],
+    // a channel that asks to wait, and what goes out there after that: the text's first messages may be there already
+    [{ kind: 'chat', event: 'rate limited', conversation: 'main', wait_s: 20 }, 'Channel asked to wait: 20 s | Chat'],
+    [{ kind: 'chat', event: 'rate limited', conversation: 'house-search', wait_s: 3600 }, 'Channel asked to wait: 3600 s · in House search | Chat'],
+    [{ kind: 'send', event: 'sent', text: 'Dinner at 7.', bytes: 12, to: 'family', delivered: null, later: true, message: 0, parts: 0 }, 'Sent later: Dinner at 7 · its channel asked to wait · to: family | Send'],
+    [{ kind: 'send', event: 'sent', text: 'The whole list.', bytes: 9000, to: 'main', delivered: null, later: true, message: 5, parts: 1 }, 'Sent in part, the rest later: The whole list · its channel asked to wait | Send'],
+    [{ kind: 'send', rid: 19, run: 'task quotes', event: 'sent', after: 'Too many steps.', bytes: 15, to: 'main', delivered: null, later: true }, 'Sent later: Too many steps · its channel asked to wait | Send · Run 19 · task quotes'],
+    [{ kind: 'send', event: 'sent', text: { bytes: 44 }, to: 'main', delivered: null, later: true }, 'Sent later: Private, 44 bytes · its channel asked to wait | Send'],
+    // what a symbolic link stands in the place of now (`undoSaid` in session.zig)
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 2, left: 1, kept: 1, links: 1, failed: 1 }, 'Undone: 2 files in notes; 1 changed since, left as it is; 1 left as it is: no copy of it is kept; 1 is a link now, not undone; 1 could not be put back | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', links: 2 }, 'Undo: nothing put back in notes; 2 are links now, not undone | Files · Run 15'],
+    // the runs of a killed harness that had a command going in the folder a restore wrote
+    [{ kind: 'files', event: 'restore', folder: 'notes', id: 7, before_id: 9, written: 2, deleted: 1, left: 1, going: [202] }, 'Restore · folder: notes · id: 7 · before id: 9 · written: 2 · deleted: 1 · 1 left as it is: no copy of it is kept · run 202 had a command going there | Files'],
+    [{ kind: 'files', event: 'restore', folder: 'notes', id: 7, before_id: 9, written: 2, deleted: 1, going: [202, 205, 207] }, 'Restore · folder: notes · id: 7 · before id: 9 · written: 2 · deleted: 1 · runs 202, 205 and 207 had commands going there | Files'],
+    [{ kind: 'files', event: 'restore', folder: 'notes', id: 7, before_id: 9, written: 2, deleted: 1, going: [] }, 'Restore · folder: notes · id: 7 · before id: 9 · written: 2 · deleted: 1 | Files'],
+    // where outside text came from: a case and a job's report in the words of harness's question (src/outside.zig), all else as before
+    [{ kind: 'turn', rid: 260, run: 'chat', event: 'failed', why: 'ConnectionRefused', outside: ['case Boiler leaks', 'job 3', 'page a.example'], outside_more: 2 }, 'Failed · why: ConnectionRefused · outside: the case “Boiler leaks”, the report of job 3, page a.example, and 2 more | Turn · Run 260 · chat'],
+    [{ kind: 'turn', rid: 260, run: 'chat', event: 'summarised', turns: 4, outside: ['case הדוד'] }, 'Summarised · turns: 4 · outside: the case “הדוד” | Turn · Run 260 · chat'],
+    [{ kind: 'turn', rid: 260, run: 'chat', event: 'failed', why: 'ConnectionRefused', outside: ['page a.example', 'job', 'job Boiler', 'mail quoted'], outside_more: 2 }, 'Failed · why: ConnectionRefused · outside: page a.example, job, job Boiler, mail quoted · outside more: 2 | Turn · Run 260 · chat'],
+    [{ kind: 'gate', rid: 260, run: 'chat', tool: 'shell', arg: 'ls', decision: 'ask', outside: ['case Boiler leaks'] }, 'shell · decision: ask · arg: ls | Gate · Run 260 · chat'],
   ];
   for (const [l, said] of lines) eq(await say(l), said, l.kind + ' ' + (l.event || '') + ':');
   // an alert's own steps are no run's last line
@@ -3379,7 +3842,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 9], ['kept bowl', 1], ['item answered', 6], ['sent in part', 2], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['cancelled', 1], ['withdrawn', 1], ['cut off', 5], ['cut off run 202', 1], ['run 202', 2], ['folder looked at', 1], ['/restore notes 9', 3], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 14], ['kept bowl', 1], ['item answered', 6], ['sent in part', 3], ['task done', 4], ['schedule done', 4], ['house search', 6], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 12], ['run 1', 4], ['gate notes/a.md', 2], ['command ended run 205', 4], ['run 205', 4], ['goal run garden', 6], ['rate limited', 2], ['channel asked to wait', 6], ['sent later', 4], ['links now', 1], ['had a command', 2], ['boiler leaks', 1], ['report of job 3', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
@@ -3465,6 +3928,36 @@ await check('log/app.js: a run cut off, or ended when the list no longer holds i
   await p.next();
   await p.settle();
   eq(facts(p) + ' ' + p.el('going').hidden, 'in House search true', 'cut off:');
+  // its line of the next start says it, in its row and on its page, whether the list has it yet or not
+  const row = { kind: 'files', rid: 19, conversation: 'house-search', run: 'task quotes', event: 'cut off', why: 'harness stopped' };
+  const more = { folders: ['notes'], before: [9], files: ['differ'], way: '/restore notes 9 puts the folder back' };
+  for (const [had, end] of [[{}, ''], [more, ''], [more, 'Cut off: harness stopped.']]) {
+    const c = await log();
+    c.press(c.runs()[0]);
+    await c.settle();
+    c.st.down = true;
+    await c.next();
+    c.st.runs = [{ ...c.st.runs[0], running: false, end }, c.st.runs[1]];
+    c.st.lines.push(L(21, { ...row, ...had }));
+    c.st.down = false;
+    await c.next();
+    await c.settle();
+    eq(facts(c) + ' ' + c.el('going').hidden, 'Cut off: harness stopped. true', 'its row:');
+    eq(c.runs()[0].querySelector('.bad') ? 'marked' : 'not marked', 'marked', 'as an end without an answer:');
+    if (!c.el('fresh').hidden) c.press(c.el('fresh'));
+    eq(plain(c.rows()[0].children[0].textContent), had.way ? 'Cut off: harness stopped. /restore notes 9 puts the folder back · notes differs from snapshot 9 · in House search' : 'Cut off: harness stopped · in House search', 'its page:');
+    eq(c.rows()[0].className, 'bad', 'its line is marked:');
+    // read anew, the list has it from the line as well
+    const d = await log({ runs: c.st.runs, lines: c.st.lines });
+    eq(facts(d), 'Cut off: harness stopped.', 'read anew:');
+  }
+  // a run that ended is not cut off, whatever a line after that says
+  const ended = await log();
+  ended.press(ended.runs()[0]);
+  await ended.settle();
+  ended.st.lines.push(L(21, { kind: 'turn', rid: 19, run: 'task quotes', answer: 'Done.', steps: 3 }), L(22, { ...row }));
+  await ended.next();
+  eq(facts(ended) + ' ' + ended.el('going').hidden, 'Answered true', 'ended before:');
   // more than 99 others started since: its own last line says it
   for (const [last, said] of [[{ answer: 'Done.', steps: 3 }, 'Answered'], [{ ended_by: 'Too many steps.', steps: 3 }, 'Too many steps.']]) {
     const q = await log();
@@ -3523,22 +4016,32 @@ await check('log/app.js: a line written after the page was drawn waits behind "N
   eq(p.el('fresh').textContent, '1 new line', 'the undo of its changes waits:');
   p.press(p.el('fresh'));
   eq(plain(p.rows()[0].children[0].textContent), 'Undone: 2 files in notes', 'and is on its page:');
+  // a command it left, that /stop ended later or didn't: a line of its page too; another run's is not
+  p.st.lines.push(L(28, { kind: 'chat', event: 'command ended', run: 1, conversation: 'main' }), L(29, { kind: 'chat', event: 'command ended', run: 19, conversation: 'main' }), L(30, { kind: 'chat', event: 'command not ended', run: 19, conversation: 'main', why: 'harness was started from it' }));
+  await p.next();
+  eq(p.el('fresh').textContent, '2 new lines', 'what became of its commands waits:');
+  p.press(p.el('fresh'));
+  eq(p.rows().slice(0, 2).map((r) => plain(r.children[0].textContent)).join(' | '), 'Command not ended · why: harness was started from it | Command ended', 'and is on its page:');
+  // (a line that only names a run is not of it)
+  p.st.lines.push(L(31, { kind: 'chat', event: 'started', run: 19, conversation: 'main' }));
+  await p.next();
+  eq(p.el('fresh').hidden + ' ' + p.rows().length, 'true 7', 'no line of its page:');
   // "All lines": everything written meanwhile is there, the focus on the run that was open
   p.press(p.el('back'));
-  eq(p.rows().length, 14, 'all lines:');
+  eq(p.rows().length, 18, 'all lines:');
   eq(p.el('title').textContent, 'Lines, newest first', 'the heading:');
   eq(p.document.activeElement === p.runs()[0], true, 'the focus on the run that was open:');
   eq(p.runs().map((b) => b.getAttribute('aria-current')).join(','), 'false,false', 'no run is marked:');
   // a run that can't be read: what is shown stays, and the line says which
   p.st.runs = [...p.st.runs, { rid: 77, time: '2026-12-20T19:35:00Z', label: 'gone run', by: 'owner', conversation: 'main', parent: null, steps: null, end: '' }];
-  p.st.lines.push(L(28, { kind: 'config', event: 'reload' }));
+  p.st.lines.push(L(29, { kind: 'config', event: 'reload' }));
   await p.next();
   p.press(p.el('fresh'));
   await p.settle();
   p.press(p.runs()[2]);
   await p.settle();
   eq(p.el('lost').textContent, 'Not opened: no such run in the log.', 'a run that is not there:');
-  eq(p.rows().length, 15, 'the lines stay:');
+  eq(p.rows().length, 18, 'the lines stay:');
 });
 
 const named = (p) => p.runs().map((b) => b.getAttribute('data-rid')).join();
@@ -3721,6 +4224,14 @@ await check('log/app.js: the check names the line it found with its time, and "l
   eq(shown().join('|') + ' ' + p.el('state').textContent, 'Workflow started: trips-3 1 line', 'and it is there:');
   p.type('');
   eq(p.rows().length + ' ' + p.el('state').textContent, '7 7 lines', 'only when asked for:');
+  // of a log with more lines than were read, only those were looked through; of a run all
+  const more = await log({ lines: p.st.lines.map((l) => ({ ...l, seq: l.seq + 100 })), verify: { ok: true, lines: 107, broken_at: 0 } });
+  more.type('line 17');
+  eq(more.el('state').textContent, 'No match in the newest 7 lines.', 'older lines there:');
+  more.press(more.runs()[1]);
+  await more.settle();
+  more.type('line 17');
+  eq(more.el('state').textContent, 'No line matches.', "a run's lines are all there:");
   // what stands there is no line of the log's
   eq(await check({ broken_at: 5 }), 'line 5, or one before it, was changed, removed or reordered.', 'its number alone:');
   p.type('line 4711');
@@ -3895,6 +4406,13 @@ await check("common/style.css: what failed is in its own colour wherever it is s
   for (const e of ['p#state.state', 'p.tools > span#verified', 'ul#lines.list.lines > li > div.what', 'ul#lines.list.lines > li.bad > div.meta']) { const got = won(e, 'color'); if (got && got.value === 'var(--bad)') throw new Error(e + ' is in the colour of what failed, by ' + got.sel); }
 });
 
+await check('common/shell.css: a frame is not in view before its app\'s first word, nor one that didn\'t load; an answer at the foot is dimmed', () => {
+  const css = readFileSync(here('../src/apps/common/shell.css'), 'utf8');
+  // (15 s at most, for a browser whose shell.js never ran)
+  eq(css.includes('\n.under > iframe:not([data-app]):not(.spoke) { animation: late 0s 15s backwards; }\n@keyframes late { from { opacity: 0; } }\n'), true, 'before its first word:');
+  eq(css.includes('\n.under > iframe.off { visibility: hidden; }\n'), true, 'one that didn\'t load:');
+  eq(css.includes('#bar .choices button.far { cursor: default; opacity: 0.5; }'), true, 'an answer at the foot of the list looks as one that is off:');
+});
 await check("common/style.css: under the system's contrast theme what a fill or a shadow marks is an edge; the block stands before the last one", () => {
   const css = STYLE.replace(/\/\*[^]*?\*\//g, '');
   const at = css.indexOf('@media (forced-colors: active)'), last = css.indexOf('@media (prefers-reduced-motion: reduce)');
@@ -4250,6 +4768,25 @@ await check("log/app.js, files/app.js, inbox/app.js: what the old link was asked
   }
 });
 
+await check('the fonts are loaded as the page starts, for their addresses end with this start of harness', async () => {
+  for (const file of [SHELL, INBOX, FILES, LOG]) {
+    const asked = [];
+    // (one of them is refused: nothing is thrown for it)
+    const faces = ['Chakra Petch 600', 'JetBrains Mono 400', 'JetBrains Mono 500'].map((name, i) => ({ load() { asked.push(name); return i === 1 ? Promise.reject(new Error('NetworkError')) : Promise.resolve([]); } }));
+    const p = page(file, false, () => ({ items: [], lines: [], runs: [], path: '', kind: 'folder', entries: [] }), '', { ready({ document }) { document.fonts = { forEach: (fn) => faces.forEach(fn) }; } });
+    eq(asked.join(), 'Chakra Petch 600,JetBrains Mono 400,JetBrains Mono 500', file + ':');
+    await p.settle();
+  }
+});
+
+await check("inbox/app.js: in harness's page it says a word at once, and is told what that page has to say", async () => {
+  const win = framed(), page = inPage(win), p = await inbox([item(10, 'open')], { down: true }, '', { window: win, location: win.location });
+  eq(JSON.stringify(page.told[0]), '{"place":null}', 'also where no answer comes:');
+  eq(page.told.length, 1, 'once:');
+  const alone = framed();
+  alone.postMessage = () => { throw new Error('nobody is there'); };
+  await inbox([item(10, 'open')], {}, '', { window: alone, location: alone.location });
+});
 await check("log/app.js, inbox/app.js: what they say at the foot stands above harness's page's line", async () => {
   const css = readFileSync(here('../src/apps/common/style.css'), 'utf8');
   eq(/\np\.lost \{ position: fixed; left: 0; right: 0; bottom: var\(--under, 0px\);/.test(css) && css.includes('\nbody.lost { padding-bottom: calc(84px + var(--under, 0px)); }'), true, 'the sheet:');
@@ -4280,6 +4817,15 @@ await check("log/app.js: a load of harness's page brings the open run back, with
   p.type('1');
   win.scrollTo(0, win.scrollY + 300);
   await p.elapse();
+  // Back to the first address, by the browser: there it stays, whatever that page kept
+  {
+    const back = framed([{ url: '', state: null }]), other = inPage(back);
+    back.performance = byWay('back_forward');
+    const q = await log(longLog(), '', back);
+    other.say({ ended: '', place: page.told[page.told.length - 1].place });
+    await q.settle();
+    eq(page1(q) + back.location.hash, 'All', 'come back to by the browser:');
+  }
   const kept = page.told[page.told.length - 1].place, now = (p, win) => [plain(p.el('title').textContent), p.el('filter').value, win.location.hash, win.scrollY, p.runs().length].join(' | ');
   eq(kept.at + ' ' + kept.state.words + ' ' + kept.state.typed + ' ' + kept.state.all, '#run-180 1 gate true', 'told:');
   const was = now(p, win);
@@ -4292,6 +4838,7 @@ await check("log/app.js: a load of harness's page brings the open run back, with
     await q.settle();
     eq(now(q, again), was, (late ? 'after the first answer' : 'at once') + ':');
     eq(again.list.length, 1, 'no step more:');
+    eq(!q.document.activeElement || q.document.activeElement === q.document.body, true, 'and the focus is nowhere, as after every load:');
     q.press(q.el('back'));
     await q.settle();
     eq(q.el('filter').value, 'gate', 'the filter over all lines, too:');

@@ -38,8 +38,11 @@ urgent ones first, then the oldest, each whole and none folded: its text,
 and the draft an answer would send, with its choices and a text box where
 the item takes text. An answer that allows something is taken only once the
 item's title, its text and its draft have been in view from the first line to
-the last, and while the answer itself is; "Show all" leads to the lines
-not seen yet. "Deny" and its like answer at once. The list never opens by
+the last, and while the answer itself is, at least half of it; "Show all"
+leads to the lines not seen yet. Where the list fades over its last 40 px,
+a line isn't read, while an answer still counts in the upper half of the
+fade. An answer lower than that is dimmed as one that is off; a press on it
+brings it into view. "Deny" and its like answer at once. The list never opens by
 itself and pushes nothing, so the app keeps its place. Escape closes it
 and keeps the words; a press in the app doesn't close it while a field
 holds text. The keyboard goes to the app only by a press on it or with
@@ -81,6 +84,10 @@ you are signed in again, in another tab or from the Gweyn Harness app, the
 page takes its new link by itself, and Inbox, Log and Files go on where they
 stand, with what is typed in them. An app of your own isn't loaded without
 you: "This app is from an earlier start of harness." has "Reload" beside it.
+Back to a page from before the restart opens Inbox, Log or Files at today's
+link too, where it stood. While an app hasn't loaded, the page says
+"Loading…" in its place, and when nothing comes, "The Log didn't load." with
+"Try again".
 When harness itself was replaced meanwhile (an update, a new build), the same
 line says "harness was updated." on every page, the built-in apps' too: the
 page's own scripts are the ones of before. It stands in place of "This app has
@@ -134,8 +141,9 @@ browser's history, not in the address, and harness's page keeps the same for a
 load of its own. The address opened anew, from the desk or typed, starts at
 the list. Files keeps how far the page was scrolled. A press or a scroll of yours (by the wheel or a key) before the page
 is there ends the going back; Shift alone or a sideways swipe doesn't. Back
-puts the focus on the row that was pressed there, in a window of any size. Where
-that row is gone by then, it is on the one in its place.
+puts the focus on the row that was pressed there, in a window of any size, also
+when the page was loaded in between. Where that row is gone by then, it is on the
+one in its place. A load of the page moves no focus.
 
 **What is open in Files** is read again when the page is shown again, and
 every 20 s in sight. Rows and lines that are there still stay where they are,
@@ -156,6 +164,11 @@ handed over) are left out. "Not sent yet" is a message kept to be sent again,
 "Held" one over its conversation's hourly limit, "Sent without its file" one
 whose words arrived alone, "Sent with 1 of 3 files" one that arrived with some
 of them ("Sent, but not whole" in a log of before 0.5.2, which has no count).
+"Sent later" is one whose channel asked to wait ("Channel asked to wait: 20 s"
+is the line of that): it goes out there after that, and has a line "Not
+delivered" if it doesn't get through ("Not delivered: the topic's card" of what
+is no message of its own); "Sent in part, the rest later" the same of
+one whose first messages had arrived.
 Where the event is what was tried, the row says
 first what came of it: "Alert 2 not placed", "Workflow message not delivered",
 "Still not sent". Such a line isn't found by its event (`rang`). A
@@ -166,8 +179,13 @@ No line is left out. The line of an undo names the run it was for ("Files · Run
 back and what wasn't, in the words of `harness log session`: "Undone: 3 files in
 notes; 1 changed since, left as it is", "Undo: nothing put back in notes". A file
 nobody changed can stay too, where harness keeps no copy of what stands there: "2
-left as they are: no copy of them is kept", in the line of a restore as well. The
-run of a schedule is
+left as they are: no copy of them is kept", in the line of a restore as well; a
+restore also says "run 202 had a command going there" of a run that harness was
+killed in. The line of such a command that `/stop` ended, or couldn't, names its
+run, is found by `run 202` and stands on that run's page, as in `harness log
+session`. Where a line says
+what outside text its run had read, a case is "the case “NAME”" and a job "the
+report of job 3", as in harness's questions. The run of a schedule is
 "Schedule: NAME", of a goal "Goal: NAME", of a trigger "Trigger: NAME"; one
 you started by hand says "started by you". A run's title stands in quotation
 marks where it is the words of your own message. The filter looks at these
@@ -178,7 +196,8 @@ one also when it is older than the lines the page has read.
 
 These pages and the built-in apps are set in the desk's fonts, served
 beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,
-`/a/TOKEN/fonts/NAME.woff2`). An app of yours that asks for one of these
+`/a/TOKEN/fonts/NAME.woff2`) and loaded as the page starts, as TOKEN ends with
+this start of harness. An app of yours that asks for one of these
 names and has no such file gets harness's, so a fork looks as the app it was
 made from. Nothing answers without this start's token,
 a font and the stylesheet included: an old link, an unknown app or a save

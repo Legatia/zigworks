@@ -2403,12 +2403,16 @@ test "the_bar_allows_nothing_while_a_line_of_an_items_text_is_out_of_view" {
     try expectHas(shell_js, "u115f\\\\u1160\\\\u17b4\\\\u17b5\\\\u180b-\\\\u180f\\\\u200b-\\\\u200f\\\\u2028-\\\\u202e\\\\u2060-\\\\u206f");
     try expectHas(shell_js, "u2800\\\\u3164\\\\ufe00-\\\\ufe0f\\\\ufeff\\\\uffa0");
     try expectHas(shell_js, "if (!bar.hidden && !document.hidden) every(reads);");
-    try expectHas(shell_js, "if (bar.classList.contains(\"more\")) foot = Math.min(foot, r.bottom - (off ? 72 : 40));");
+    // (letters under the list's fade aren't read; an answer counts in its upper half)
+    try expectHas(shell_js, "if (bar.classList.contains(\"more\")) foot = Math.min(foot, r.bottom - (off ? 72 : 40) + (answer ? 20 : 0));");
     try expectHas(shell_js, "if (old.said === b.said) {");
-    // in sight: half of the answer itself; else it is brought there, held, and nothing is sent
+    // in sight: half of the answer itself; else it looks off, it is brought there, held, and nothing is sent
+    try expectHas(shell_js, "return inView(x.getBoundingClientRect(), 0.5, true);");
+    try expectHas(shell_js, "x.classList.toggle(\"far\", !sent(b) && !bar.hidden && !near(x));");
+    try expectHas(shell_js, "if (x.contains(e.target)) p.hid = !near(x);");
     try expectHas(shell_js, "if (b.allows.indexOf(pressed) >= 0) {");
-    try expectHas(shell_js, "var near = inView(pressed.getBoundingClientRect(), 0.5) && !atWork(e).some(function (p) {\n        return p.hid;");
-    try expectHas(shell_js, "if (!near || !b.read) return;");
+    try expectHas(shell_js, "var seen = near(pressed) && !atWork(e).some(function (p) {\n        return p.hid;");
+    try expectHas(shell_js, "if (!seen || !b.read) return;");
     try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, own ? 0 : rolled.at, b.since), e)) return;");
     // a key held down presses once: not again as the hold ends
     try expectHas(shell_js, "if (on ? !pressOf(e) || !(e.repeat || e.metaKey) : !e.repeat || e.key !== \"Enter\") return;");
