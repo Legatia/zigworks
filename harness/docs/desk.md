@@ -55,8 +55,9 @@ is signed in again the bar says "harness was updated." with "Reload" beside
 it; nothing is loaded anew without you. "Reload" keeps the open conversation,
 the words typed in every conversation, under an item and in "Your own words"
 of Settings, and messages on their way; it doesn't keep the open Settings
-dialog, a photo being fitted or what stands in a connector's form. While a
-live session runs, or harness isn't answering, the bar says that first. When
+dialog, a photo being fitted or what stands in a connector's form. It waits
+for the reply to an answer that is on its way, 3 s at most. While a live
+session runs, or harness isn't answering, the bar says that first. When
 the desk app signs in again it loads the desk anew by itself.
 
 A limit: a program running as you on this computer could read the code
