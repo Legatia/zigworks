@@ -4,6 +4,7 @@
 //! from; this file names those sources and words the line a question
 //! carries. Pure: agent.zig keeps the mark, core.zig sets it at the edges.
 const std = @import("std");
+const askshow = @import("askshow.zig");
 const jv = @import("jv.zig");
 const mail = @import("mail.zig");
 const util = @import("util.zig");
@@ -71,7 +72,8 @@ pub fn line(a: Allocator, all: []const []const u8) ![]const u8 {
         } else if (std.mem.startsWith(u8, n, "mail ")) {
             try o.print(a, "mail from {s}", .{n["mail ".len..]});
         } else if (std.mem.startsWith(u8, n, "case ")) {
-            try o.print(a, "the case “{s}”", .{n["case ".len..]});
+            const name = n["case ".len..];
+            if (name.len > 0) try o.print(a, "the case “{s}”", .{name}) else try o.appendSlice(a, "a case");
         } else if (std.mem.startsWith(u8, n, "job ")) {
             try o.print(a, "the report of {s}", .{n});
         } else if (std.mem.eql(u8, n, "job")) {
@@ -201,20 +203,24 @@ pub fn outsideTool(tool: []const u8) bool {
 }
 
 /// The source of a case's wake: "case " and the case's name, one line of
-/// at most `name_max` bytes, without quotation marks. The caller frees it.
+/// at most `name_max` bytes, without quotation marks and without what isn't
+/// seen or turns the direction; "case " alone where nothing is left of it.
+/// The caller frees it.
 pub fn caseName(a: Allocator, title: []const u8) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(a);
-    try out.appendSlice(a, "case ");
-    var it = (std.unicode.Utf8View.init(util.cut(title, 60)) catch std.unicode.Utf8View.initUnchecked("")).iterator();
+    var seen: std.ArrayList(u8) = .empty;
+    defer seen.deinit(a);
+    var it = (std.unicode.Utf8View.init(title) catch std.unicode.Utf8View.initUnchecked("")).iterator();
     while (it.nextCodepointSlice()) |ch| {
         const mark = for ([_][]const u8{ "\"", "“", "”", "„", "‟" }) |q| {
             if (std.mem.eql(u8, ch, q)) break true;
         } else false;
-        if (!mark) try out.appendSlice(a, if (ch.len == 1 and (ch[0] < 0x20 or ch[0] == 0x7f)) " " else ch);
+        if (mark) continue;
+        if (ch.len == 1 and (ch[0] < 0x20 or ch[0] == 0x7f)) {
+            try seen.append(a, ' ');
+        } else if (!askshow.hides(std.unicode.utf8Decode(ch) catch continue)) try seen.appendSlice(a, ch);
     }
-    if (title.len > 60) try out.appendSlice(a, "…");
-    return out.toOwnedSlice(a);
+    const name = std.mem.trim(u8, seen.items, " ");
+    return std.mem.concat(a, u8, &.{ "case ", util.cut(name, 60), if (name.len > 60) "…" else "" });
 }
 
 /// The source of job `n`'s report or question: "job 3". The caller frees it.
@@ -261,6 +267,7 @@ test "the_line_names_three_and_counts_the_rest" {
     try t.expectEqualStrings("This run read outside text first: page blog.example, mail from x@y.example.", try line(a, &.{ "page blog.example", "mail x@y.example" }));
     // a case by its name, a helper's report by its job's number
     try t.expectEqualStrings("This run read outside text first: the case “boiler”, the report of job 3.", try line(a, &.{ "case boiler", "job 3" }));
+    try t.expectEqualStrings("This run read outside text first: a case, the report of job 3.", try line(a, &.{ "case ", "job 3" }));
     // (kept so by harness before 0.5.2, for either)
     try t.expectEqualStrings("This run read outside text first: a case or a job.", try line(a, &.{"job"}));
     try t.expectEqualStrings("This run read outside text first: search, quoted mail, forwarded, and 2 more.", try line(a, &.{ "search", "mail quoted", "forwarded", "history", "mcp fake" }));
@@ -282,6 +289,12 @@ test "a_case_is_named_as_it_is_called" {
         .{ "Kühlschrank “alt”, 2nd\n\"try\"", "case Kühlschrank alt, 2nd try" },
         .{ "üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü", "case üüüüüüüüüüüüüüüüüüüüüüüüüüüüüü…" },
         .{ "\xff", "case " },
+        // nothing of it is left to see
+        .{ "“”", "case " },
+        .{ "\" \n\u{200b}\"", "case " },
+        // what turns the direction, or isn't seen
+        .{ "a\u{202e}b\u{200f}c\u{2066} d\u{feff}", "case abc d" },
+        .{ "\u{202e}x", "case x" },
     };
     for (cases) |x| {
         const n = try caseName(t.allocator, x[0]);
