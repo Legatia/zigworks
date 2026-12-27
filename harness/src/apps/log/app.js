@@ -345,7 +345,7 @@
     "inbox not written": "Inbox not written",
     "inbox open": "opened",
     "inbox remind": "Reminder of what waits",
-    "inbox void": "withdrawn",
+    "inbox void": "cancelled",
     "job input-required": "needs input",
     "memory add": "added",
     "memory correct": "corrected",
@@ -748,7 +748,7 @@
       if (total === 0) counted = "No lines yet.";
       else if (total > ROWS) counted = "The newest " + ROWS + (part ? "" : " of " + total) + " lines";
       else counted = (part ? "The newest " : "") + total + (total === 1 ? " line" : " lines");
-    } else if (n === 0) counted = "No line matches.";
+    } else if (n === 0) counted = part ? "No match in the newest " + total + (total === 1 ? " line." : " lines.") : "No line matches.";
     else if (named) counted = n === 1 ? "1 line" : n + " lines";
     else counted = n + " of " + (part ? "the newest " : "") + total + (total === 1 ? " line" : " lines") + (n > ROWS ? SEP + "the newest " + ROWS + " shown" : "");
     status();

@@ -930,6 +930,11 @@ under `harness-vVERSION`.
   on the row that was pressed, as without a load.
 - A load of the Log with a run open leaves the focus alone in a narrow window
   too.
+- The Log's filter says "No match in the newest 500 lines." where older lines
+  weren't looked through; "No line matches." was there for both.
+- A question harness closed itself, as when it was started again, is
+  "cancelled" in the Log as in the Inbox, no longer "withdrawn"; the filter
+  finds it by that word.
 
 ### Times
 

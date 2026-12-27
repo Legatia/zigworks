@@ -3453,7 +3453,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'inbox', event: 'answered', item: 5, title, answer: 'Allow once', key: 'once', via: 'whatsapp', bytes: 9 }, 'Item 5 answered: ' + title + ' · answer: Allow once · from WhatsApp | Inbox'],
     [{ kind: 'inbox', event: 'answered', item: 6, title, answer: 'Work', key: 'work', via: 'fallback', bytes: 9 }, 'Item 6 answered: ' + title + ' · answer: Work · by harness, as nobody answered | Inbox'],
     // (an item that harness's end took with it)
-    [{ kind: 'inbox', event: 'void', item: 8, title, why: 'harness restarted' }, 'Item 8 withdrawn: ' + title + ' · why: harness restarted | Inbox'],
+    [{ kind: 'inbox', event: 'void', item: 8, title, why: 'harness restarted' }, 'Item 8 cancelled: ' + title + ' · why: harness restarted | Inbox'],
     [{ kind: 'config', event: 'change undone', change: 4, what: 'trigger', name: 'check', via: 'desk' }, 'Change undone: trigger check · change: 4 · from the desk | Config'],
     [{ kind: 'config', event: 'signed in', server: 'mail', via: 'chat' }, 'Signed in: mail · via: chat | Config'],
     [{ kind: 'inbox', event: 'open', item: 4, title: { bytes: 44 } }, 'Item 4 opened: Private, 44 bytes | Inbox'],
@@ -3541,6 +3541,8 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'gate', run: 'job 4', by: 'job:4', agent: 'coder', tool: 'worker', call: 'edit', decision: 'deny', why: 'out of its copy', arg: 'notes/a.md' }, 'worker · call: edit · decision: deny · why: out of its copy · arg: notes/a.md | Gate · job 4 · by the job “4”'],
     [{ kind: 'edit', run: 'job 4', by: 'job:4', agent: 'coder', tool: 'worker', decision: 'deny', why: 'out of its copy', arg: 'notes/a.md' }, 'worker · call: edit · decision: deny · why: out of its copy · arg: notes/a.md | Gate · job 4 · by the job “4”'],
     [{ kind: 'turn', rid: 260, run: 'task check', answer: 'The first of the', cut: true, steps: 1 }, "answered: The first of the · cut at the model's output limit · 1 step | Turn · Run 260 · Schedule: check"],
+    // (one harness took back; the one above, closed with it, is "cancelled" as the Inbox says)
+    [{ kind: 'inbox', event: 'withdrawn', item: 9, title, why: 'its run stopped' }, 'Item 9 withdrawn: ' + title + ' · why: its run stopped | Inbox'],
   ];
   for (const [l, said] of lines) eq(await say(l), said, l.kind + ' ' + (l.event || '') + ':');
   // an alert's own steps are no run's last line
@@ -3548,7 +3550,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['family item: 12', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 9], ['kept bowl', 1], ['item answered', 6], ['sent in part', 2], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['cancelled', 1], ['withdrawn', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 9], ['kept bowl', 1], ['item answered', 6], ['sent in part', 2], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
@@ -3890,6 +3892,14 @@ await check('log/app.js: the check names the line it found with its time, and "l
   eq(shown().join('|') + ' ' + p.el('state').textContent, 'Workflow started: trips-3 1 line', 'and it is there:');
   p.type('');
   eq(p.rows().length + ' ' + p.el('state').textContent, '7 7 lines', 'only when asked for:');
+  // of a log with more lines than were read, only those were looked through; of a run all
+  const more = await log({ lines: p.st.lines.map((l) => ({ ...l, seq: l.seq + 100 })), verify: { ok: true, lines: 107, broken_at: 0 } });
+  more.type('line 17');
+  eq(more.el('state').textContent, 'No match in the newest 7 lines.', 'older lines there:');
+  more.press(more.runs()[1]);
+  await more.settle();
+  more.type('line 17');
+  eq(more.el('state').textContent, 'No line matches.', "a run's lines are all there:");
   // what stands there is no line of the log's
   eq(await check({ broken_at: 5 }), 'line 5, or one before it, was changed, removed or reordered.', 'its number alone:');
   p.type('line 4711');
