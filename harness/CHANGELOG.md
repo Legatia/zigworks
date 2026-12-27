@@ -923,6 +923,13 @@ under `harness-vVERSION`.
   stayed empty. No page of the browser's own shows on the way, nor a white
   one in the dark theme. When an app doesn't load, the page says so ("The Log
   didn't load.") and has "Try again".
+- After a load of the page, or by way of the desk, Back in Files leads to the
+  folder a file was opened from, also where that was never scrolled; nothing
+  happened before. In the Log, Back then has what was typed in the filter,
+  and a run's own filter is no longer mixed up with it. In both, the focus is
+  on the row that was pressed, as without a load.
+- A load of the Log with a run open leaves the focus alone in a narrow window
+  too.
 
 ### Times
 

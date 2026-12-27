@@ -1265,6 +1265,7 @@
   // it is the reader's no more); `owed`: its place is still to be gone back to.
   var entry = null;
   var owed = false;
+  var filled = "";
   var stoodAt = 0;
   var keeping = 0;
   function come(kept) {
@@ -1293,6 +1294,7 @@
     ["keydown", "pointerdown", "click", "wheel", "touchmove"].forEach(function (kind) {
       document.addEventListener(kind, elsewhere, { capture: true, passive: true });
     });
+    fill("");
     starts(win.history && win.history.state);
   }
   // the page's first drawing: as it was left
@@ -1301,13 +1303,32 @@
     if (!entry) return;
     runsAll = entry.all === true;
     // (a run opens over the filter of all lines)
-    filter.value = String((asksFor() ? entry.typed : entry.words) || "");
+    fill((asksFor() ? entry.typed : entry.words) || "");
   }
+  // What stands in the filter is the reader's word or the page's own. A browser
+  // that puts back what it remembers of the field, once the page is loaded,
+  // mixes up the run's and the list's: the page's own is put back over it.
+  function fill(words) {
+    filter.value = filled = String(words);
+  }
+  if (win)
+    win.addEventListener("pageshow", function () {
+      if (filter.value === filled) return;
+      fill(filled);
+      if (!run && !loaded) return;
+      take();
+      draw();
+    });
   // A load of harness's page gives this frame its first address again, so that
   // page keeps where this one stands, and tells it to each page that comes into
   // the frame. Until it has, it is told nothing. The browser's own address is
-  // the better one, where it kept that (Back and Forward).
+  // the better one, where it kept that (Back and Forward): the page was then
+  // loaded by going to that very address, and stays there (`came`).
   var heard = false;
+  var came = false;
+  try {
+    came = performance.getEntriesByType("navigation")[0].type === "back_forward";
+  } catch (_) {}
   function tellPlace(word) {
     if (!win || win.parent === win || !(heard || word)) return;
     try {
@@ -1317,13 +1338,13 @@
   function given(kept) {
     var first = !heard;
     heard = true;
-    if (first && kept && /^(#run-\d+)?$/.test(kept.at) && !win.history.state && (!asksFor() || location.hash === kept.at)) {
+    if (first && !came && kept && /^(#run-\d+)?$/.test(kept.at) && !win.history.state && (!asksFor() || location.hash === kept.at)) {
       try {
         win.history.replaceState(kept.state || null, "", kept.at || "#");
       } catch (_) {}
       if (runsRead || loaded || run) {
-        if (kept.state && asksFor() && !run) filter.value = String(kept.state.typed || "");
-        returned(kept.state);
+        if (kept.state && asksFor() && !run) fill(kept.state.typed || "");
+        returned(kept.state, "load");
       } else starts(kept.state);
     }
     tellPlace();
@@ -1404,9 +1425,19 @@
       return b && inView(b);
     })[0];
   }
+  // The page was loaded by Back: the focus as without a load (where a row was
+  // pressed, and the reader has it nowhere yet). Any other load moves none.
+  function refocus() {
+    var on = document.activeElement;
+    if (!came || !entry.pressed || (on && on !== document.body) || !document.hasFocus()) return;
+    var b = pressed() || button(entry.pressed);
+    if (b) stop(b);
+    (b || filter).focus({ preventScroll: true });
+  }
   function inView(e) {
+    if (!e || e === document.body) return false;
     var box = e.getBoundingClientRect();
-    return e !== document.body && box.bottom > 0 && box.top < win.innerHeight;
+    return box.bottom > 0 && box.top < win.innerHeight;
   }
 
   // The run asked for is let go of, and what was said about it with it.
@@ -1440,11 +1471,12 @@
   // A run opened from further down the list than the window is high: its
   // title and lines come into view, and the focus with them (one that opened
   // by itself, `later`, takes it from nothing that has it).
-  function reveal(later) {
+  function reveal(later, quiet) {
     if (!win) return;
     if (title.getBoundingClientRect().top >= 0 && lines.getBoundingClientRect().top + 44 <= win.innerHeight) return;
     win.scrollBy(0, title.parentNode.getBoundingClientRect().top - 12);
     hold(true);
+    if (quiet) return;
     if (later && document.activeElement && document.activeElement !== document.body) return;
     if (document.hasFocus()) title.focus({ preventScroll: true });
   }
@@ -1486,7 +1518,7 @@
         // own, or as it was left
         var left = run ? run.rid : null;
         if (!run) typed = filter.value;
-        filter.value = entry ? entry.words : "";
+        fill(entry ? entry.words : "");
         // it follows while it runs: its lines written from now on wait behind "N new lines"
         run = { rid: rid, lines: got, late: [], members: members, last: d.last || 0 };
         opening = 0;
@@ -1507,12 +1539,15 @@
         mark();
         draw();
         busy(false);
-        if (!putBack()) reveal(!!again);
-        else if (document.hasFocus() && (!inView(document.activeElement) || document.activeElement === title)) {
+        // (a load moves no focus; Back and Forward do, loaded or not)
+        var quiet = how === "load" && !came;
+        if (!putBack()) reveal(!!again, quiet);
+        else if (!quiet && document.hasFocus() && (!inView(document.activeElement) || document.activeElement === title)) {
           // (Forward to where the runs are out of view: on the title, as it opened)
           var b = pressed(left) || (inView(title) ? title : null);
           if (b) b.focus({ preventScroll: true });
         }
+        if (how === "press") keep();
       })
       .catch(function (e) {
         if (mine !== asked) return;
@@ -1568,7 +1603,7 @@
           if (!run) {
             if (win) still();
             draw();
-            if (!asksFor()) putBack();
+            if (!asksFor() && putBack()) refocus();
           }
         } else if (got.length) {
           // written since the page was drawn: they wait; the runs' list is asked for again with them
@@ -1603,8 +1638,8 @@
     var was = run ? run.rid : null;
     asked += 1;
     opening = 0;
-    if (there && entry) filter.value = entry.words;
-    else if (run) filter.value = typed;
+    if (there && entry) fill(entry.words);
+    else if (run) fill(typed);
     run = null;
     back.hidden = true;
     title.textContent = "Lines, newest first";
@@ -1632,6 +1667,7 @@
     keep();
     step("");
     close(false);
+    keep();
   });
   fresh.addEventListener("click", function () {
     take();
@@ -1650,6 +1686,7 @@
   filter.addEventListener("input", function () {
     elsewhere(); // (words may come without a key: pasted from a menu, dictated)
     letGo();
+    filled = filter.value;
     take();
     draw();
     soon();
@@ -1687,7 +1724,7 @@
   });
   if (win) win.addEventListener("resize", fit);
   // the page as it was left, with the address it is at by now
-  function returned(kept) {
+  function returned(kept, how) {
     var rid = asksFor();
     come(kept);
     // (the list of runs is the same over every run and over all lines)
@@ -1695,13 +1732,13 @@
       runsAll = entry.all === true;
       if (runsRead) drawRuns(true);
     }
-    if (rid && !(run && run.rid === rid)) openRun(rid, "back");
+    if (rid && !(run && run.rid === rid)) openRun(rid, how || "back");
     else if (!rid && run) close(true);
     else {
       // (it shows that: a run asked for meanwhile is let go, and why another didn't open goes with it)
       forget();
       if (entry && filter.value !== entry.words) {
-        filter.value = entry.words;
+        fill(entry.words);
         take();
         draw();
       }

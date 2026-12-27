@@ -2033,7 +2033,7 @@ async function files(tree, win) {
     if ('raw' in e) return e.raw;
     if (e.error) return { status: 403, body: { error: e.error } };
     return { path, ...e };
-  }, '', win ? { window: win, location: win.location } : {});
+  }, '', win ? { window: win, location: win.location, performance: win.performance } : {});
   await p.settle();
   p.tree = tree;
   p.rows = () => p.el('entries').children.map((li) => li.children[0]);
@@ -2067,6 +2067,8 @@ function framed(past = [{ url: '', state: null }]) {
   win.parent = win;
   return win;
 }
+// the page as the browser loads it for Back or Forward, and for anything else
+const byWay = (type) => ({ getEntriesByType: (kind) => (kind === 'navigation' ? [{ type }] : []) });
 const folder = (...entries) => ({ kind: 'folder', entries: entries.map(([name, size]) => ({ name, kind: size == null ? 'folder' : 'file', size: size || 0 })) });
 
 await check('files/app.js: a folder is rows that open, each with what it is; sizes have one decimal and never ".0"; the trail leads back', async () => {
@@ -2387,7 +2389,7 @@ await check('files/app.js: the place in the page is kept with its address, so a 
   win.scrollTo(0, 120);
   win.scrollTo(0, 140);
   await p.elapse();
-  eq(JSON.stringify(win.list), '[{"url":"","state":{"y":300}},{"url":"#a","state":{"y":140}}]', 'kept:');
+  eq(JSON.stringify(win.list), '[{"url":"","state":{"y":300,"row":"a"}},{"url":"#a","state":{"y":140}}]', 'kept:');
   // loaded anew
   const again = framed(win.list), q = await files(tree, again);
   eq(again.location.hash + ' ' + again.scrollY, '#a 140', 'the same folder at the same place:');
@@ -2402,12 +2404,51 @@ await check('files/app.js: the place in the page is kept with its address, so a 
   eq(JSON.stringify(again.list[1].state), '{"y":75}', 'left at once:');
   again.history.back();
   await q.settle();
-  // a path that was not read has no place of its own
+  // a path that was not read has no place of its own, but its state as every address
   tree['b.txt'] = { gone: true };
   await q.open('b.txt');
   again.scrollTo(0, 30);
   await q.elapse();
-  eq(JSON.stringify(again.list[1]), '{"url":"#b.txt","state":null}', 'not read:');
+  eq(JSON.stringify(again.list[1]), '{"url":"#b.txt","state":{"y":0}}', 'not read:');
+});
+
+await check('files/app.js: Back after a load shows the list, also one that nobody scrolled, with the focus on the row that was pressed', async () => {
+  const tree = { '': folder(['a.txt', 5], ['r'], ['z']), r: folder(['in.txt', 5]), z: folder(), 'a.txt': { kind: 'file', size: 5, text: 'one\n' }, 'r/in.txt': { kind: 'file', size: 5, text: 'two\n' } };
+  const on = (q) => { const e = q.document.activeElement; return e ? e.getAttribute('data-name') || e.textContent : 'nowhere'; };
+  const win = framed(), page = inPage(win), p = await files(tree, win);
+  page.say({ ended: '', place: null });
+  eq(JSON.stringify(win.list), '[{"url":"","state":{"y":0}}]', 'a state of its own before anything is done:');
+  await p.open('r');
+  await p.open('in.txt');
+  eq(JSON.stringify(win.list), '[{"url":"","state":{"y":0,"row":"r"}},{"url":"#r","state":{"y":0,"row":"in.txt"}},{"url":"#r%2Fin.txt","state":{"y":0}}]', 'and every address after it:');
+  eq(page.last(), '{"place":{"at":"#r%2Fin.txt","state":{"y":0}}}', 'told:');
+  const kept = page.told[page.told.length - 1].place;
+  // the page is loaded: the focus is nowhere; then Back, which loads this one anew too
+  const came = async (list, type, place = kept) => { const w = framed(list), other = inPage(w); w.performance = byWay(type); w.parent.postMessage = (m) => { other.told.push(m); if (!m.place) other.say({ ended: '', place }); }; return [w, await files(tree, w), other]; };
+  let [w, q] = await came([...win.list.slice(0, 2), { url: '', state: null }], 'navigate');
+  eq(q.trail() + ', ' + on(q), 'Workspace /r /in.txt, nowhere', 'a load alone:');
+  [w, q] = await came(win.list.slice(0, 2), 'back_forward');
+  eq(q.trail() + ', ' + on(q), 'Workspace /r, in.txt', 'Back after it:');
+  w.history.back();
+  await q.settle();
+  eq(q.trail() + ', ' + on(q), 'Workspace, r', 'and once more:');
+  [w, q] = await came(win.list, 'back_forward');
+  eq(q.trail() + ', ' + on(q), 'Workspace /r /in.txt, in.txt', 'Forward to a file: on the trail, as without a load:');
+  // an address with no state (an older harness kept none)
+  [w, q] = await came([{ url: '', state: null }], 'back_forward');
+  eq(q.trail(), 'Workspace', 'Back to an address with no state stays there:');
+  [w, q] = await came([{ url: '', state: null }], 'reload');
+  eq(q.trail(), 'Workspace /r /in.txt', 'and a load goes to where the page stood:');
+  // the row is gone
+  delete tree.r;
+  tree[''] = folder(['a.txt', 5], ['z']);
+  [w, q] = await came(win.list.slice(0, 1), 'back_forward');
+  eq(on(q), 'Workspace', 'the row gone: on the trail, never nowhere:');
+  // pressed by the trail, there is no row
+  [w, q] = await came([{ url: '#z', state: { y: 0, row: 'old' } }], 'back_forward', null);
+  q.press(q.el('crumbs').children[0].querySelector('button'));
+  await q.settle();
+  eq(JSON.stringify(w.list), '[{"url":"#z","state":{"y":0}},{"url":"","state":{"y":0}}]', 'up the trail:');
 });
 
 // Files laid out as in a window: the trail, the line under it, then rows or lines of 40 px from 80 px on (`p.head()`)
@@ -2852,7 +2893,7 @@ async function log(more = {}, hash = '', win = null) {
     const after = Number(/after=(\d+)/.exec(url)[1]);
     const lines = st.lines.filter((l) => l.seq > after);
     return { lines, last: lines.length ? lines[lines.length - 1].seq : after, utc_offset: 0, utc_changes: st.changes };
-  }, '', win ? { window: win, location: win.location, ready: (p) => logLaid(p, win) } : { location: { hash } });
+  }, '', win ? { window: win, location: win.location, performance: win.performance, ready: (p) => logLaid(p, win) } : { location: { hash } });
   await p.settle();
   p.st = st;
   p.rows = () => p.el('lines').children;
@@ -3127,6 +3168,62 @@ await check('log/app.js: Back puts the focus on the row that was pressed, also w
   eq(p.document.activeElement === p.el('filter'), true, 'the focus in the filter stays:');
 });
 
+await check('log/app.js: Back after a load puts the focus on the row that was pressed; a load moves none', async () => {
+  const on = (p) => { const e = p.document.activeElement; return !e || e === p.document.body ? 'nowhere' : e.getAttribute('data-run') || (e === p.el('filter') ? 'the filter' : e === p.el('title') ? 'the title' : '?'); };
+  const list = { words: 'step', typed: '', all: false, pressed: 180 }, open = { words: '', typed: 'step', all: false };
+  const came = async (type, past, more = longLog(), high = 700) => { const win = framed(past); win.innerHeight = high; win.performance = byWay(type); return [win, await log(more, '', win)]; };
+  let [win, p] = await came('navigate', [{ url: '', state: list }, { url: '#run-180', state: open }]);
+  eq(page1(p) + ', ' + on(p), 'Run 180, nowhere', 'a load of an open run:');
+  [win, p] = await came('back_forward', [{ url: '', state: list }]);
+  eq(page1(p) + ', ' + p.el('filter').value + ', ' + on(p), 'All, step, 180', 'Back after it:');
+  [win, p] = await came('back_forward', [{ url: '', state: { ...list, pressed: 7 } }]);
+  eq(on(p), 'the filter', 'the row gone:');
+  [win, p] = await came('back_forward', [{ url: '', state: { ...list, pressed: undefined } }]);
+  eq(on(p), 'nowhere', 'where none was pressed:');
+  [win, p] = await came('reload', [{ url: '', state: list }]);
+  eq(on(p), 'nowhere', 'a load of the list:');
+  for (const [type, where] of [['back_forward', 'the title'], ['navigate', 'nowhere']]) {
+    [win, p] = await came(type, [{ url: '', state: list }, { url: '#run-110', state: open }], longLog(110));
+    eq(page1(p) + ', ' + on(p), 'Run 110, ' + where, 'to the run, ' + type + ':');
+  }
+  // the title out of view, as in a narrow window: a load moves no focus there either
+  for (const [type, where] of [['navigate', 'nowhere'], ['back_forward', 'the title']]) {
+    [win, p] = await came(type, [{ url: '#run-100', state: null }], longLog(), 100);
+    eq(page1(p) + ', ' + on(p), 'Run 100, ' + where, 'a run further down, ' + type + ':');
+  }
+});
+
+await check("log/app.js: what the browser remembers of the filter goes under the page's own; a run's word is never the list's", async () => {
+  const words = (p) => p.el('filter').value + ' ' + p.rows().length;
+  const list = { words: 'step 17', typed: '', all: false, pressed: 180 };
+  // the browser puts its own back once the page is loaded, without a word to it
+  const back = async (past, theirs) => { const win = framed(past), p = await log(longLog(), '', win); p.el('filter').value = theirs; win.fire('pageshow'); await p.settle(); return [win, p]; };
+  let [win, p] = await back([{ url: '', state: list }], '');
+  eq(words(p), 'step 17 12', "the list's, and its lines:");
+  [win, p] = await back([{ url: '', state: null }], 'mv');
+  eq(p.el('filter').value, '', 'where nothing was typed:');
+  [win, p] = await back([{ url: '#run-180', state: { words: '', typed: 'step 17', all: false } }], 'mv');
+  eq(p.el('filter').value + '|' + page1(p), '|Run 180', "a run's:");
+  p.press(p.el('back'));
+  eq(words(p), 'step 17 12', '"All lines":');
+  // what the reader typed before that stays
+  win = framed([{ url: '', state: list }]);
+  p = await log(longLog(), '', win);
+  p.el('filter').value = 'step 18';
+  p.el('filter').fire('input');
+  win.fire('pageshow');
+  eq(p.el('filter').value, 'step 18', "the reader's own:");
+  eq(/<input[^>]* id="filter"[^>]* autocomplete="off"/.test(readFileSync(new URL('../src/apps/log/index.html', import.meta.url), 'utf8')), true, 'the field asks the browser to keep out:');
+  // a run that was only opened: its address keeps the list's word at once, for a load
+  win = framed();
+  p = await log(longLog(), '', win);
+  p.el('filter').value = 'step 17';
+  p.el('filter').fire('input');
+  p.press(p.runs()[1]);
+  await p.settle();
+  eq(JSON.stringify(win.list[1]), '{"url":"#run-180","state":{"words":"","typed":"step 17","all":false}}', 'kept with the run:');
+});
+
 await check("log/app.js: a key, a press or a scroll of the reader's ends the going back", async () => {
   const state = { words: '', typed: '', all: false, line: 165, top: 60 };
   const late = async (then) => {
@@ -3317,7 +3414,7 @@ await check('log/app.js: a run that opens by itself holds the buttons it moved, 
   [p, win] = await opens((p, win) => { p.el('verify').focus({ preventScroll: true }); far(p, win); });
   eq(win.moves + ' ' + p.el('title').getBoundingClientRect().top + ' ' + (p.document.activeElement === p.el('verify')), '2 12 true', 'the focus on a button:');
   [p, win] = await opens((p, win) => { p.document.activeElement = p.document.body; far(p, win); });
-  eq(p.document.activeElement === p.el('title'), true, 'on nothing:');
+  eq(p.document.activeElement === p.document.body, true, 'on nothing, after a load: it moves no focus:');
   // a run pressed while its address's place is still to come back opens at its title
   const state = { words: 'step 17', typed: '', all: false, line: 173, top: 45 };
   win = framed([{ url: '', state }]);
