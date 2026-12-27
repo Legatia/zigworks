@@ -40111,7 +40111,7 @@ test "each_result_is_on_disk_before_the_next_step" {
     const lt = try logText(&f);
     try expectHas(lt, "\"kind\":\"workflow\",\"instance\":\"two#1\",\"event\":\"start\",\"by\":\"owner\"");
     try expectHas(lt, "\"kind\":\"workflow\",\"instance\":\"two#1\",\"event\":\"end\",\"status\":\"done\"");
-    try expectHas(lt, "\"run\":\"workflow two#1/one\",\"by\":\"workflow:two/one\",\"agent\":\"\"");
+    try expectHas(lt, "\"run\":\"workflow two#1/one\",\"by\":\"workflow:two/one\",\"started_by\":\"owner\",\"agent\":\"\"");
 }
 
 test "an_instance_keeps_the_file_it_started_with" {
@@ -42021,7 +42021,7 @@ test "agent_steps_are_started_by_workflow_name_step_with_ask_as_deny" {
     try expectHas(req1, "Answer only with JSON, nothing else.");
     // a run nobody watches: ask is deny
     try expectHas(try f.e.request(2), "no one to ask in a scheduled run");
-    try expectHas(try logText(&f), "\"run\":\"workflow triage#1/draft\",\"by\":\"workflow:triage/draft\",\"agent\":\"main\"");
+    try expectHas(try logText(&f), "\"run\":\"workflow triage#1/draft\",\"by\":\"workflow:triage/draft\",\"started_by\":\"owner\",\"agent\":\"main\"");
     // the skipped call is an item: allowed for this workflow alone
     try f.rec.waitFor("BUTTONS Skipped [1]: workflow triage#1/draft could not make this call without you:");
     const b = f.rec.buttonsWith("Skipped [1]").?;
@@ -62954,10 +62954,12 @@ test "an_answer_telegram_did_not_take_stands_on_the_desk_and_says_so" {
     try expectHas(try deskNotes(&f, "main"), before ++ "harness: One. " ++ yet ++ "harness: Two. " ++ yet ++ "harness: Three. " ++ yet);
     // the card under Needs you says it too
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"note\":\"The answer is not delivered to Telegram yet.\"");
-    // tried again and not taken: as it was
+    // tried again by itself and not taken: as it was; by the button: why
     f.core.resendItem(1);
-    try t.expectEqual(Core.Took.failed, f.core.answerItem(1, "again", null, .bar));
     try t.expectEqual(1, std.mem.count(u8, try deskNotes(&f, "main"), "harness: One. " ++ yet));
+    try t.expectEqual(Core.Took.failed, f.core.answerItem(1, "again", null, .bar));
+    try t.expectEqual(1, std.mem.count(u8, try deskNotes(&f, "main"), "harness: One. [Still not delivered to Telegram: it answers with an error.]\n"));
+    try t.expectEqual(1, std.mem.count(u8, try deskNotes(&f, "main"), "harness: One."));
     // got through: no note, and it stands once; dropped: it says so at once
     f.rec.setFail(null);
     f.core.resendItem(1);
