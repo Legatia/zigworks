@@ -86,6 +86,15 @@ under `harness-vVERSION`.
   channel that hangs holds up no other, no urgent alert nor who is told of it
   next, no reminder for more than 15 seconds and no stop. "Send again" on the desk says "Sending to Telegram."; `/overview`, `/card` and
   what `/setup` asks stand there at once too.
+- A channel that asks to wait (Telegram's "Too Many Requests") holds up no
+  turn. The next message on the desk is answered at once; it stood in line
+  until the answer before it had got through. What goes to that chat follows
+  in its order when the wait is over.
+- "Send again" that fails says why in one line, under the answer and on its
+  card: "Still not delivered to Telegram: it answers with an error." (or: it
+  can't be reached, it asked to wait). It was a message of its own, with
+  the item's number and an error's name in it, and it stayed when the answer
+  got through. The line goes with that.
 - A notice of an upgrade that a change made on the desk brings up is sent
   again when Telegram didn't take it. It was said to be sent, and lost.
 - A question Telegram didn't take is answered on the desk, where it says "Not
@@ -175,6 +184,23 @@ under `harness-vVERSION`.
   goes back with its `-wal` file, or both stay.
 - `/undo`, `/restore` and `/snapshot` say "the disk is full", no longer
   "NoSpaceLeft".
+- Undo and `/restore` make a folder again that is gone, then put its files
+  back. They put none back and said "Not put back: a.md (FileNotFound)." Where
+  it can't be made: "the folder is gone and can't be made: not allowed".
+- A run undone whole stays undone. After a later `/undo` of the run before it,
+  a further one put its files back; it says "Run 42's changes are undone
+  already." now, until a `/restore` takes the undo back.
+- "Nothing more of run 41 was undone." says "more" only where some of it was
+  undone before.
+- Undo says "notes/e is a link now; not undone." of a file a run put a symbolic
+  link in the place of, with the `/restore` that puts the whole folder back, no
+  longer "changed since".
+- `/undo` of a run harness was killed in says "Not known what run 42 changed: no
+  snapshot was taken after it." where its folders were found as before it, as
+  the log does, with the `/restore` that puts them back. It said that the run
+  had changed no files.
+- A `/restore` that changed nothing no longer names a `/restore` that undoes
+  it.
 - Apply, for a run in a copy, names the files it wrote over or removed that
   the snapshot taken first doesn't hold ("Not in the snapshot taken first:
   big.txt."), and says so when no snapshot was taken, and why.
@@ -188,6 +214,16 @@ under `harness-vVERSION`.
   desk's chat says where it may have changed files. `/undo` said "too old
   to undo, or it changed no folder that keeps snapshots", the chat nothing. A full disk is
   called that, where the words had "NoSpaceLeft".
+- The log has a line at the next start for each run harness was killed in, with
+  the run's number: "Cut off: harness stopped.", and the `/restore` that puts
+  its folder back. Such a run had no end there. A task's, trigger's,
+  workflow's or helper's run that ends in an error has its last line now, with
+  the error.
+- A run's command that goes on after harness was killed (Linux, macOS) is
+  said in the chat at the next start: "Its command `sleep 25` is still going;
+  /stop ends it." `/status` counts it, `/undo` and `/restore` of its folder
+  say so too. `/stop` said "Nothing was running." and left it. One that
+  harness was started from is told and left alone.
 - `/undo` without a number no longer passes over a run that can't be undone:
   "Run 16 can't be undone: harness stopped before it kept what the run
   changed.", with its `/restore`, and "/undo 14 takes back the run before
@@ -311,7 +347,29 @@ under `harness-vVERSION`.
   feed https://…` is taken as its own help writes it. A second topic of the
   same name is refused: "There is a topic “news” already."
 - The Log page says where an answer was given, "from the desk", where it had
-  "via: bar", and "Item 8 withdrawn" where it had "Item 8 void".
+  "via: bar", and "Item 8 cancelled", the Inbox's word for a question harness
+  closed itself, where it had "Item 8 void". The Inbox
+  says "from the desk" too for an answer on the chat's card, by `/answer` or
+  in the message field, where it had "under Needs you".
+- What was posted in a topic stands on its card, in `/card` and in the
+  summaries with its time in front: "23:49 Someone has to be at home." It
+  read "Someone has to be at home at 23:49".
+- A question after a case's or a job's note names it: "This run read outside
+  text first: the case “Boiler”." or "the report of job 3". It said "job" for
+  both.
+- The Log says "Goal run started: garden" and "Goal run done: garden" of a
+  goal's run, which read "Schedule started" and "Schedule done", and "Goal run
+  failed: garden" with the reason where it ended in an error or at a limit.
+  "Goal done: garden" stays for a goal that is reached.
+- A workflow you started is "started by you" in the Log, on its questions
+  and in Needs you, where it read "started by the workflow “boiler”".
+- `/setup routines` with every offer left ends with "No routine is on."
+  It said "That's all the routines: 0 on."
+- A card of a routine, of `/setup` or of `/upkeep` says its name or its
+  question once: "Leaving" over "When everyone has gone out, ...", where it
+  had "Leaving: when everyone has gone out, ..." under it. "Reply with it"
+  and the like are gone from them: the desk has a field, and a chat's
+  message ends with "(Reply with text to answer.)".
 - `/bedtime`, `/evening` and the answers to `/setup` are answered at once
   while a run goes on, in one sentence: "Bedtime 23:30 is written; it applies
   after /reload, when nothing is running." The answer took 20 seconds, and
@@ -417,7 +475,11 @@ under `harness-vVERSION`.
 - An answer sent with `/answer N` stays out of the log, and out of the
   desk's "You, on the desk: …" in Telegram, where the conversation or the
   item is private or the item asks for a password or a code, and where the
-  number is missing or no item has it.
+  number is missing or no item has it. The desk's chat shows "/answer 14
+  (withheld)" too for a password or a code. While a question for one waits, a
+  number that no open item has is withheld as well: "/answer 482135" is
+  "/answer (withheld)". So is what follows a slip in a command's name:
+  "/anser 482135" is "/anser (withheld)".
 - A password or a code an agent asks you for is given to that agent and not
   written down: the log, the Inbox, the conversation's file and summaries say
   "(withheld)" for it, and `state/inbox` keeps only its size. All had the
@@ -932,9 +994,6 @@ under `harness-vVERSION`.
   too.
 - The Log's filter says "No match in the newest 500 lines." where older lines
   weren't looked through; "No line matches." was there for both.
-- A question harness closed itself, as when it was started again, is
-  "cancelled" in the Log as in the Inbox, no longer "withdrawn"; the filter
-  finds it by that word.
 - An app's page left open while harness was started again keeps harness's fonts
   also for what comes later, such as a question's title; it was shown in the
   system's.

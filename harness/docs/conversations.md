@@ -162,7 +162,8 @@ stored secret's value masked as it was when the message came; "Private
 message" in a private one), a case's by the case ("Case 2: Lost parcel"),
 a helper's by its number and its task's first
 words. One you started yourself
-with `/trigger run`, `/brief` or `/goal run` is by the owner there, in the
+with `/trigger run`, `/brief` or `/goal run`, and each step's of a workflow
+you started (`/workflow start`), is by the owner there, in the
 lines about the files it changed and in its questions too; in the log its
 lines keep `"by":"schedule:morning"`, by which the gate goes, and its first
 one adds `"started_by":"owner"`. In the terminal every post is
@@ -543,7 +544,8 @@ holds now. `main` answers in all of them, with all its tools.
   questions there, then your open tasks of cases), `Next:` (the list and parcels, upkeep, trips, the next
   two days' events) and `Lately:` (the last three of harness's own lines
   there: its posts, a routine's `say`, an alert's record line; never a
-  reply the model wrote). It is edited when what it says changes, at most
+  reply the model wrote), each with its time in front ("23:49 Someone has
+  to be at home."). It is edited when what it says changes, at most
   once a minute; one Telegram no longer has is posted again and pinned;
   one that can't be posted is tried a minute later. A topic Telegram
   refused has no card (never one in `main`) until it is back. `/card` in a
@@ -611,11 +613,16 @@ Runs on this machine (host), in the workspace.
   answer it, a draft's replace it. `/answer ID TEXT` does the same; the
   log and the desk's "You, on the desk: …" have "(withheld)" for the text
   where the conversation or the item is private, the item asks for a
-  password or a code, or no item has that ID. While
-  one approval of a run waits in a conversation, a plain message of yours
-  there (in Telegram, the terminal or the desk; not a command) is its
-  answer the same way, so "no, use staging" changes the task without a
-  reply; with several waiting there, harness asks which one you mean.
+  password or a code, or no item has that ID. The desk's own chat has it too
+  where the item asks for a password or a code. While such a question
+  waits, all behind `/answer` is "(withheld)" in the three, unless the
+  number of an open item comes first: any other number may be the code. So
+  is all behind a word with "/" that is no command: "/anser 482135" is
+  "/anser (withheld)". While one approval of a run waits in a conversation,
+  a plain message of yours there (in Telegram, the terminal or the desk; not
+  a command) is its answer the same way, so "no, use staging" changes the
+  task without a reply; with several waiting there, harness asks which one
+  you mean.
   On the desk a plain message also answers the one question in words that
   is open in its conversation (docs/desk.md, "The chat").
   Only your own words in that conversation answer it: a household

@@ -84,6 +84,8 @@ pub fn outcome(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed: b
 /// folders, as the run's "Changed N files in notes/." line said, never the
 /// owner's file names.
 pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed: bool, shared: bool) ![]const u8 {
+    if (res.partly and res.already == 0 and res.cut.len == 0 and did(res) == .nothing)
+        return std.fmt.allocPrint(a, "The rest of run {d} is too old to undo: its snapshots were pruned.", .{rid});
     if (!res.found) {
         if (pressed) return "Too old to undo: its snapshots were pruned.";
         return std.fmt.allocPrint(a, "Nothing kept for run {d}: too old to undo, or it changed no folder that keeps snapshots.", .{rid});
@@ -140,8 +142,15 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
         try out.append(a, '.');
     } else if (whollyDone(res)) {
         if (res.already > 0) return std.fmt.allocPrint(a, already_text, .{rid});
+        if (res.same.len > 0) {
+            try out.print(a, "Not known what run {d} changed: no snapshot was taken after it. ", .{rid});
+            for (res.same) |x| try restores.append(a, try std.fmt.allocPrint(a, "/restore {s} {d}", .{ x.name, x.before }));
+            try names(&out, a, restores.items);
+            try out.print(a, "{s} {s}", .{ if (res.same.len == 1) " puts the whole folder back." else " put the whole folders back.", way_back_takes });
+            return out.items;
+        }
         return std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{rid});
-    } else try out.print(a, "Nothing{s} of run {d} was undone.", .{ if (res.already > 0) " more" else "", rid });
+    } else try out.print(a, "Nothing{s} of run {d} was undone{s}.", .{ if (res.partly) " more" else "", rid, if (res.once) " now; an undo of it before was taken back" else "" });
     if (left.items.len > 0 and shared) {
         const n = left.items.len;
         try out.print(a, "\n{d} file{s} changed since; left as {s}.", .{ n, plural(n), if (n == 1) "it is" else "they are" });
@@ -150,6 +159,11 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
         try names(&out, a, left.items);
         try out.appendSlice(a, if (left.items.len == 1) " changed since; left as it is." else " changed since; left as they are.");
     }
+    // the ways back that take the whole folder
+    var n_ways: usize = 0;
+    for (res.folders) |uf| if (try linksSaid(&out, a, uf, shared)) {
+        n_ways += 1;
+    };
     if (kept.items.len > 0 and shared) {
         var n: usize = 0;
         for (kept.items) |k| n += k.files;
@@ -163,7 +177,6 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
     } else if (failed.items.len > 0) try out.print(a, "\nNot put back: {s}.", .{failed.items});
     for (res.folders) |uf| if (uf.refused) |why| try out.print(a, "\n{s}: not undone, {s}.", .{ shown(uf.name), why });
     for (res.pruned) |p| try out.print(a, "\n{s}: too old to undo, its snapshots were pruned.", .{shown(p)});
-    var n_ways: usize = 0;
     for (res.cut) |x| {
         try out.print(a, "\n{s}: can't be undone, {s}.", .{ shown(x.name), try cutWhy(a, x.why) });
         const at = x.way orelse continue;
@@ -188,49 +201,17 @@ pub const Did = enum { now, before, rest, nothing };
 
 pub fn did(res: snapshots.Undone) Did {
     for (res.folders) |uf| if (uf.undone.len > 0) return .now;
-    for (res.folders) |uf| if (uf.left.len + uf.kept.len + uf.failed.len > 0) return .rest;
+    for (res.folders) |uf| if (uf.left.len + uf.links.len + uf.kept.len + uf.failed.len > 0) return .rest;
     if (refusedAny(res)) return .rest;
     return if (res.already > 0 and res.pruned.len + res.cut.len == 0) .before else .nothing;
 }
 
-/// Nothing of the run was left, failed or refused, and all of it is known.
+/// Nothing of the run was left, failed or refused, and nothing shows that
+/// it changed more.
 pub fn whollyDone(res: snapshots.Undone) bool {
-    for (res.folders) |uf| if (uf.left.len + uf.kept.len + uf.failed.len > 0) return false;
+    for (res.folders) |uf| if (uf.left.len + uf.links.len + uf.kept.len + uf.failed.len > 0) return false;
     return res.pruned.len + res.cut.len == 0 and !refusedAny(res);
 }
-
-/// The runs undone since harness started, the last 64. An undo snapshots
-/// first, so its own snapshots may push the run's out: a second one has
-/// nothing left to go by.
-pub const Runs = struct {
-    list: [64]Run = @splat(.{}),
-    next: usize = 0,
-
-    const Run = struct { rid: u64 = 0, whole: bool = false };
-
-    /// Run `rid` was undone; `all`: the whole of it.
-    pub fn note(r: *Runs, rid: u64, all: bool) void {
-        for (&r.list) |*x| if (x.rid == rid) {
-            x.whole = all;
-            return;
-        };
-        r.list[r.next] = .{ .rid = rid, .whole = all };
-        r.next = (r.next + 1) % r.list.len;
-    }
-
-    /// What a further undo of run `rid` says when only pruned snapshots are
-    /// left of it; null: it wasn't undone here, or `res` tells more.
-    pub fn said(r: *const Runs, a: std.mem.Allocator, rid: u64, res: snapshots.Undone) !?[]const u8 {
-        if (res.cut.len > 0 or (res.found and res.pruned.len == 0 and res.already > 0)) return null;
-        for (res.folders) |uf| if (uf.undone.len + uf.left.len + uf.kept.len + uf.failed.len > 0 or uf.refused != null) return null;
-        const all = for (r.list) |x| {
-            if (x.rid == rid and rid != 0) break x.whole;
-        } else return null;
-        if (all) return try std.fmt.allocPrint(a, "Run {d} was undone before; its snapshots were pruned since.", .{rid});
-        if (res.already > 0) return null;
-        return try std.fmt.allocPrint(a, "The rest of run {d} is too old to undo: its snapshots were pruned.", .{rid});
-    }
-};
 
 const already_text = "Run {d}'s changes are undone already.";
 
@@ -314,6 +295,30 @@ pub fn maybe(a: std.mem.Allocator, list: []const snapshots.Maybe) ![]const u8 {
     }
     if (n > 0) try out.print(a, "{s}{s}", .{ if (list.len > 1) "\n" else " ", way_back_takes });
     return out.items;
+}
+
+/// The files of folder `uf` the run left links in the place of, and the way
+/// back of those a `/restore` writes: not what lay in a folder that is a
+/// link now. Whether it named that way.
+fn linksSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, uf: snapshots.UndoFolder, shared: bool) !bool {
+    var way = false;
+    for ([_]bool{ true, false }) |file| {
+        var list: std.ArrayList([]const u8) = .empty;
+        for (uf.links) |x| if (x.file == file) try list.append(a, x.path);
+        const n = list.items.len;
+        if (n == 0) continue;
+        try out.append(a, '\n');
+        if (shared) {
+            try out.print(a, "{d} {s}{s} in ", .{ n, if (file) "file" else "folder", plural(n) });
+            try folderNames(out, a, &.{uf.name});
+        } else try names(out, a, list.items);
+        try out.appendSlice(a, if (n == 1) " is a link now; not undone." else " are links now; not undone.");
+        if (!file) continue;
+        try out.append(a, ' ');
+        try wayBack(out, a, uf.name, uf.before, "");
+        way = true;
+    }
+    return way;
 }
 
 fn refusedAny(res: snapshots.Undone) bool {
@@ -541,38 +546,60 @@ test "an_undo_did_all_of_it_left_some_of_it_or_has_nothing_more" {
         try t.expectEqual(.nothing, did(.{ .found = true, .already = already, .pruned = &.{"work"} }));
     }
     try t.expectEqual(.nothing, did(.{}));
-    try t.expectEqualStrings("Nothing more of run 41 was undone.\nnotes/b.md changed since; left as it is.", try outcome(a, 41, .{ .found = true, .already = 1, .folders = &.{left} }, true));
-    try t.expectEqualStrings("Nothing of run 41 was undone.\nnotes/b.md changed since; left as it is.", try outcome(a, 41, .{ .found = true, .folders = &.{left} }, true));
+    try t.expectEqualStrings("Nothing more of run 41 was undone.\nnotes/b.md changed since; left as it is.", try outcome(a, 41, .{ .found = true, .already = 1, .partly = true, .folders = &.{left} }, true));
+    // as before the run, though by no undo
+    for ([_]usize{ 0, 1 }) |already| try t.expectEqualStrings("Nothing of run 41 was undone.\nnotes/b.md changed since; left as it is.", try outcome(a, 41, .{ .found = true, .already = already, .folders = &.{left} }, true));
 }
 
-test "a_run_undone_before_is_not_too_old_once_its_snapshots_are_gone" {
+test "a_file_that_is_a_link_now_is_named_with_its_way_back" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const gone: snapshots.Undone = .{ .found = true, .pruned = &.{"notes"} };
+    const one: snapshots.UndoFolder = .{ .name = "notes", .before = 7, .links = &.{.{ .path = "notes/e", .file = true }} };
+    // all of the folder goes back, not the file alone
+    const back = "/restore notes 7 puts the whole folder back as it was before the run.\nEverything changed there since goes back too; files made since are deleted.";
+    try t.expectEqual(.rest, did(.{ .found = true, .folders = &.{one} }));
+    try t.expectEqualStrings("Nothing of run 41 was undone.\nnotes/e is a link now; not undone. " ++ back, try outcome(a, 41, .{ .found = true, .folders = &.{one} }, true));
+    try t.expectEqualStrings("Nothing of run 41 was undone.\n1 file in notes/ is a link now; not undone. " ++ back, try outcomeFor(a, 41, .{ .found = true, .folders = &.{one} }, true, true));
+    // what lies behind a linked folder no /restore writes
+    const more: snapshots.UndoFolder = .{ .name = "/", .before = 3, .snapshot = 9, .undone = &.{"a"}, .links = &.{ .{ .path = "d", .file = false }, .{ .path = "e", .file = true }, .{ .path = "f", .file = true } } };
+    try t.expectEqualStrings(
+        \\Undid run 41: put back a.
+        \\e and f are links now; not undone. /restore / 3 puts the whole workspace back as it was before the run.
+        \\d is a link now; not undone.
+        \\Everything changed there since goes back too; files made since are deleted.
+        \\/restore / 9 takes the undo back.
+    , try outcome(a, 41, .{ .found = true, .folders = &.{more} }, true));
+}
+
+test "what_a_run_without_an_after_changed_is_not_known" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const notes: snapshots.Cut = .{ .name = "notes", .before = 8 };
+    const one: snapshots.Undone = .{ .found = true, .same = &.{notes} };
+    try t.expectEqual(.nothing, did(one));
+    try t.expectEqualStrings("Not known what run 501 changed: no snapshot was taken after it. /restore notes 8 puts the whole folder back. Everything changed there since goes back too; files made since are deleted.", try outcome(a, 501, one, false));
+    const two: snapshots.Undone = .{ .found = true, .same = &.{ .{ .name = "/", .before = 5 }, notes } };
+    try t.expectEqualStrings("Not known what run 501 changed: no snapshot was taken after it. /restore / 5 and /restore notes 8 put the whole folders back. Everything changed there since goes back too; files made since are deleted.", try outcome(a, 501, two, false));
+    // where the owner put the others back since, nothing of it is there
+    try t.expectEqualStrings("Run 501's changes are undone already.", try outcome(a, 501, .{ .found = true, .already = 1 }, false));
+}
+
+test "the_rest_of_a_run_is_too_old_once_its_snapshots_are_gone" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
     const same: snapshots.UndoFolder = .{ .name = "work" };
-    var r: Runs = .{};
-    try t.expectEqual(null, try r.said(a, 41, gone));
-    r.note(41, true);
-    r.note(42, false);
-    const already = "Run 41 was undone before; its snapshots were pruned since.";
-    try t.expectEqualStrings(already, (try r.said(a, 41, gone)).?);
-    try t.expectEqualStrings(already, (try r.said(a, 41, .{})).?);
-    try t.expectEqualStrings(already, (try r.said(a, 41, .{ .found = true, .already = 1, .folders = &.{same}, .pruned = &.{"notes"} })).?);
-    // what is still kept of its snapshots shows no change
-    try t.expectEqualStrings(already, (try r.said(a, 41, .{ .found = true })).?);
-    try t.expectEqualStrings("The rest of run 42 is too old to undo: its snapshots were pruned.", (try r.said(a, 42, gone)).?);
+    const rest = "The rest of run 42 is too old to undo: its snapshots were pruned.";
+    for ([_]bool{ true, false }) |pressed| {
+        try t.expectEqualStrings(rest, try outcome(a, 42, .{ .found = true, .partly = true, .pruned = &.{"notes"} }, pressed));
+        try t.expectEqualStrings(rest, try outcome(a, 42, .{ .partly = true }, pressed));
+    }
     // what is still kept tells more
-    try t.expectEqual(null, try r.said(a, 41, .{ .found = true, .folders = &.{.{ .name = "work", .left = &.{"work/b.md"} }}, .pruned = &.{"notes"} }));
-    try t.expectEqual(null, try r.said(a, 42, .{ .found = true, .already = 1, .folders = &.{same}, .pruned = &.{"notes"} }));
-    try t.expectEqual(null, try r.said(a, 41, .{ .found = true, .already = 1, .folders = &.{same} }));
-    try t.expectEqual(null, try r.said(a, 0, .{}));
-    // the rest of it undone too; the oldest goes past 64
-    r.note(42, true);
-    try t.expectEqualStrings("Run 42 was undone before; its snapshots were pruned since.", (try r.said(a, 42, gone)).?);
-    for (100..163) |n| r.note(n, true);
-    try t.expectEqual(null, try r.said(a, 41, gone));
-    try t.expect(try r.said(a, 42, gone) != null);
+    try expectStarts(try outcome(a, 42, .{ .found = true, .partly = true, .already = 1, .folders = &.{same}, .pruned = &.{"notes"} }, true), "Nothing more of run 42 was undone.\nnotes: too old to undo");
+    try expectStarts(try outcome(a, 42, .{ .found = true, .partly = true, .folders = &.{.{ .name = "work", .left = &.{"work/b.md"} }}, .pruned = &.{"notes"} }, true), "Nothing more of run 42 was undone.\nwork/b.md changed since");
+    try t.expectEqualStrings("Run 42's changes are undone already.", try outcome(a, 42, .{ .found = true, .partly = true, .already = 1 }, true));
 }
 
 fn expectStarts(got: []const u8, want: []const u8) !void {

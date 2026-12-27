@@ -526,7 +526,7 @@ inbox "{\"callback_query\":{\"id\":\"cb$inbox_n\",\"from\":{\"id\":42},\"message
 wait_asked $((before + 1))
 printf '{"status":400,"in":"line 0900","after":1}' >"$S/telegram/fail.json"
 press again
-check "its rest is sent again, and the third is refused" 'wait_for "$OUT" "Item $kept: still not delivered (TelegramRefused)."'
+check "its rest is sent again, and the third is refused" 'wait_for "$OUT" "The rest is still not delivered to Telegram: it answers with an error."'
 rm "$S/telegram/fail.json"
 press again
 check "each of the three arrives once" 'wait_for "$OUT" "\"text\":\"line 0818\\nline 0819" && [ "$(grep -c "line 0001" "$OUT")" = 1 ] && [ "$(grep -c "\"text\":\"line 0" "$OUT")" = 2 ] && wait_for "$HARNESS_HOME/log/actions.jsonl" "\"event\":\"answered\",\"item\":$kept,"'

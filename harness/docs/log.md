@@ -39,6 +39,13 @@ end it itself, `ended_by` (`limit_s`: the time limit it reached, in
 seconds). A turn that ends in an error has a last line `failed` (`why`) in
 place of its answer. `harness log tail` and the Log app then show the later
 line only; the file keeps both.
+A goal's lines are of kind `task`, with its `name`: `goal run started` and
+`goal run done` (`sent`, `why`) for each of its runs, `goal run failed`
+(`why`, and `sent` where it ran) for one that ended in an error or at a limit,
+could not run or found the model budget used up;
+`goal note`, and `goal done` when it is reached; `goal paused` and `goal
+resumed`. (Before 0.5.2 its runs had `start` and `done`, as a schedule's
+have.)
 A post is a line of kind `send`: `to`, `event` (`sent`, `refused`,
 `held`, `kept`, `failed`), `bytes`, `tag` (what stands in front of the
 text, "[check]"), `text` (what the agent wrote; where a schedule or trigger
@@ -47,7 +54,10 @@ own lines behind it: what a schedule skipped, what the run changed, the
 limit it ended at, a reply that was cut; `null` when there are none; up to
 2,048 bytes, as every field), `files` (their names, one string; where one of
 them failed, `files_sent` of `files_total` arrived), `buttons`, `final`,
-`implicit`, `delivered`, the first message's id, the number of messages that
+`implicit`, `delivered` (`null`, with `later`, when its channel asked to wait:
+a line of kind `chat`, `rate limited` with `conversation` and `wait_s`, says
+how long; it goes once that is over, and a line `not delivered` says so if it
+doesn't get through), the first message's id, the number of messages that
 arrived (`parts`), `rest` (how many bytes of the text did not, where its first
 messages did; else `null`), the item a
 post that did not get through is kept as, and `changed` (how many files the
@@ -65,10 +75,9 @@ saved or removed is a line of kind `agent`: `saved` (`name`, `by`,
 items are lines of kind `inbox`, each with the `item` and its `title`:
 `open` (`type`, `conversation`, `rid`), `shown`, `answered` (`key`, `via`,
 `answer` in words, as "allowed once" or "denied with your reason", and the
-size of a text typed for it), `expired`, `void` (the pages say
-"cancelled"), `withdrawn`, `done` (one
-that closes with a message of which only the first part arrived has `rest`,
-as a post does); and
+size of a text typed for it, but `null` for a password or a code), `expired`,
+`void` (the pages say "cancelled"), `withdrawn`, `done` (one that closes with a
+message of which only the first part arrived has `rest`, as a post does); and
 `remind`; gate lines name the item ("allowed once by the owner
 (item 41)"). Triggers are lines of kind `trigger` (`name`, `event`):
 `poll` (status, bytes, new, queued, why), `check` (events, yes, tokens),
@@ -102,15 +111,19 @@ definition and who started it), `snapshot skipped` (folder, why, when
 and the run's rid; both have the run's `conversation`, and a helper's the
 `parent`, the run it worked for),
 `restore` (folder, id, the id that undoes it, files written and
-deleted), `undo` (the `run`, its `folders`, and how many files were put back:
+deleted, and in `going` the runs of a killed harness that had a command
+going there), `undo` (the `run`, its `folders`, and how many files were put back:
 `undone`; were changed since: `left`; have content no snapshot keeps: `kept`;
 were as before the run `already`; could not be put back: `failed`; `why` names
 the folders nothing was undone in, each with the reason, and `refused` counts
-them; what is 0 isn't there), `cut off` (at the
-first start after harness was killed, or the first that finds files in the
-folder: the run it cut off, the folder, the
-run's "before" there, whether the files `differ` from it, are the `same`, or
-are `unknown`, and whether its `/restore` was named) and `prune`
+them; what is 0 isn't there), `cut off` (one line at the next start for each
+run that harness's stop left without a last line of its own, a helper's run
+too: the run's rid, conversation and `run`, `why` "harness stopped", and what
+could be seen of its files: the `folders`, the run's "before" snapshot of
+each, whether its `files` there `differ` from it, are the `same`, or are
+`unknown`, and in `way` the `/restore` that puts them back, where one does),
+`folder looked at` (the same at a later start, of a folder that wasn't there
+at the first, was empty, or had a command of the run going) and `prune`
 (snapshots and objects deleted). Each line carries the
 SHA-256 of the line before it; `harness log verify` finds the first line
 that was changed, removed or reordered, and also lines cut from the end,
