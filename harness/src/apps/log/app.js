@@ -531,9 +531,11 @@
       drop("cache_read");
       drop("cache_write");
     } else if (l.kind === "send") {
+      // (a long one goes in several messages: the first arrived, the rest not)
+      if (left.rest > 0) head = "Sent in part";
       // (its words went out before a file of it didn't: harness counts those
       // that arrived; an older line has no count)
-      if (event === "failed" && left.parts > 0) {
+      else if (event === "failed" && left.parts > 0) {
         var of_it = left.files_total;
         if (!(of_it > 0)) head = "Sent, but not whole";
         else if (left.files_sent > 0) head = "Sent with " + left.files_sent + " of " + of_it + " files";
@@ -578,6 +580,7 @@
         if (left[k] !== "main") add("in " + place(left[k]), false);
       } else if (id === "files restore" && (k === "left" || k === "kept")) add(uncopied(left[k]), false);
       else if (k === "via" && VIA[left[k]]) add(VIA[left[k]], false);
+      else if (l.kind === "inbox" && k === "rest") add("only the first part was delivered", false);
       else add((k === "is_error" ? "error" : spaced(k)) + ": " + value(k), !!SENTENCE[k]);
     });
     // (their last full stop may have gone with what came after it)
