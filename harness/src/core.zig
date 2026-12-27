@@ -3532,7 +3532,7 @@ pub const Core = struct {
                 return went.then(sent);
             } else |e| {
                 if (got.count > 0) {
-                    const left = restOf(a, msg, got.bytes, filled.items) catch "";
+                    const left = restOf(a, msg, got.bytes, &.{}, filled.items) catch "";
                     if (left.len > 0 and std.mem.endsWith(u8, rest, left)) {
                         rest = left;
                         went = went.then(.{ .first = got.first, .count = got.count });
@@ -3567,7 +3567,8 @@ pub const Core = struct {
 
     /// `msg` from byte `n` on, all before it having arrived, as it was
     /// written: its links are marks again. One that was cut goes whole.
-    fn restOf(a: std.mem.Allocator, msg: []const u8, n: usize, filled: []const Filled) ![]const u8 {
+    /// It goes on without `ents`: a link's address stands behind its words.
+    fn restOf(a: std.mem.Allocator, msg: []const u8, n: usize, ents: []const topics_mod.Entity, filled: []const Filled) ![]const u8 {
         var i = @min(n, msg.len);
         for (filled) |f| {
             var k = @min(f.link.len -| 1, n);
@@ -3577,14 +3578,25 @@ pub const Core = struct {
                 break;
             }
         }
+        var text: std.ArrayList(u8) = .empty;
+        for (ents) |e| {
+            const end = e.offset + e.len;
+            if (e.kind != .text_link or end <= i) continue;
+            try text.appendSlice(a, msg[i..end]);
+            // (its words may be the address)
+            if (!std.mem.endsWith(u8, text.items, e.url)) try text.print(a, " ({s})", .{e.url});
+            i = end;
+        }
+        try text.appendSlice(a, msg[i..]);
         var out: std.ArrayList(u8) = .empty;
-        while (i < msg.len) {
+        i = 0;
+        while (i < text.items.len) {
             // (one may begin as another does: the longest)
             var at: ?Filled = null;
-            for (filled) |f| if (f.link.len > (if (at) |x| x.link.len else 0) and std.mem.startsWith(u8, msg[i..], f.link)) {
+            for (filled) |f| if (f.link.len > (if (at) |x| x.link.len else 0) and std.mem.startsWith(u8, text.items[i..], f.link)) {
                 at = f;
             };
-            try out.appendSlice(a, if (at) |f| f.mark else msg[i..][0..1]);
+            try out.appendSlice(a, if (at) |f| f.mark else text.items[i..][0..1]);
             i += if (at) |f| f.link.len else 1;
         }
         return out.items;
@@ -6570,7 +6582,7 @@ pub const Core = struct {
         var got: telegram_mod.Arrived = .{};
         errdefer {
             const went = sent.then(.{ .first = got.first, .count = got.count });
-            const left = if (went.count > 0) restOf(a, text, gone + got.bytes, filled.items) catch "" else "";
+            const left = if (went.count > 0) restOf(a, text, gone + got.bytes, &.{}, filled.items) catch "" else "";
             if (std.mem.endsWith(u8, text_in, left)) brokeOff(text_in, left, went);
             if (r.place.drawn) |id| c.deskLost(conv, id);
         }
@@ -11410,7 +11422,8 @@ pub const Core = struct {
                 .to = p.to,
                 .text = text,
                 .sent = went,
-                .rest = if (restOfSent(went)) |x| restOf(a, went, went.len - x.len, filled.items) catch x else "",
+                .ents = if (md) |m| m.ents else &.{},
+                .filled = filled.items,
                 .own = if (own.len < body.len) text.len - body.len + own.len else 0,
                 .links = if (sc) |x| x.links else &.{},
                 .keep = if (sc) |x| x.keep else null,
@@ -12670,10 +12683,11 @@ pub const Core = struct {
     const Undelivered = struct {
         to: []const u8,
         text: []const u8,
-        /// The text as it was sent, where that isn't `text`, and its end
-        /// that did not arrive, as it is to be sent again (`restOfSent`).
+        /// The text as it was sent, where that isn't `text`, with its
+        /// entities and the apps' links filled in.
         sent: ?[]const u8 = null,
-        rest: []const u8 = "",
+        ents: []const topics_mod.Entity = &.{},
+        filled: []const Filled = &.{},
         /// How much of it the agent wrote (`inbox.Post.own`).
         own: usize = 0,
         links: []const []const u8 = &.{},
@@ -12697,8 +12711,7 @@ pub const Core = struct {
         const a = arena.allocator();
         const text = c.masks.scrubAlloc(a, d.text) catch return 0;
         const head = c.masks.scrubAlloc(a, d.text[0..d.own]) catch return 0;
-        // of one that broke off its end alone goes again; all of it, where
-        // it broke off within what is masked
+        // of one that broke off its end alone goes again
         const rest = c.maskedRest(a, d) catch "";
         if (rest.len == 0) broke_off = .{};
         // (the item's own message below is another one)
@@ -12748,12 +12761,13 @@ pub const Core = struct {
         return id;
     }
 
-    /// What of `d` is still to arrive, masked as what is kept is; "": all.
+    /// What of `d` is still to arrive, masked as what is kept is (a value
+    /// that was cut goes whole, as its name); "": all.
     fn maskedRest(c: *Core, a: std.mem.Allocator, d: Undelivered) ![]const u8 {
         const sent = d.sent orelse d.text;
         const end = restOfSent(sent) orelse return "";
-        if (!std.mem.endsWith(u8, try c.masks.scrubAlloc(a, sent), try c.masks.scrubAlloc(a, end))) return "";
-        return c.masks.scrubAlloc(a, if (d.rest.len > 0) d.rest else end);
+        const from = try c.masks.startAt(a, sent, sent.len - end.len);
+        return c.masks.scrubAlloc(a, try restOf(a, sent, from, d.ents, d.filled));
     }
 
     /// Sends the post item `id` keeps to its channel: of one that arrived
@@ -59534,6 +59548,8 @@ test "desk_alone_what_harness_answered_itself_is_there_after_a_restart" {
         fn one(x: *Fix, words: []const u8, answer: []const u8) !void {
             const al = x.e.arena.allocator();
             const body = try std.fmt.allocPrint(al, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{words});
+            // (the one before stands there a moment before its turn is over)
+            turnsDone(x);
             try t.expectEqual(std.http.Status.ok, deskCall(x, .POST, "send", "", body).status);
             // (the answer in the chat is this message's)
             var waited: u32 = 0;
@@ -60798,6 +60814,69 @@ test "the_rest_of_a_post_is_kept_as_it_was_written" {
     try t.expectEqual(2, f.rec.count("[news] "));
 }
 
+test "the_rest_of_a_post_keeps_its_links_addresses" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try installApp(&f, "notes", "[app]\nname = notes\n", &.{.{ "index.html", "x" }});
+    _ = try f.core.startApps(a);
+    const s = f.core.app_server.?;
+    // the first message ends within the second link's words
+    const x = try a.alloc(u8, 4084);
+    @memset(x, 'x');
+    const text = try std.fmt.allocPrint(a, "[one](https://example.org/1) {s} [over the cut](https://example.org/2), " ++
+        "**[three](https://example.org/3)**, [the list]({{app:notes}}) and [https://example.org/4](https://example.org/4).", .{x});
+    try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":{f}}}],\"stop_reason\":\"end_turn\"}}", .{std.json.fmt(text, .{})}));
+    f.rec.setArrive(1);
+    f.core.chatTurn("the links?");
+    const first = try std.fmt.allocPrint(a, "one {s} over th", .{x});
+    try t.expectEqualStrings(first, try f.rec.wentIn(a, "main"));
+    // no address of the one that arrived whole; an app's as its mark
+    const rest = "e cut (https://example.org/2), three (https://example.org/3), the list ({s}) and https://example.org/4.";
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, rest, .{"{app:notes}"}), f.core.inbox.find(1).?.post.?.rest);
+    try t.expect(std.mem.indexOf(u8, try inboxFile(&f), &s.shell_token) == null);
+    f.rec.setArrive(null);
+    f.core.resendItem(1);
+    const url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/s/{s}/notes", .{ s.port, &s.shell_token });
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "{s}" ++ rest, .{ first, url }), try f.rec.wentIn(a, "main"));
+}
+
+test "a_secret_in_the_rest_of_a_post_is_kept_masked" {
+    const secret = "hunter2-is-the-word";
+    // in the rest; over the end of what arrived
+    for ([_]usize{ 5000, 4096 - 11 }) |at| {
+        var f: Fix = undefined;
+        try f.init("", "", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        try f.core.masks.add("word", secret);
+        const said = try a.alloc(u8, 9000);
+        for (said, 0..) |*c, i| c.* = 'a' + @as(u8, @intCast(i % 23));
+        @memcpy(said[at..][0..secret.len], secret);
+        try f.e.script(1, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":{f}}}],\"stop_reason\":\"end_turn\"}}", .{std.json.fmt(said, .{})}));
+        f.rec.setArrive(1);
+        f.core.chatTurn("the word?");
+        try t.expectEqualStrings(said[0..4096], try f.rec.wentIn(a, "main"));
+        // one that was cut goes whole, as its name
+        const rest = try std.fmt.allocPrint(a, "{s}[secret:word]{s}", .{ said[4096..@max(at, 4096)], said[at + secret.len ..] });
+        try t.expectEqualStrings(rest, f.core.inbox.find(1).?.post.?.rest);
+        // nothing of it is on the disk, nor what of it had not arrived
+        for ([_][]const u8{ try inboxFile(&f), try logText(&f) }) |x|
+            for ([_][]const u8{ secret, secret[0..11], secret[11..] }) |y| try t.expect(std.mem.indexOf(u8, x, y) == null);
+        // the chat and the item say the same, after a restart too
+        const part = "Only the first part is delivered to Telegram yet.";
+        for (0..2) |n| {
+            if (n > 0) try restart(&f);
+            try expectHas(try deskNotes(&f, "main"), part);
+            try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"note\":\"" ++ part ++ "\"");
+        }
+        f.rec.setArrive(null);
+        f.core.resendItem(1);
+        try expectHas(try f.rec.wentIn(a, "main"), rest);
+    }
+}
+
 test "a_notice_that_arrived_in_part_is_finished" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -60805,8 +60884,9 @@ test "a_notice_that_arrived_in_part_is_finished" {
     const a = f.e.arena.allocator();
     const said = try a.alloc(u8, 9000);
     for (said, 0..) |*c, i| c.* = 'a' + @as(u8, @intCast(i % 23));
+    f.rec.setArrive(1);
     f.core.notice(Core.upgrade_by, "lists", said, false);
-    for ([_]u32{ 1, 0, 1, 1 }) |n| {
+    for ([_]u32{ 0, 1, 1 }) |n| {
         f.rec.setArrive(n);
         f.core.deliverNotices();
     }

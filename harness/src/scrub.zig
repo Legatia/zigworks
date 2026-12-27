@@ -84,6 +84,21 @@ pub const Scrubber = struct {
         return w.toOwnedSlice();
     }
 
+    /// Where the value that lies over byte `at` of `input` begins; `at` when
+    /// none does. What is masked from there on is the end of `input` masked.
+    pub fn startAt(s: *const Scrubber, input: []const u8, at: usize) usize {
+        var i: usize = 0;
+        scan: while (i < at) {
+            for (s.patterns) |p| if (std.mem.startsWith(u8, input[i..], p.bytes)) {
+                if (i + p.bytes.len > at) return i;
+                i += p.bytes.len;
+                continue :scan;
+            };
+            i += 1;
+        }
+        return at;
+    }
+
     /// Returns how many bytes of `buf` were dealt with.
     fn run(s: *Scrubber, buf: []const u8, last: bool, out: *Io.Writer) !usize {
         var i: usize = 0;
@@ -207,6 +222,18 @@ test "masks base64 at every alignment, as in a Basic header" {
         try t.expect(std.mem.indexOf(u8, got, "[secret:gh]") != null);
         // what is left can't give the value back
         try t.expect(got.len < enc.len);
+    }
+}
+
+test "finds where the value over a byte begins" {
+    var s = try Scrubber.init(t.allocator, &.{key});
+    defer s.deinit();
+    // (a start of it, then it twice)
+    const text = "ghp_Abc ghp_Abc123DEF456ghi789+/=ghp_Abc123DEF456ghi789+/= b";
+    const n = key.value.len;
+    for (0..text.len + 1) |at| {
+        const over: usize = if (at > 8 and at < 8 + n) 8 else if (at > 8 + n and at < 8 + 2 * n) 8 + n else at;
+        try t.expectEqual(over, s.startAt(text, at));
     }
 }
 

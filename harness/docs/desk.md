@@ -55,8 +55,9 @@ is signed in again the bar says "harness was updated." with "Reload" beside
 it; nothing is loaded anew without you. "Reload" keeps the open conversation,
 the words typed in every conversation, under an item and in "Your own words"
 of Settings, and messages on their way; it doesn't keep the open Settings
-dialog, a photo being fitted or what stands in a connector's form. While a
-live session runs, or harness isn't answering, the bar says that first. When
+dialog, a photo being fitted or what stands in a connector's form. It waits
+for the reply to an answer that is on its way, 3 s at most. While a live
+session runs, or harness isn't answering, the bar says that first. When
 the desk app signs in again it loads the desk anew by itself.
 
 A limit: a program running as you on this computer could read the code
@@ -166,8 +167,9 @@ not delivered to Telegram yet." while harness still sends it again, and
 out, or waiting for you in the inbox. A long one goes to a channel in
 several messages; where some arrived and a later one did not, the line is
 "Only the first part is delivered to Telegram yet.", or "Only the first part
-was delivered to Telegram.", and only the rest is sent again. Its card under
-Needs you says the same. Once it got through, the line goes. The answer to a command is not
+was delivered to Telegram.", and only the rest is sent again, as plain text
+with each link's address behind its words. Its card under Needs you says the
+same. Once it got through, the line goes. The answer to a command is not
 sent again: neither an item it opens, nor `/overview`, nor a topic's
 `/card`. "Send again" on the card says "Sending to Telegram." and the item
 is off the list; when it doesn't get through it is there again, and a line
