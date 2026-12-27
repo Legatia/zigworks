@@ -41,7 +41,8 @@ place of its answer. `harness log tail` and the Log app then show the later
 line only; the file keeps both.
 A goal's lines are of kind `task`, with its `name`: `goal run started` and
 `goal run done` (`sent`, `why`) for each of its runs, `goal run failed`
-(`why`) for one that could not run or found the model budget used up;
+(`why`, and `sent` where it ran) for one that ended in an error or at a limit,
+could not run or found the model budget used up;
 `goal note`, and `goal done` when it is reached; `goal paused` and `goal
 resumed`. (Before 0.5.2 its runs had `start` and `done`, as a schedule's
 have.)

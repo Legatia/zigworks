@@ -13845,7 +13845,7 @@ pub const Core = struct {
         const over = overOf(goal != null);
         const res = try agent.turn(&run, &conv, tk.do);
         defer agent.freeResult(&run, res);
-        if (res.stopped) return if (!res.replied and c.stoppedSays(&run)) c.taskMessage(&run, tk, keep, try std.fmt.allocPrint(a, "[{s}] Stopped.", .{tk.name})) else .done;
+        if (res.stopped) return if (!res.replied and c.stoppedSays(&run)) c.taskMessage(&run, tk, keep, try std.fmt.allocPrint(a, "[{s}] Stopped.", .{tk.name}), null) else .done;
         // any provider's 402 ("Model budget used up at openrouter.")
         if (res.ended_by) |why| if (std.mem.startsWith(u8, why, "Model budget used up")) {
             // a goal pauses in its own state, and says so itself
@@ -13870,7 +13870,7 @@ pub const Core = struct {
                 if (goal) |g| g.fail(why);
                 // a limit or an error: harness's line, with what it skipped
                 const note = try skipped.text(c.io, a);
-                return c.taskMessage(&run, tk, keep, try std.fmt.allocPrint(a, "[{s}] {s}{s}{s}", .{ tk.name, why, if (note.len > 0) "\n\n" else "", note }));
+                return c.taskMessage(&run, tk, keep, try std.fmt.allocPrint(a, "[{s}] {s}{s}{s}", .{ tk.name, why, if (note.len > 0) "\n\n" else "", note }), if (goal != null) why else null);
             }
             // NOTHING, with nothing skipped: no post at all
             if (c.shapeReply(a, &out, &sched, res.text) == null) {
@@ -13895,6 +13895,7 @@ pub const Core = struct {
 
     /// The log's word for a run that is over: a goal's isn't a schedule's,
     /// and `goal done` is a goal that is reached (the goal tool's `done`).
+    /// One that ended in an error or at a limit is `goal run failed`.
     fn overOf(goals: bool) []const u8 {
         return if (goals) "goal run done" else "done";
     }
@@ -15806,21 +15807,24 @@ pub const Core = struct {
 
     /// Harness's own line for a task (a limit, an error, with what it
     /// skipped): to its conversation (main when others read that); kept as
-    /// a delivery item when it did not get through.
-    fn taskMessage(c: *Core, run: *agent.Run, tk: config.Task, keep: ?Keep, msg: []const u8) !Outcome {
+    /// a delivery item when it did not get through. `failed`: why the run of
+    /// a goal failed, for the log.
+    fn taskMessage(c: *Core, run: *agent.Run, tk: config.Task, keep: ?Keep, msg: []const u8, failed: ?[]const u8) !Outcome {
         const where = if (c.isShared(tk.to)) "main" else tk.to;
-        const over = overOf(std.mem.startsWith(u8, run.who.by, "goal:"));
+        const over = if (failed != null) "goal run failed" else overOf(std.mem.startsWith(u8, run.who.by, "goal:"));
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const kept = c.endKept(arena.allocator(), run, where, msg, keep);
         posting = &kept;
         defer posting = null;
         c.sendRunEnd(run, where, msg) catch |e| {
-            try c.log.write(.task, false, .{ .name = tk.name, .event = over, .sent = false, .why = whyUndelivered(e) });
+            try c.log.write(.task, false, .{ .name = tk.name, .event = over, .sent = false, .why = failed orelse whyUndelivered(e) });
             _ = c.keepDelivery(kept.after(e));
             return if (worthRetry(e)) .undelivered else .done;
         };
-        try c.log.write(.task, false, .{ .name = tk.name, .event = over, .sent = true });
+        if (failed) |why| {
+            try c.log.write(.task, false, .{ .name = tk.name, .event = over, .sent = true, .why = why });
+        } else try c.log.write(.task, false, .{ .name = tk.name, .event = over, .sent = true });
         return .done;
     }
 
@@ -39452,7 +39456,14 @@ test "a_goals_run_that_ends_and_a_goal_that_is_reached_are_two_lines_in_the_log"
     try runGoal(&f, "garden");
     try f.e.script(3, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"no\"}}");
     try runGoal(&f, "garden");
-    try t.expectEqual(3, try line(&f, "goal run done"));
+    // (the second is no run that is done: it says why)
+    try t.expectEqual(2, try line(&f, "goal run done"));
+    try t.expectEqual(1, try line(&f, "goal run failed"));
+    const failed = try logText(&f);
+    const at = std.mem.indexOf(u8, failed, "\"event\":\"goal run failed\"").?;
+    const of = failed[at..std.mem.indexOfScalarPos(u8, failed, at, '\n').?];
+    try expectHas(of, "\"sent\":true,\"why\":\"");
+    try expectNot(of, "\"why\":\"\"");
     try t.expectEqual(0, try line(&f, "goal done"));
     // a run says that the goal is reached: that is another line, before its end
     try f.e.script(4, model.toolReply("d1", "goal", "{\"action\":\"done\",\"name\":\"garden\",\"text\":\"The plan is written.\"}"));
@@ -39460,7 +39471,8 @@ test "a_goals_run_that_ends_and_a_goal_that_is_reached_are_two_lines_in_the_log"
     try runGoal(&f, "garden");
     try t.expectEqual(1, try line(&f, "goal done"));
     try t.expectEqual(4, try line(&f, "goal run started"));
-    try t.expectEqual(4, try line(&f, "goal run done"));
+    try t.expectEqual(3, try line(&f, "goal run done"));
+    try t.expectEqual(1, try line(&f, "goal run failed"));
     // never a schedule's words
     try t.expectEqual(0, try line(&f, "start"));
     try t.expectEqual(0, try line(&f, "done"));

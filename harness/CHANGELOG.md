@@ -357,8 +357,9 @@ under `harness-vVERSION`.
   text first: the case “Boiler”." or "the report of job 3". It said "job" for
   both.
 - The Log says "Goal run started: garden" and "Goal run done: garden" of a
-  goal's run, which read "Schedule started" and "Schedule done". "Goal done:
-  garden" stays for a goal that is reached.
+  goal's run, which read "Schedule started" and "Schedule done", and "Goal run
+  failed: garden" with the reason where it ended in an error or at a limit.
+  "Goal done: garden" stays for a goal that is reached.
 - A workflow you started is "started by you" in the Log, on its questions
   and in Needs you, where it read "started by the workflow “boiler”".
 - `/setup routines` with every offer left ends with "No routine is on."
