@@ -433,6 +433,10 @@ under `harness-vVERSION`.
   the window changes its size, or because a letter or Tab moves the view of
   a page zoomed with two fingers. Before, a click could land on the answer
   beside it.
+- In "Needs you" on the pages of the apps, answers that another size of the
+  window moves are held for their half second also when a key, a letter or a
+  new list reached the page before it was told of the new size. A press right
+  after was taken then.
 - An answer on its way stays pressed when you open another conversation and
   come back; until now the same button could be pressed again.
 - The same goes for answers that scroll because you type or press Tab.

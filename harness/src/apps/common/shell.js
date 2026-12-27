@@ -737,9 +737,24 @@
   var stood = null;
   var frames = 0;
   function stands() {
+    resized();
     if (!frames) stood = bar.hidden ? null : places();
   }
+  // The page may be told of a key, a letter, a new list or a press after the
+  // window took its new size and before "resize": the places kept then would
+  // be those at the new size, and nothing would tell that the answers moved.
+  // So the size is looked at before the places are, each time.
+  var size = "";
+  function resized() {
+    var now = window.innerWidth + " " + window.innerHeight;
+    if (now === size) return;
+    size = now;
+    if (!stood || !went(stood)) return;
+    settle();
+    jumps += 1;
+  }
   function shown() {
+    resized();
     if (!frames || !stood || !went(stood)) return;
     rolls(document.activeElement);
     jumps += 1;

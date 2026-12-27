@@ -183,6 +183,8 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     cancelAnimationFrame(id) { p.frames = p.frames.filter((f) => f.id !== id); },
     setTimeout(fn, ms) { p.timeouts.push({ fn, ms }); return p.timeouts.length; },
     clearTimeout(id) { if (id > 0 && p.timeouts[id - 1]) p.timeouts[id - 1].fn = null; },
+    // (a browser's page has a window. The apps' pages are given one where it matters: alone, they are in no frame)
+    ...(file === SHELL ? { window: windowOf() } : {}),
     ...more,
   };
   p.location = ctx.location;
@@ -749,6 +751,50 @@ await check('shell.js: while an answer is on its way the pressed button stays li
   p.parts(b).buttons[0].click();
   eq(p.posted.length, 1, 'POSTs after a press on a box that just moved:');
   eq(p.el('bar').classList.contains('settling'), true, 'the list shows it:');
+});
+
+await check('shell.js: answers the window\'s new size moved are held, whatever the page is told before its "resize"', async () => {
+  // (the list stands at the window's right)
+  const at = async (way, wide = 1000) => {
+    const win = windowOf({ innerWidth: 700 });
+    const p = await bar([approval(11), approval(12)], () => ({ took: 'taken', said: '' }), false, { window: win });
+    p.document.placeOf = () => ({ top: 0, bottom: 44, left: win.innerWidth - 300, right: win.innerWidth });
+    p.el('bar').getBoundingClientRect = () => ({ top: 0, bottom: 800, left: win.innerWidth - 300, right: win.innerWidth });
+    p.toggle().click();
+    p.later(600);
+    p.frame();
+    const press = () => { p.parts(p.rows()[0]).buttons[0].click(); return p.posted.length; };
+    const tell = (kind, ev) => (p.listeners[kind] || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {}, target: p.parts(p.rows()[1]).buttons[1], ...ev }));
+    // the window is wider, and no frame has shown it yet
+    p.still = true;
+    win.innerWidth = wide;
+    await way({ p, win, tell });
+    const said = [press()];
+    // (the time before that frame doesn't count)
+    p.later(3000);
+    said.push(press());
+    win.fire('resize');
+    p.frame();
+    p.later(400);
+    said.push(press());
+    p.later(200);
+    said.push(press());
+    return said.join(' ');
+  };
+  const ways = {
+    'the Tab key': ({ tell }) => tell('keydown', { key: 'Tab' }),
+    'a letter': ({ tell }) => tell('beforeinput', {}),
+    'the focus': ({ tell }) => tell('focusin', {}),
+    'the list, as it was': ({ p }) => p.poll(),
+    'a new item in the list': ({ p }) => { p.state.items = [approval(11), approval(12), approval(13)]; return p.poll(); },
+    'an item gone from the list': ({ p }) => { p.state.items = [approval(11)]; return p.poll(); },
+    'a scroll': ({ p }) => { p.el('bar').scrollTop = 1; p.el('bar').fire('scroll'); },
+    'the press itself': () => {},
+    'its "resize"': ({ win }) => win.fire('resize'),
+  };
+  for (const [name, way] of Object.entries(ways)) eq(await at(way), '0 0 0 1', name + ', POSTs at once, before a frame, 400 ms and 600 ms after it:');
+  // as wide as it was: nothing moved, nothing is held
+  for (const name of ['the Tab key', 'a letter', 'the list, as it was', 'the press itself']) eq(await at(ways[name], 700), '1 1 1 1', name + ' at the same size:');
 });
 
 await check('shell.js: the room that kept an answer under the pointer goes with the pointer; only a focus that shows keeps it', async () => {
