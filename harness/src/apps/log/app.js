@@ -26,6 +26,11 @@
   var fresh = $("fresh");
   var going = $("going");
   var win = typeof window === "undefined" ? null : window;
+  // (the fonts' addresses end with this start of harness, as this page's own does)
+  if (document.fonts)
+    document.fonts.forEach(function (face) {
+      face.load().catch(function () {});
+    });
 
   // the lines of "all lines" as drawn, and those written since (they wait)
   var live = [];

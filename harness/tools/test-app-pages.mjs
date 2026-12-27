@@ -1997,6 +1997,13 @@ await check('shell.js: its line over the app\'s foot is told to the app by its h
   p.answer = read;
   await p.poll();
   eq(p.lost() + f.told.join(), '{"under":0},{"under":32},{"under":0}', 'gone again:');
+  // of half a pixel the app's own line lies under this one: no slit between them
+  p.answer = () => { throw new Error('gone'); };
+  p.document.placeOf = (e) => (e.className === 'lost' ? { top: 767.5, bottom: 800, height: 32.5, left: 0, right: 390 } : p.document.place);
+  f.told.length = 0;
+  await p.poll();
+  await p.poll();
+  eq(f.told.join(), '{"under":32}', '32.5 px high:');
 });
 
 await check('inbox/app.js: while an urgent alert is open "No open items." is not all it says; the desk, the bar and the Inbox have the same words', async () => {
@@ -4426,6 +4433,17 @@ await check("log/app.js, files/app.js, inbox/app.js: what the old link was asked
     page.say({ ended: '', from: '/a/two/' });
     await p.settle();
     eq(p.fetched.length > n && !says().includes(what), true, app + ', signed in again (' + says() + '):');
+  }
+});
+
+await check('the fonts are loaded as the page starts, for their addresses end with this start of harness', async () => {
+  for (const file of [SHELL, INBOX, FILES, LOG]) {
+    const asked = [];
+    // (one of them is refused: nothing is thrown for it)
+    const faces = ['Chakra Petch 600', 'JetBrains Mono 400', 'JetBrains Mono 500'].map((name, i) => ({ load() { asked.push(name); return i === 1 ? Promise.reject(new Error('NetworkError')) : Promise.resolve([]); } }));
+    const p = page(file, false, () => ({ items: [], lines: [], runs: [], path: '', kind: 'folder', entries: [] }), '', { ready({ document }) { document.fonts = { forEach: (fn) => faces.forEach(fn) }; } });
+    eq(asked.join(), 'Chakra Petch 600,JetBrains Mono 400,JetBrains Mono 500', file + ':');
+    await p.settle();
   }
 });
 

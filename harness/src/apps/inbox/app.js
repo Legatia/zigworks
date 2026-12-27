@@ -11,6 +11,11 @@
   var closed = document.getElementById("closed");
   var closedTitle = document.getElementById("closedTitle");
   var win = typeof window === "undefined" ? null : window;
+  // (the fonts' addresses end with this start of harness, as this page's own does)
+  if (document.fonts)
+    document.fonts.forEach(function (face) {
+      face.load().catch(function () {});
+    });
   var view = new URLSearchParams(location.search).get("view") || "";
   var wanted = view.indexOf("item-") === 0 ? Number(view.slice(5)) : 0;
   // harness's answer as drawn: drawn again only when it differs

@@ -10,6 +10,11 @@
   var text = document.getElementById("text");
   var image = document.getElementById("image");
   var win = typeof window === "undefined" ? null : window;
+  // (the fonts' addresses end with this start of harness, as this page's own does)
+  if (document.fonts)
+    document.fonts.forEach(function (face) {
+      face.load().catch(function () {});
+    });
   // the newest path asked for: an answer to an earlier press is dropped
   var asked = 0;
   // the path shown (null: none yet), and where the reader was in each one

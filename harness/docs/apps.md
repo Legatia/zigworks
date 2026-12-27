@@ -181,7 +181,8 @@ one also when it is older than the lines the page has read.
 
 These pages and the built-in apps are set in the desk's fonts, served
 beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,
-`/a/TOKEN/fonts/NAME.woff2`). An app of yours that asks for one of these
+`/a/TOKEN/fonts/NAME.woff2`) and loaded as the page starts, as TOKEN ends with
+this start of harness. An app of yours that asks for one of these
 names and has no such file gets harness's, so a fork looks as the app it was
 made from. Nothing answers without this start's token,
 a font and the stylesheet included: an old link, an unknown app or a save

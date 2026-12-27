@@ -18,6 +18,12 @@
   var built = (document.currentScript && document.currentScript.getAttribute("data-built")) || "";
   var serves = built;
   var header = document.querySelector("header");
+  // The addresses of the fonts end with this start of harness: all are loaded
+  // now, not when the first letter in one comes.
+  if (document.fonts)
+    document.fonts.forEach(function (face) {
+      face.load().catch(function () {});
+    });
   // Each open item's box, by id. A box stays as it is while its item does:
   // what is typed in it, the focus and that its text was read stay.
   var boxes = {};
@@ -1942,7 +1948,7 @@
   // the frame's first address is known to be of an earlier start of harness
   var past = false;
   // how much of its foot the line above lies over (fitLost): what the app
-  // says there stands clear of it
+  // says there stands clear of it, in whole px, with no slit between the two
   var covered = 0;
   var src = "";
   // the frame's new address, once this page took a new link
@@ -1968,7 +1974,7 @@
     return shut ? shut.charAt(0).toUpperCase() + shut.slice(1) : AWAY;
   }
   function lies() {
-    var now = strip() === lost && lost && ours() ? Math.max(0, Math.ceil(frame.getBoundingClientRect().bottom - lost.getBoundingClientRect().top)) : 0;
+    var now = strip() === lost && lost && ours() ? Math.max(0, Math.floor(frame.getBoundingClientRect().bottom - lost.getBoundingClientRect().top)) : 0;
     if (now === covered) return;
     covered = now;
     tellApp({ under: covered });

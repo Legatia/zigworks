@@ -935,6 +935,11 @@ under `harness-vVERSION`.
 - A question harness closed itself, as when it was started again, is
   "cancelled" in the Log as in the Inbox, no longer "withdrawn"; the filter
   finds it by that word.
+- An app's page left open while harness was started again keeps harness's fonts
+  also for what comes later, such as a question's title; it was shown in the
+  system's.
+- In a narrow window no slit is left between the two lines at the foot of the
+  Log while harness isn't answering.
 
 ### Times
 
