@@ -1760,8 +1760,17 @@ await check('shell.js: signed out, the app is told so; signed in again elsewhere
 });
 
 // an app's page as harness serves it: with the version of harness's files it was served (`built`)
-const servedPage = async (built, attrs) => {
-  const p = await appPage(frameOf(attrs), null, { ready: (q) => { q.serves = 'one'; q.document.currentScript = { getAttribute: (k) => (k === 'data-built' ? built : null) }; } });
+// (`main`: the page's own part, where it has no app's frame)
+const servedPage = async (built, attrs, main = null) => {
+  const frame = main ? null : frameOf(attrs);
+  const p = await appPage(frame, null, { getComputedStyle: () => ({ lineHeight: '20px' }), ready: (q) => {
+    q.serves = 'one';
+    q.document.currentScript = { getAttribute: (k) => (k === 'data-built' ? built : null) };
+    const find = q.document.querySelector;
+    q.document.querySelector = (sel) => (main && sel === 'body > .under > main' ? (q.ground = node(q.document, 'main')) : find(sel));
+    if (frame) q.ground = frame;
+    else q.el('header').append(node(q.document, 'h1'));
+  } });
   const read = p.answer;
   p.version = 3;
   p.answer = (url, opts) => (url.startsWith('/shell/api/app/') ? { version: p.version } : read(url, opts));
@@ -1815,6 +1824,42 @@ await check('shell.js: harness replaced while the page is open is said once, ove
     w.serves = 'two';
     await w.poll();
     eq(w.newer(), 'harness was updated.Reload', 'a new start with other files:');
+  }
+  // at once with the new link, before the list came by it
+  const w = await servedPage('one', notes);
+  restarted(w, { session: 'new' });
+  const read = w.answer;
+  w.answer = (url, opts) => { if (url.startsWith('/s/two/api/inbox')) throw new Error('gone'); return read(url, opts); };
+  w.serves = 'two';
+  await w.poll();
+  eq(w.newer(), 'harness was updated.Reload', 'and no word of an earlier start before it:');
+});
+
+await check('shell.js: the strip at the foot has its room from the app, or from the page\'s own part where there is no app', async () => {
+  for (const main of [false, true]) {
+    const p = await servedPage('one', {}, main);
+    p.document.placeOf = (e) => (e.className === 'newer' ? { top: 768, bottom: 800, height: 32, left: 0, right: 390 } : p.document.place);
+    p.serves = 'two';
+    await p.poll();
+    eq(p.newer() + ' ' + p.ground.style.marginBottom, 'harness was updated.Reload 32px', main ? 'the page\'s own part:' : 'the app:');
+  }
+});
+
+await check('shell.js: "Reload" waits for the reply of an answer that is on its way, three seconds at most', async () => {
+  for (const slow of [false, true]) {
+    const p = await servedPage('one', {});
+    p.serves = 'two';
+    await p.poll();
+    p.held = true;
+    p.toggle().click();
+    p.press(p.parts(p.rows()[0]).buttons[1]);
+    p.press(p.el('header').querySelector('.newer').querySelector('button'));
+    await p.elapse();
+    eq(p.posted.length + ' ' + !!p.reloaded, '1 false', 'on its way:');
+    if (slow) p.later(3000);
+    else await p.release();
+    await p.elapse();
+    eq(!!p.reloaded, true, slow ? 'no reply in three seconds:' : 'the reply is there:');
   }
 });
 

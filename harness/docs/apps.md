@@ -91,7 +91,8 @@ link too, where it stood. While an app hasn't loaded, the page says
 When harness itself was replaced meanwhile (an update, a new build), the same
 line says "harness was updated." on every page, the built-in apps' too: the
 page's own scripts are the ones of before. It stands in place of "This app has
-a new version.", which its "Reload" brings along.
+a new version.", which its "Reload" brings along. "Reload" waits for the reply
+to an answer that is on its way, 3 s at most.
 
 **The theme.** The page and the app in its frame wear the owner's theme. A
 change made elsewhere reaches the open page with the answer its header

@@ -1921,6 +1921,18 @@
   function updated() {
     return !!built && serves !== built;
   }
+  // (an answer that is on its way is waited for, until `until`: the page
+  // loaded anew couldn't tell that it was this one's)
+  function loadAnew(until) {
+    var sent = false;
+    every(function (b) {
+      if (b.busy) sent = true;
+    });
+    if (!sent || Date.now() >= until) return location.reload();
+    setTimeout(function () {
+      loadAnew(until);
+    }, 50);
+  }
   function offerReload(why) {
     if (newer) {
       if (why !== UPDATED || newer.firstChild.textContent === why) return;
@@ -1935,7 +1947,7 @@
     again.type = "button";
     // (a press that began before it was there was for what lay under it)
     again.addEventListener("click", function (e) {
-      if (!tooSoon(newerAt, e)) location.reload();
+      if (!tooSoon(newerAt, e)) loadAnew(Date.now() + 3000);
     });
     newer.append(said, again);
     header.insertBefore(newer, live || toggle);
