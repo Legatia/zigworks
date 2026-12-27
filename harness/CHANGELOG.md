@@ -940,6 +940,10 @@ under `harness-vVERSION`.
   system's.
 - In a narrow window no slit is left between the two lines at the foot of the
   Log while harness isn't answering.
+- A run harness was killed in reads "Cut off: harness stopped." in the Log's
+  list and on its own page after the next start, also in a page left open
+  meanwhile; it had no end there. Its line names the `/restore` that puts the
+  files back, and which folders differ from the snapshot of before the run.
 
 ### Times
 

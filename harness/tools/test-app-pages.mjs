@@ -3550,6 +3550,14 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'turn', rid: 260, run: 'task check', answer: 'The first of the', cut: true, steps: 1 }, "answered: The first of the · cut at the model's output limit · 1 step | Turn · Run 260 · Schedule: check"],
     // (one harness took back; the one above, closed with it, is "cancelled" as the Inbox says)
     [{ kind: 'inbox', event: 'withdrawn', item: 9, title, why: 'its run stopped' }, 'Item 9 withdrawn: ' + title + ' · why: its run stopped | Inbox'],
+    // a run harness was killed in, by the line it has from the next start (src/core.zig, cutLine), in the words of
+    // `harness log session`; then each folder beside the snapshot of before the run
+    [{ kind: 'files', rid: 202, conversation: 'main', run: 'chat', event: 'cut off', why: 'harness stopped', folders: ['notes'], before: [9], files: ['differ'], way: '/restore notes 9 puts the folder back' }, 'Cut off: harness stopped. /restore notes 9 puts the folder back · notes differs from snapshot 9 | Files · Run 202 · chat'],
+    [{ kind: 'files', rid: 203, conversation: 'house-search', run: 'chat/h1', event: 'cut off', why: 'harness stopped' }, 'Cut off: harness stopped · in House search | Files · Run 203 · chat/h1'],
+    [{ kind: 'files', rid: 204, conversation: 'main', run: 'chat', event: 'cut off', why: 'harness stopped', folders: ['notes', 'site', '/'], before: [9, 4, 2], files: ['differ', 'same', 'unknown'], way: '/restore notes 9 and /restore / 2 put the folders back' }, 'Cut off: harness stopped. /restore notes 9 and /restore / 2 put the folders back · notes differs from snapshot 9 · site is as in snapshot 4 · the workspace may differ from snapshot 2 | Files · Run 204 · chat'],
+    [{ kind: 'files', rid: 204, conversation: 'main', run: 'chat', event: 'cut off', why: 'harness stopped', folders: ['site'], before: [4], files: ['same'] }, 'Cut off: harness stopped · site is as in snapshot 4 | Files · Run 204 · chat'],
+    // (what only a later start could look at)
+    [{ kind: 'files', rid: 202, conversation: 'main', run: 'chat', event: 'folder looked at', folders: ['notes'], before: [9], files: ['unknown'], way: '/restore notes 9 puts the folder back' }, 'Folder looked at. /restore notes 9 puts the folder back · notes may differ from snapshot 9 | Files · Run 202 · chat'],
   ];
   for (const [l, said] of lines) eq(await say(l), said, l.kind + ' ' + (l.event || '') + ':');
   // an alert's own steps are no run's last line
@@ -3557,7 +3565,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['family item: 12', 1], ['cancelled', 1], ['withdrawn', 1], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 9], ['kept bowl', 1], ['item answered', 6], ['sent in part', 2], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['cancelled', 1], ['withdrawn', 1], ['cut off', 4], ['cut off run 202', 1], ['run 202', 2], ['folder looked at', 1], ['/restore notes 9', 3], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 9], ['kept bowl', 1], ['item answered', 6], ['sent in part', 2], ['task done', 1], ['schedule done', 1], ['house search', 2], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 10], ['run 1', 4], ['gate notes/a.md', 2]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
@@ -3643,6 +3651,29 @@ await check('log/app.js: a run cut off, or ended when the list no longer holds i
   await p.next();
   await p.settle();
   eq(facts(p) + ' ' + p.el('going').hidden, 'in House search true', 'cut off:');
+  // its line of the next start says it, in its row and on its page, whether the list has it yet or not
+  const row = { kind: 'files', rid: 19, conversation: 'house-search', run: 'task quotes', event: 'cut off', why: 'harness stopped' };
+  const more = { folders: ['notes'], before: [9], files: ['differ'], way: '/restore notes 9 puts the folder back' };
+  for (const [had, end] of [[{}, ''], [more, ''], [more, 'Cut off: harness stopped.']]) {
+    const c = await log();
+    c.press(c.runs()[0]);
+    await c.settle();
+    c.st.down = true;
+    await c.next();
+    c.st.runs = [{ ...c.st.runs[0], running: false, end }, c.st.runs[1]];
+    c.st.lines.push(L(21, { ...row, ...had }));
+    c.st.down = false;
+    await c.next();
+    await c.settle();
+    eq(facts(c) + ' ' + c.el('going').hidden, 'Cut off: harness stopped. true', 'its row:');
+    eq(c.runs()[0].querySelector('.bad') ? 'marked' : 'not marked', 'marked', 'as an end without an answer:');
+    if (!c.el('fresh').hidden) c.press(c.el('fresh'));
+    eq(plain(c.rows()[0].children[0].textContent), had.way ? 'Cut off: harness stopped. /restore notes 9 puts the folder back · notes differs from snapshot 9 · in House search' : 'Cut off: harness stopped · in House search', 'its page:');
+    eq(c.rows()[0].className, 'bad', 'its line is marked:');
+    // read anew, the list has it from the line as well
+    const d = await log({ runs: c.st.runs, lines: c.st.lines });
+    eq(facts(d), 'Cut off: harness stopped.', 'read anew:');
+  }
   // more than 99 others started since: its own last line says it
   for (const [last, said] of [[{ answer: 'Done.', steps: 3 }, 'Answered'], [{ ended_by: 'Too many steps.', steps: 3 }, 'Too many steps.']]) {
     const q = await log();

@@ -312,6 +312,13 @@
     return !!end && end !== "answered" && end !== "Stopped.";
   }
 
+  // The line harness writes at its next start for a run it was killed in, and
+  // how such a run ended (`cut_off_words` in session.zig).
+  var CUT_OFF = "Cut off: harness stopped.";
+  function cutOff(l) {
+    return l.kind === "files" && l.event === "cut off";
+  }
+
   // a run's label: that of a schedule's, a goal's or a trigger's own run by
   // the name the desk has for it ("Schedule: morning"; the log has "task
   // morning"). A message that begins with such a word stays as it is.
@@ -402,7 +409,7 @@
 
   // the run a line is about: its own, or the one whose changes it put back
   function about(l) {
-    return l.rid != null ? l.rid : l.event === "undo" && typeof l.run === "number" ? l.run : null;
+    return l.rid != null ? l.rid : (l.event === "undo" || cutOff(l)) && typeof l.run === "number" ? l.run : null;
   }
 
   // Files that an undo or a restore left as they are though nobody changed
@@ -432,6 +439,20 @@
     ]
       .filter(Boolean)
       .join("; ");
+  }
+
+  // What the line of a run that was cut off says of its files, and so the one
+  // of a folder that only a later start could look at: the command that puts
+  // them back first, as `harness log session` has it, then each folder beside
+  // the snapshot of before the run.
+  function looked(l, first) {
+    var folders = Array.isArray(l.folders) ? l.folders : [];
+    var way = typeof l.way === "string" && l.way ? l.way + "." : "";
+    var stands = folders.map(function (f, i) {
+      var is = { differ: "differs from", same: "is as in" }[(l.files || [])[i]] || "may differ from";
+      return (f === "/" ? "the workspace" : text(f)) + " " + is + " snapshot" + TIE + text((l.before || [])[i]);
+    });
+    return { head: [first ? CUT_OFF : folders.length > 1 ? "Folders looked at." : "Folder looked at.", way].filter(Boolean).join(" "), stands: stands };
   }
 
   function spaced(k) {
@@ -522,6 +543,12 @@
     } else if (id === "files undo") {
       head = undid(left);
       left = {};
+    } else if (cutOff(l) || id === "files folder looked at") {
+      var is = looked(left, cutOff(l));
+      head = is.head;
+      rest = is.stands;
+      sentence = true;
+      left = { conversation: left.conversation };
     } else if (id === "files restore") ["left", "kept"].forEach(drop);
     else if (/^(chat|config) (context|conversation) /.test(id) && typeof left.name === "string") of = place(take("name"));
     else if (l.kind === "model") {
@@ -739,7 +766,7 @@
       .reverse()
       .map(function (d) {
         var l = d.l;
-        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) ? "bad" : null), what: say(el("div", "what"), d.what, l.arg == null && l.output == null ? "" : "code", d.of), meta: say(el("div", "meta"), d.meta, "label", d.names), more: null };
+        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) || cutOff(l) ? "bad" : null), what: say(el("div", "what"), d.what, l.arg == null && l.output == null ? "" : "code", d.of), meta: say(el("div", "meta"), d.meta, "label", d.names), more: null };
         m.li.append(m.what, m.meta);
         lines.append(m.li);
         return m;
@@ -1093,7 +1120,8 @@
     return m;
   }
 
-  // A run's own last line says how it ended (a last line has the run's steps):
+  // A run's own last line says how it ended (a last line has the run's steps),
+  // and of one that harness was killed in the line it has from the next start:
   // the list as read may not say it yet, and never does of a run that is older
   // by then than the newest it holds.
   // Its first line has what started it, the lines after it only its label.
@@ -1110,6 +1138,7 @@
       mended(l);
       if (l.rid != null && l.seq === l.rid) whose[l.rid] = l.by;
       if (l.kind === "turn" && l.rid != null && l.steps != null) ends[l.rid] = { end: l.ended_by || "answered", steps: l.steps, running: false };
+      else if (cutOff(l) && l.rid != null && !ends[l.rid]) ends[l.rid] = { end: CUT_OFF, steps: null, running: false };
     });
   }
   function over(list) {
