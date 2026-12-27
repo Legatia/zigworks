@@ -53,7 +53,9 @@ own lines behind it: what a schedule skipped, what the run changed, the
 limit it ended at, a reply that was cut; `null` when there are none; up to
 2,048 bytes, as every field), `files` (their names, one string; where one of
 them failed, `files_sent` of `files_total` arrived), `buttons`, `final`,
-`implicit`, `delivered`, the first message's id, the number of messages, the item a
+`implicit`, `delivered`, the first message's id, the number of messages that
+arrived (`parts`), `rest` (how many bytes of the text did not, where its first
+messages did; else `null`), the item a
 post that did not get through is kept as, and `changed` (how many files the
 run changed, where the post says so; else `null`). Harness's own line at a run's end
 (a limit, an error) is a line `sent` of that run with `after` and without
@@ -69,7 +71,9 @@ saved or removed is a line of kind `agent`: `saved` (`name`, `by`,
 items are lines of kind `inbox`, each with the `item` and its `title`:
 `open` (`type`, `conversation`, `rid`), `shown`, `answered` (`key`, `via`,
 `answer` in words, as "allowed once" or "denied with your reason", and the
-size of a text typed for it), `expired`, `void`, `withdrawn`, `done`; and
+size of a text typed for it), `expired`, `void`, `withdrawn`, `done` (one
+that closes with a message of which only the first part arrived has `rest`,
+as a post does); and
 `remind`; gate lines name the item ("allowed once by the owner
 (item 41)"). Triggers are lines of kind `trigger` (`name`, `event`):
 `poll` (status, bytes, new, queued, why), `check` (events, yes, tokens),

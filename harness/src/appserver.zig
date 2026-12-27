@@ -193,6 +193,32 @@ const shell_css = @embedFile("apps/common/shell.css");
 const shell_js = @embedFile("apps/common/shell.js");
 const bidi_js = @embedFile("apps/common/bidi.js");
 
+/// Which version of harness's own pages this binary holds: 16 hex digits
+/// over the names and the bytes of all their files (two builds of one
+/// release differ). A page has it from when it was served, every answer to
+/// its script carries the one of now (`built_header`): an open page whose
+/// files were replaced sees that the two differ. Not a secret; it goes only
+/// where the pages go.
+fn builtOf(sets: []const []const [2][]const u8) [16]u8 {
+    var h: std.hash.Wyhash = .init(0);
+    for (sets) |files| for (files) |f| for (f) |part| {
+        // (the length first: bytes that move from one file to the next are another version)
+        h.update(std.mem.asBytes(&std.mem.nativeToLittle(u64, part.len)));
+        h.update(part);
+    };
+    return std.fmt.hex(std.mem.nativeToBig(u64, h.final()));
+}
+
+fn builtNow() [16]u8 {
+    var sets: [builtins.len + 2][]const [2][]const u8 = undefined;
+    sets[0] = &desk_files;
+    sets[1] = &.{ .{ "shell.css", shell_css }, .{ "shell.js", shell_js }, .{ "bidi.js", bidi_js } };
+    for (builtins, sets[2..]) |b, *set| set.* = b.files;
+    return builtOf(&sets);
+}
+
+const built_header = "x-harness-built";
+
 /// One of the desk's fonts by the path the stylesheets ask for it under
 /// (`fonts/NAME.woff2`, relative to `/s/TOKEN/shell.css` and to an app's
 /// `/a/TOKEN/style.css`, the owner's apps' too); null: not one. Looked up
@@ -265,6 +291,8 @@ pub const Server = struct {
     /// This start's: the apps' tokens are HMACs under it.
     key: [32]u8,
     shell_token: [22]u8,
+    /// The version of the pages' files (builtOf).
+    built: [16]u8,
     thread: ?std.Thread = null,
     stopping: std.atomic.Value(bool) = .init(false),
     active: std.atomic.Value(u32) = .init(0),
@@ -305,6 +333,7 @@ pub const Server = struct {
             .port = listener.port,
             .key = undefined,
             .shell_token = undefined,
+            .built = builtNow(),
         };
         try io.randomSecure(&s.key);
         var raw: [16]u8 = undefined;
@@ -602,7 +631,7 @@ pub const Server = struct {
             const h = s.host orelse return s.respond(req, .not_found, "{\"error\":\"not here\"}", "application/json", o, .plain, null);
             const f = h.desk orelse return s.respond(req, .not_found, "{\"error\":\"not here\"}", "application/json", o, .plain, null);
             const got = f(h.ctx, a, .{ .method = rq.method, .path = path["/desk/api/".len..], .query = rq.query, .body = rq.body, .content_type = rq.content_type, .stop = &s.stopping });
-            return s.respond(req, got.status, got.body, got.content_type, o, .plain, null);
+            return s.answered(req, got, o);
         }
         if (!signed_in) return s.signedOut(a, rq, std.mem.eql(u8, path, "/desk") or std.mem.eql(u8, path, "/desk/") or
             std.mem.eql(u8, path, "/desk/float") or std.mem.startsWith(u8, path, "/desk/apps/"));
@@ -613,7 +642,7 @@ pub const Server = struct {
             const at = std.mem.indexOf(u8, page, mark) orelse return s.respond(req, .ok, page, "text/html; charset=utf-8", o, .desk, null);
             const lk = s.look();
             const themed = try std.fmt.allocPrint(a, "{s}data-theme=\"{s}\" data-avatar=\"{s}\"{s}", .{ page[0..at], @tagName(lk.theme), @tagName(lk.avatar_size), page[at + mark.len ..] });
-            return s.respond(req, .ok, themed, "text/html; charset=utf-8", o, .desk, null);
+            return s.respond(req, .ok, try s.withBuilt(a, themed), "text/html; charset=utf-8", o, .desk, null);
         }
         // the floating window's page (the Windows desk app), in the theme too
         if (std.mem.eql(u8, path, "/desk/float")) {
@@ -621,7 +650,7 @@ pub const Server = struct {
             const mark = "data-theme=\"system\"";
             const at = std.mem.indexOf(u8, page, mark) orelse return s.respond(req, .ok, page, "text/html; charset=utf-8", o, .desk, null);
             const themed = try std.fmt.allocPrint(a, "{s}data-theme=\"{s}\"{s}", .{ page[0..at], @tagName(s.look().theme), page[at + mark.len ..] });
-            return s.respond(req, .ok, themed, "text/html; charset=utf-8", o, .desk, null);
+            return s.respond(req, .ok, try s.withBuilt(a, themed), "text/html; charset=utf-8", o, .desk, null);
         }
         if (std.mem.startsWith(u8, path, "/desk/static/")) {
             const rel = path["/desk/static/".len..];
@@ -702,7 +731,7 @@ pub const Server = struct {
             if (rq.method == .OPTIONS) return s.plain(req, .method_not_allowed, "Only GET and POST.", own_origin, null);
             if (std.mem.startsWith(u8, sub, "api/app/")) return s.versionNow(a, rq, sub["api/app/".len..]);
             const got = h.shell(h.ctx, a, .{ .method = rq.method, .path = sub["api/".len..], .query = rq.query, .body = rq.body });
-            return s.respond(req, got.status, got.body, got.content_type, own_origin, .plain, null);
+            return s.answered(req, got, own_origin);
         }
         const apps_link = try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a>", .{&s.shell_token});
         // (opened in the desk's own window, the page of apps has the way back to it)
@@ -827,7 +856,7 @@ pub const Server = struct {
     }
 
     fn pageTail(s: *Server, out: *std.ArrayList(u8), a: std.mem.Allocator) !void {
-        try out.print(a, "</div><script src=\"/s/{s}/bidi.js\"></script><script src=\"/s/{s}/shell.js\"></script></body></html>", .{ &s.shell_token, &s.shell_token });
+        try out.print(a, "</div><script src=\"/s/{s}/bidi.js\"></script><script src=\"/s/{s}/shell.js\" data-built=\"{s}\"></script></body></html>", .{ &s.shell_token, &s.shell_token, &s.built });
     }
 
     /// `title` as text (a page's title, a frame's name); `heading` the same
@@ -1054,6 +1083,19 @@ pub const Server = struct {
         const body = if (folder.?.file(rel)) |file| file.content else fontFile(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
         if (is_html) if (s.host) |h| h.opened(h.ctx, manifest.?, found.version);
         return s.respond(req, .ok, body, contentType(rel), own_origin, .app, cors);
+    }
+
+    /// The desk's page and the floating window's with their version in the
+    /// head (a page without the mark is served as it is, and says nothing).
+    fn withBuilt(s: *Server, a: std.mem.Allocator, page: []const u8) ![]const u8 {
+        const mark = "<meta name=\"built\" content=\"";
+        const at = (std.mem.indexOf(u8, page, mark ++ "\">") orelse return page) + mark.len;
+        return std.mem.concat(a, u8, &.{ page[0..at], &s.built, page[at..] });
+    }
+
+    /// The host's answer to a script of harness's own pages.
+    fn answered(s: *Server, req: *std.http.Server.Request, got: Answer, own_origin: []const u8) !bool {
+        return s.respondEx(req, got.status, got.body, got.content_type, own_origin, .plain, null, .{ .headers = &.{.{ .name = built_header, .value = &s.built }} });
     }
 
     /// A built-in app's page with the owner's theme where it says
@@ -1684,9 +1726,9 @@ test "the_bar_asks_which_version_of_its_app_is_approved_now" {
     // (nor sooner than that after the line went from the header to the foot or back: it is for what lay there)
     try expectHas(shell_js, "var at = newer.lastChild.getBoundingClientRect();\n      if (!newerWas || shifted(at, newerWas)) newerNow();\n      newerWas = at;");
     // while that line is a strip at the foot, the app ends where it begins
-    try expectHas(shell_js, "if (strip()) room = newer.getBoundingClientRect().height + \"px\";\n    }\n    if (frame.style.marginBottom === room) return;\n    frame.style.marginBottom = room;\n    cover();");
+    try expectHas(shell_js, "if (strip()) room = newer.getBoundingClientRect().height + \"px\";\n    }\n    if (ground.style.marginBottom === room) return;\n    ground.style.marginBottom = room;\n    cover();");
     // harness lost meanwhile: the app stays as high as it was, and the line that says so fills the room under it
-    try expectHas(shell_js, "if (strip()) room = lost.style.minHeight = frame.style.marginBottom;");
+    try expectHas(shell_js, "if (strip()) room = lost.style.minHeight = ground.style.marginBottom;");
     try t.expectEqual(1, std.mem.count(u8, shell_js, "location.reload"));
     // the page of apps reads its rows again after a save's question is closed
     try expectHas(shell_js, "newVersion();\n        rows(d.items);");
@@ -2824,7 +2866,7 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
         try t.expectEqual(200, got.status);
         try expectHas(got.body, "<section id=\"bar\"");
         try expectHas(got.body, try std.fmt.allocPrint(a, "data-api=\"/s/{s}/api/\"", .{&f.s.shell_token}));
-        try expectHas(got.body, try std.fmt.allocPrint(a, "<script src=\"/s/{s}/bidi.js\"></script><script src=\"/s/{s}/shell.js\"></script>", .{ &f.s.shell_token, &f.s.shell_token }));
+        try expectHas(got.body, try std.fmt.allocPrint(a, "<script src=\"/s/{s}/bidi.js\"></script><script src=\"/s/{s}/shell.js\" data-built=\"{s}\"></script>", .{ &f.s.shell_token, &f.s.shell_token, &f.s.built }));
         try t.expect(std.mem.indexOf(u8, got.body, "<script>") == null);
         // the list is named as the desk names it, and is laid over the page
         // under the header (closed until the header's control opens it): it
@@ -3224,6 +3266,77 @@ test "desk_page_and_static_files_with_their_csp" {
     // three.js keeps its MIT notice where it's served
     try expectHas((try get(a, f.s.port, "/desk/static/vendor/three.module.min.js", with)).body, "Copyright 2010-2024 Three.js Authors");
     try expectHas((try get(a, f.s.port, "/desk/static/avatar.js", with)).body, "export async function createAvatar(");
+}
+
+/// What follows `mark` in `text`, up to `end`; "" where it isn't.
+fn between(text: []const u8, mark: []const u8, end: []const u8) []const u8 {
+    const at = (std.mem.indexOf(u8, text, mark) orelse return "") + mark.len;
+    return text[at..std.mem.indexOfPos(u8, text, at, end) orelse text.len];
+}
+
+test "a_page_and_the_answers_it_asks_for_name_the_same_version_of_the_files" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    var fh: FakeHost = .{};
+    try withDesk(&f, &fh);
+    const e = try enterDesk(&f);
+    const with = try std.fmt.allocPrint(a, "{s}{s}", .{ f.host, e.cookie });
+    const meta = "<meta name=\"built\" content=\"";
+    const head = "\r\nx-harness-built: ";
+    // the desk and the floating window have it in their head
+    const v = between((try get(a, f.s.port, "/desk", with)).body, meta, "\"");
+    try t.expectEqual(16, v.len);
+    for (v) |c| try t.expect(std.ascii.isHex(c));
+    try t.expectEqualStrings(v, between((try get(a, f.s.port, "/desk/float", with)).body, meta, "\""));
+    // harness's page of apps and the page around an app, at the script that shows the bar
+    for ([_][]const u8{ "/desk/apps/inbox", "/desk/apps/notes", try f.shellPath(""), try f.shellPath("log"), try f.shellPath("notes") }) |p| {
+        const page = try get(a, f.s.port, p, with);
+        try t.expectEqual(200, page.status);
+        try t.expectEqualStrings(v, between(page.body, "/shell.js\" data-built=\"", "\"></script></body>"));
+    }
+    // and every answer to these pages' scripts: whatever they ask next tells it
+    for ([_][]const u8{ "/desk/api/state", "/desk/api/history?conv=main", try f.shellPath("api/inbox") }) |p| {
+        const got = try get(a, f.s.port, p, with);
+        try t.expectEqual(200, got.status);
+        try t.expectEqualStrings(v, between(got.head, head, "\r\n"));
+    }
+    try t.expectEqualStrings(v, between((try send(a, f.s.port, "POST", "/desk/api/send", with, "{}")).head, head, "\r\n"));
+    // nobody else is told: no session, a link of another start, an app, the way in
+    const old = "/s/AAAAAAAAAAAAAAAAAAAAAA/api/inbox";
+    for ([_][2][]const u8{
+        .{ "/desk/api/state", f.host },
+        .{ "/desk", f.host },
+        .{ "/desk/float", f.host },
+        .{ old, f.host },
+        .{ old, with },
+        .{ "/elsewhere", f.host },
+        .{ "/alive", f.host },
+        .{ "/alive", with },
+        .{ try f.appPath("notes", "1", ""), with },
+        .{ try f.appPath("notes", "1", "api/info"), with },
+    }) |x| {
+        const got = try get(a, f.s.port, x[0], x[1]);
+        try t.expect(std.mem.indexOf(u8, got.head, "x-harness-built") == null);
+        try t.expect(std.mem.indexOf(u8, got.body, v) == null);
+    }
+    // the same files are the same version after another start
+    try withHost(&f, &fh);
+    try t.expectEqualStrings(v, between((try get(a, f.s.port, try f.shellPath("api/inbox"), f.host)).head, head, "\r\n"));
+}
+
+test "another_byte_in_any_file_is_another_version" {
+    const one = builtOf(&.{ &.{ .{ "a.js", "let x = 1;" }, .{ "a.css", "p { }" } }, &.{.{ "b.js", "" }} });
+    try t.expectEqualStrings(&one, &builtOf(&.{ &.{ .{ "a.js", "let x = 1;" }, .{ "a.css", "p { }" } }, &.{.{ "b.js", "" }} }));
+    for ([_][16]u8{
+        builtOf(&.{ &.{ .{ "a.js", "let x = 2;" }, .{ "a.css", "p { }" } }, &.{.{ "b.js", "" }} }),
+        builtOf(&.{ &.{ .{ "a.js", "let x = 1;" }, .{ "a.css", "p { }" } }, &.{.{ "b.js", " " }} }),
+        // another name; bytes that went from one file to the next; a file less
+        builtOf(&.{ &.{ .{ "c.js", "let x = 1;" }, .{ "a.css", "p { }" } }, &.{.{ "b.js", "" }} }),
+        builtOf(&.{ &.{ .{ "a.js", "let x = 1" }, .{ "a.css", ";p { }" } }, &.{.{ "b.js", "" }} }),
+        builtOf(&.{ &.{ .{ "a.js", "let x = 1;" }, .{ "a.css", "p { }" } }, &.{} }),
+    }) |other| try t.expect(!std.mem.eql(u8, &one, &other));
 }
 
 test "desk_files_are_served_with_caching_and_no_tricks" {
@@ -4347,7 +4460,7 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     // in a low window the row stands 2 px higher, so that its 44 px high buttons end where the log begins
     try expectHas(css, "  .chat-head { top: -2px; }\n");
     // the page keeps its main heading for a screen reader where the bar has no room for the mark
-    try expectHas(css, "  .top.lost .brand, .top.live-on .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }\n");
+    try expectHas(css, "  .top:is(.lost, .live-on, .updated) .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }\n");
     // a narrow window's bar is one row, with harness there or lost
     try expectHas(css, "  .top { flex-wrap: nowrap; }");
     // (the rest of the chat, beside the log, is counted from its lowest row with

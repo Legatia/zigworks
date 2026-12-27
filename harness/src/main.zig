@@ -1426,7 +1426,7 @@ const TgChan = struct {
         if (place.chat == 0) return error.NotPaired;
         tc.mutex.lockUncancelable(tc.io);
         defer tc.mutex.unlock(tc.io);
-        const sent = tc.send_bot.sendRich(place.chat, place.thread, text, ents, .{ .quiet = place.quiet }) catch |e| {
+        const sent = tc.send_bot.sendRich(place.chat, place.thread, text, ents, .{ .quiet = place.quiet, .got = place.got }) catch |e| {
             complain("telegram: sending failed: {s}", .{@errorName(e)});
             return if (e == error.TelegramRefused and place.thread != 0) error.TopicRefused else e;
         };
@@ -1506,7 +1506,7 @@ const TgChan = struct {
         if (place.chat == 0) return error.NotPaired;
         tc.mutex.lockUncancelable(tc.io);
         defer tc.mutex.unlock(tc.io);
-        const sent = tc.send_bot.sendTo(place.chat, place.thread, text, .{ .quiet = place.quiet }) catch |e| {
+        const sent = tc.send_bot.sendTo(place.chat, place.thread, text, .{ .quiet = place.quiet, .got = place.got }) catch |e| {
             complain("telegram: sending failed: {s}", .{@errorName(e)});
             return if (e == error.TelegramRefused and place.thread != 0) error.TopicRefused else e;
         };

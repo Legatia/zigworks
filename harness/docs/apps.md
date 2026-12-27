@@ -81,6 +81,10 @@ you are signed in again, in another tab or from the Gweyn Harness app, the
 page takes its new link by itself, and Inbox, Log and Files go on where they
 stand, with what is typed in them. An app of your own isn't loaded without
 you: "This app is from an earlier start of harness." has "Reload" beside it.
+When harness itself was replaced meanwhile (an update, a new build), the same
+line says "harness was updated." on every page, the built-in apps' too: the
+page's own scripts are the ones of before. It stands in place of "This app has
+a new version.", which its "Reload" brings along.
 
 **The theme.** The page and the app in its frame wear the owner's theme. A
 change made elsewhere reaches the open page with the answer its header
@@ -147,6 +151,7 @@ front of it ("[check]"). Of a message that was sent it says the text, harness's
 own lines behind it as "added by harness: …", its files, whom it went to, why
 it did not go and the item it is kept as; its other fields (how it was cut and
 handed over) are left out. "Not sent yet" is a message kept to be sent again,
+"Sent in part" a long one whose first messages arrived and the rest did not,
 "Held" one over its conversation's hourly limit, "Sent without its file" one
 whose words arrived alone, "Sent with 1 of 3 files" one that arrived with some
 of them ("Sent, but not whole" in a log of before 0.5.2, which has no count).
