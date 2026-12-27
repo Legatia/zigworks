@@ -639,7 +639,8 @@ under `harness-vVERSION`.
 - Connectors and Changes, left open, are up to date when you come back to
   the window: a connector signed in from a terminal, a change undone in the
   chat. They stood as they were when the tab was opened. Nothing in view
-  moves for it.
+  moves for it, an open explanation stays open, and the filter you type in
+  stays where it is.
 - A connector that takes no registration says that `harness connect NAME`
   names what it needs, a client of your own, not that it turns it on.
 - Settings list the connectors by title, the connected first. Google

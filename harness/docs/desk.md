@@ -379,7 +379,8 @@ a restart except those of a private conversation.
   until you connect it, and the tab only shows them: connecting stays on
   the computer harness runs on. An open list is read again when you come
   back to the window and when harness's facts change: what is in view stays
-  where it is, and an answer that is the same draws nothing.
+  where it is, an open explanation and the filter being typed in first of
+  all, and an answer that is the same draws nothing.
   `GET /desk/api/connectors` is the list.
 - **Changes:** what the agent changed about its own setup with its
   tools, newest first ([Self-change](self-change.md)): each row with

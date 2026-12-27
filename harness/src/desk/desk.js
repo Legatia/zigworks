@@ -6521,7 +6521,8 @@ const chgRow = (n) => $("chgList").querySelector('li[data-n="' + n + '"]');
  * one in view: what comes above it is scrolled past. Read by itself
  * (`quiet`) the list keeps the row under the pointer too, and the first one
  * in view wherever it stands; of those one that is as it was, while there is
- * one: a row that changed may have another place in the list now.
+ * one: a row that changed may have another place in the list now. But what
+ * the reader is at over the list stays first of all (overList).
  */
 function drawList(list, quiet, draw) {
   const pane = scroller();
@@ -6535,11 +6536,26 @@ function drawList(list, quiet, draw) {
   const own = (asks || document.activeElement).closest("li");
   const on = quiet && seen.find(under);
   const first = quiet || list.getBoundingClientRect().top < view.top ? seen : [];
+  const at = overList(list);
+  const stood = pane.scrollTop;
+  const was = at && at.getBoundingClientRect().top;
   draw();
   const now = (li) => (li.isConnected ? li : rowIn(list, li.dataset.n));
   const held = were.has(own) && now(own) ? own : [on, ...first].find((li) => li && li.isConnected) || first.find(now);
   if (held && now(held).getClientRects().length) pane.scrollTop += now(held).getBoundingClientRect().top - were.get(held);
+  // (a field that sticks under the tabs stays there while the row under it is held)
+  if (at && at.getClientRects().length && Math.abs(at.getBoundingClientRect().top - was) >= 1) {
+    pane.scrollTop = stood;
+    pane.scrollTop += at.getBoundingClientRect().top - was;
+  }
   if (were.size) for (const li of list.children) if (!were.has(li) || Math.abs(li.getBoundingClientRect().top - were.get(li)) > 1) hold(li);
+}
+/** What the reader is at over the rows of `list`, in its pane: the "i" of an open explanation, else the control with the focus, when it is in view. */
+function overList(list) {
+  const its = list.closest(".pane");
+  const at = document.activeElement;
+  if (its.contains(bubbleOf)) return bubbleOf;
+  return its.contains(at) && !list.contains(at) && at.getClientRects().length && !outOfView(at) ? at : null;
 }
 const rowIn = (list, n) => [...list.children].find((li) => li.dataset.n === String(n));
 /** The rows of `list`, one for each of `all` (`key`: which it is, `from`: what it is drawn from, `make`: draws it). One that is the same stays the element it is. */
