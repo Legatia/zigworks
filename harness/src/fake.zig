@@ -624,7 +624,8 @@ pub const Server = struct {
     /// `telegram/fail.json` (`{"status":429,"retry_after":1,"count":N}`)
     /// the first N other calls of the server's life answer that error
     /// instead, and are not recorded; with `"after":M` the N after the
-    /// first M (a long text's second message).
+    /// first M (a long text's second message), and with `"in":TEXT` only
+    /// calls with TEXT in their body count.
     fn telegram(s: *Server, a: std.mem.Allocator, req: *std.http.Server.Request, route: []const u8, body: []const u8) !void {
         const slash = std.mem.indexOfScalarPos(u8, route, 1, '/') orelse return json(req, .not_found, "{\"ok\":false}");
         const method = route[slash + 1 ..];
@@ -643,8 +644,9 @@ pub const Server = struct {
                 waited += 50;
             }
         }
-        if (s.readScript(a, &.{ "telegram", "fail.json" })) |script| {
+        if (s.readScript(a, &.{ "telegram", "fail.json" })) |script| fails: {
             const v = jv.parse(a, script);
+            if (jv.str(jv.get(v, "in"))) |x| if (std.mem.indexOf(u8, body, x) == null) break :fails;
             const count = jv.int(jv.get(v, "count")) orelse 1;
             const after = jv.int(jv.get(v, "after")) orelse 0;
             const nth = s.tg_failed.fetchAdd(1, .acq_rel);
