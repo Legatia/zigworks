@@ -50,7 +50,7 @@
   var ends = { answered: "Answered", done: "Done", expired: "Expired", void: "Cancelled", withdrawn: "Withdrawn" };
   // the closed ones' groups, in this order whatever closed last
   var order = ["answered", "done", "expired", "void", "withdrawn"];
-  var places = { telegram: "in Telegram", terminal: "in the terminal", bar: "under Needs you", harness: "by harness", fallback: "by harness, as nobody answered", acp: "in a client", whatsapp: "in WhatsApp", imessage: "in iMessage", phone: "on a call" };
+  var places = { telegram: "in Telegram", terminal: "in the terminal", bar: "from the desk", harness: "by harness", fallback: "by harness, as nobody answered", acp: "in a client", whatsapp: "in WhatsApp", imessage: "in iMessage", phone: "on a call" };
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);

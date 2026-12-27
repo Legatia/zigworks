@@ -337,7 +337,15 @@ under `harness-vVERSION`.
   feed https://…` is taken as its own help writes it. A second topic of the
   same name is refused: "There is a topic “news” already."
 - The Log page says where an answer was given, "from the desk", where it had
-  "via: bar", and "Item 8 withdrawn" where it had "Item 8 void".
+  "via: bar", and "Item 8 withdrawn" where it had "Item 8 void". The Inbox
+  says "from the desk" too for an answer on the chat's card, by `/answer` or
+  in the message field, where it had "under Needs you".
+- What was posted in a topic stands on its card, in `/card` and in the
+  summaries with its time in front: "23:49 Someone has to be at home." It
+  read "Someone has to be at home at 23:49".
+- A question after a case's or a job's note names it: "This run read outside
+  text first: the case “Boiler”." or "the report of job 3". It said "job" for
+  both.
 - `/bedtime`, `/evening` and the answers to `/setup` are answered at once
   while a run goes on, in one sentence: "Bedtime 23:30 is written; it applies
   after /reload, when nothing is running." The answer took 20 seconds, and

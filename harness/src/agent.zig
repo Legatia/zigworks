@@ -4224,7 +4224,7 @@ pub fn turn(r: *Run, conv: *Conversation, said: []const u8) !TurnResult {
     const lv = if (r.helper) null else r.live;
     if (lv) |l| {
         const note = for (r.start_marks) |m| {
-            if (std.mem.eql(u8, m, "job")) break true;
+            if (outside_mod.isJob(m)) break true;
         } else false;
         r.live_id = l.begin(l.ctx, r.who.by, r.conversation, user_text, r.isPrivate(), note);
     }

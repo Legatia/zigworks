@@ -543,7 +543,8 @@ holds now. `main` answers in all of them, with all its tools.
   questions there, then your open tasks of cases), `Next:` (the list and parcels, upkeep, trips, the next
   two days' events) and `Lately:` (the last three of harness's own lines
   there: its posts, a routine's `say`, an alert's record line; never a
-  reply the model wrote). It is edited when what it says changes, at most
+  reply the model wrote), each with its time in front ("23:49 Someone has
+  to be at home."). It is edited when what it says changes, at most
   once a minute; one Telegram no longer has is posted again and pinned;
   one that can't be posted is tried a minute later. A topic Telegram
   refused has no card (never one in `main`) until it is back. `/card` in a
