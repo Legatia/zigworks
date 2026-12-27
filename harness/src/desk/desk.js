@@ -1946,18 +1946,29 @@ function inClear(box) {
   const i = box.querySelector(".answer input.withheld");
   if (i) i.classList.remove("withheld");
 }
-/** The question is closed: nothing is kept of them. */
-function forget(box) {
-  const i = box.querySelector(".answer input.withheld");
-  if (!i) return;
-  i.value = "";
-  inClear(box);
-  worded(box);
+/** The question for a secret is closed: what was typed for it is kept in none of its boxes, sent or not. */
+function forget(it) {
+  if (!it.secret) return;
+  for (const box of copies(it)) {
+    const i = box.querySelector(".answer input");
+    if (!i) continue;
+    i.value = "";
+    inClear(box);
+    worded(box);
+  }
 }
 /** harness's facts, asked for at `asked`, are in: what is still open wasn't answered. */
 function withheldOver(asked) {
   for (const i of document.querySelectorAll(".item:not(.sent):not(.gone) .answer input.withheld")) if (asked >= i.known) i.classList.remove("withheld");
+  for (const w of leftOnWay.filter((x) => asked >= x.known)) {
+    leftOnWay.splice(leftOnWay.indexOf(w), 1);
+    for (const box of copies(w.it)) if (!box.classList.contains("sent")) say(box, UNREACHED, true);
+  }
 }
+// the answers to questions for a secret that were on their way when the page
+// was loaded anew: { it, known }. Their words were left nowhere (leaving):
+// the box says what came of them once harness's facts asked for at `known` do
+const leftOnWay = [];
 
 /**
  * Closed, but not by a press on this box (answered in Telegram, in the
@@ -1983,10 +1994,14 @@ function keepUsed(list, stays) {
     delete rowOf(box).dataset.hold;
   }
   // (harness's facts came before its reply: the words stay until that says which were taken)
-  for (const box of list.querySelectorAll(".item.sent:not(.gone)")) if (!stays(box) && typed(box) && answered.has(keyOf(box.it)) && !wasTaken(box.it)) rowOf(box).dataset.hold = "1";
+  for (const box of list.querySelectorAll(".item.sent:not(.gone)")) {
+    if (stays(box)) continue;
+    forget(box.it);
+    if (typed(box) && answered.has(keyOf(box.it)) && !wasTaken(box.it)) rowOf(box).dataset.hold = "1";
+  }
   for (const box of list.querySelectorAll(".item:not(.gone):not(.sent)")) {
     if (stays(box)) continue;
-    forget(box);
+    forget(box.it);
     const had = box.contains(document.activeElement);
     const used = had || typed(box);
     const between = !used && sides(box).every(Boolean);
@@ -2084,7 +2099,8 @@ async function answer(box, it, key, text, pressed) {
   sayDenies();
   for (const x of copies(it)) {
     still(x, true, pressed);
-    if (text && x.contains(pressed)) withhold(x);
+    // (what is typed in the other one may be the same)
+    if (text && typed(x)) withhold(x);
   }
   all("");
   rowOf(box).dataset.hold = "1";
@@ -2118,6 +2134,7 @@ async function answer(box, it, key, text, pressed) {
     const label = pressed.textContent.trim();
     sent.said = d.said || (key ? "Answered: " + ended(label) : "Answered.");
     sent.at = performance.now();
+    forget(it);
     for (const x of copies(it)) {
       const other = typed(x) && x.querySelector(".answer input").value.trim() !== (text || "").trim();
       // (words that aren't the ones sent stay, closed, until they are put away)
@@ -2136,7 +2153,7 @@ async function answer(box, it, key, text, pressed) {
   answered.delete(keyOf(it));
   sayDenies();
   if (d && (d.took === "closed" || d.took === "unknown")) {
-    forget(box);
+    forget(it);
     row.dataset.hold = "1";
     gone(box, d.said || "It is closed.");
   } else {
@@ -2840,6 +2857,11 @@ function giveWords(list) {
   for (const w of wordsLeft.splice(0)) {
     const box = !w.said && [...list.children].find((b) => !b.classList.contains("gone") && sameItem(b.it, w.it));
     const input = box && box.querySelector(".answer input");
+    if (input && w.held && !w.words) {
+      leftOnWay.push({ it: w.it, known: performance.now() + 5000 });
+      setTimeout(() => link === "ok" && loadState(), 5010);
+      continue;
+    }
     if (input) {
       input.value = (input.value ? input.value + " " : "") + w.words;
       // (sent before the page was loaded anew, or on their way still)
@@ -2847,8 +2869,8 @@ function giveWords(list) {
       worded(box);
       continue;
     }
-    // (sent, and closed: nothing is kept of a secret)
-    if (w.held) continue;
+    // (closed: nothing is kept of a secret)
+    if (w.it.secret) continue;
     const old = itemBox(w.it, false, true);
     if (!old.querySelector(".answer input")) continue;
     old.querySelector(".answer input").value = w.words;
@@ -4041,7 +4063,8 @@ function showLost(conv, text) {
 // fields of items, "Your own words" of Settings not saved and a recording
 // that was refused in sessionStorage, under this one key, and only when
 // there are any. The next desk in the tab takes them back and the key is
-// gone at once. Never in localStorage, and never while the page is open.
+// gone at once. Never in localStorage, and never while the page is open;
+// what is typed on the card of a question for a secret never at all.
 // (An app's frame has no origin and can't read it.)
 const LEFT = "desk.unsent";
 // The conversation the tab was on, for "Desk" in an app's header (shell.js:
@@ -4068,7 +4091,8 @@ function leaving() {
   const texts = {
     drafts: [...(open ? [[S.conv, open]] : []), ...drafts].map(([conv, d]) => [conv, titleOf(conv), d]),
     lost: [...$("stray").children].map((row) => [row.lost.conv, titleOf(row.lost.conv), row.lost.text]),
-    items: [...wordsLeft, ...wordsOf(document.querySelectorAll("#needs .item, #log .item"))],
+    // (of an answer to a question for a secret: only that it was on its way)
+    items: [...wordsLeft, ...wordsOf(document.querySelectorAll("#needs .item, #log .item"))].map((w) => (w.it.secret ? { ...w, words: "" } : w)).filter((w) => w.words || w.held),
     own: ownLeft(),
     // (on their way: whether harness has them isn't known here)
     way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after, shownOf(x)]),
@@ -4121,7 +4145,7 @@ function takeBack() {
       S.pending.push({ n: ++pendingN, conv, text, after, shown, sent: false, left: true });
     }
     if (list("way").length) setTimeout(wayLooked, 1500, 4);
-    wordsLeft.push(...list("items").filter((w) => w.it.id && w.words));
+    wordsLeft.push(...list("items").filter((w) => w.it.id && (w.words || w.held)));
     if (typeof left.own === "string") ownBack = left.own;
     if (!left.rec) return;
     const { title, ...r } = left.rec;

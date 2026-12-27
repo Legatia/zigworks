@@ -223,7 +223,8 @@ is gone, the text stands under the chat, to copy. What is typed and not
 sent, in an item's field too, goes with the tab, as do your own words in
 Settings while they are not saved: the page puts it in the tab's own
 storage (`sessionStorage`) only as it is left, and the next desk
-in that tab takes it back and removes it there. An item's words go back
+in that tab takes it back and removes it there. What is typed on the card of
+a question for a secret isn't among it. An item's words go back
 only into the same item: the same number and the same time it was made.
 While the page is open they stay the item's as well: words typed in the
 chat's copy of an item stand in its field under Needs you as soon as that
@@ -332,9 +333,14 @@ then. So may what follows a slip in the command's name: "/anser 482135" is
 "/anser (withheld)". The page doesn't know harness's commands: while such a
 question is open, "/undo 3" too reads "/undo (withheld)" until harness has
 it. Once sent, the words stand nowhere on the page: the field on the card
-has dots in their place. If the reply to them is lost, or the page is loaded
-anew before it came, the page asks whether harness has them, and only when
-it hasn't are they back in the field.
+has dots in their place, and so has the card's other copy (Needs you, the
+chat) if something is typed there. If the reply is lost, the page asks
+whether harness has them, and only when it hasn't can they be read again. As
+soon as the question is closed, what was typed on its card is gone from both
+copies, sent or not. It is never put in the browser's storage: after a
+reload the field is empty, and if an answer on its way was lost, the card
+says "The answer didn't reach harness." One sent as `/answer 14 …` from the
+message field is back there after a reload when harness hasn't got it.
 What is sent does what that line said, or nothing. When the page didn't know
 yet that the question had closed, or that an approval had opened, the words
 are back in the field with the reason: "Not sent: that question is closed.",

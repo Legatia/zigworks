@@ -270,7 +270,12 @@ under `harness-vVERSION`.
   in the desk's chat at once, and after a slip in the command's name
   "/anser (withheld)". It stood there in clear for up to three seconds, and
   after a reload or a lost reply it was back in the message field though
-  harness had it. The field on the card shows dots once it is sent.
+  harness had it. The field on the card shows dots once it is sent, under
+  Needs you and in the chat.
+- What you type on the card of such a question is gone as soon as the
+  question is closed, elsewhere too, and is never kept in the browser: after
+  a reload the field is empty. Half a password stayed there to be read until
+  "Dismiss".
 - A message sent on the desk while a run waits for your answer says so:
   "Queued until you answer “Which colour?”; /stop cancels the current turn."
 - A conversation with news and nothing next says "New since you looked" on

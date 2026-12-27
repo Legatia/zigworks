@@ -3833,7 +3833,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "r.settledAt = Infinity;\n  if (shown) dim(r);\n  fromShown(r);");
     try expectHas(js, "if (unshown.size === 1) requestAnimationFrame(nowShown);");
     try expectHas(js, "if (r[at] === Infinity) r[at] = now;");
-    try expectHas(js, "if (!document.hidden) return;\n  for (const r of document.querySelectorAll(\".choices, .actions, .away, #chgList li\")) {");
+    try expectHas(js, "if (!document.hidden) return;\n  for (const r of document.querySelectorAll(\".choices, .actions, .away, #chgList li, #chgList .armed\")) {");
     // (what a new size of the window moved on the screen as well, sideways too and zoomed into; not the reader's pinch)
     try expectHas(js, "windowIs = [page.clientWidth, page.clientHeight].join();");
     try expectHas(js, "const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs) || glides;");
@@ -4977,7 +4977,10 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     // are in the item's field under Needs you before anything else can run
     const drawn = std.mem.indexOf(u8, js, "wordsLeft.push(...wordsOf(going.flatMap((li) => [...li.querySelectorAll(\".item\")])));\n    sync(log, rows);").?;
     try t.expect(drawn < std.mem.indexOfPos(u8, js, drawn, "\n  if (wordsLeft.length && S.data) renderNeeds();\n").?);
-    try expectHas(js, "items: [...wordsLeft, ...wordsOf(document.querySelectorAll(\"#needs .item, #log .item\"))],");
+    // (never the words for a question that asks for a secret: only that an answer was on its way)
+    try expectHas(js, "items: [...wordsLeft, ...wordsOf(document.querySelectorAll(\"#needs .item, #log .item\"))].map((w) => (w.it.secret ? { ...w, words: \"\" } : w)).filter((w) => w.words || w.held),");
+    try expectHas(js, "    if (input && w.held && !w.words) {\n      leftOnWay.push({ it: w.it, known: performance.now() + 5000 });");
+    try expectHas(js, "    for (const box of copies(w.it)) if (!box.classList.contains(\"sent\")) say(box, UNREACHED, true);");
     // (in one column the chat's copy has no field: its words go there too,
     // and the focus with them)
     try expectHas(js, "function handWords() {\n  const boxes = [...$(\"log\").querySelectorAll(\".item\")].filter(typed);");
@@ -5010,8 +5013,15 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     // (nor is what follows a slip in the command's name shown: core.zig's slipWord)
     try expectHas(js, "return waits && word !== text ? word + \" (withheld)\" : text;");
     try expectHas(js, "if (!out && !err.own && shownOf(mine) !== text) {");
-    // nor do its words stand in the card's field once they are sent
-    try expectHas(js, "if (text && x.contains(pressed)) withhold(x);");
+    // nor do its words stand in the card's field once they are sent, in either copy of the card
+    try expectHas(js, "  for (const x of copies(it)) {\n    still(x, true, pressed);\n    // (what is typed in the other one may be the same)\n    if (text && typed(x)) withhold(x);\n  }");
+    try expectHas(js, "asked >= i.known) i.classList.remove(\"withheld\");");
+    // and none are left in either once the question is closed, sent or not
+    try expectHas(js, "  if (!it.secret) return;\n  for (const box of copies(it)) {\n    const i = box.querySelector(\".answer input\");\n    if (!i) continue;\n    i.value = \"\";");
+    try t.expectEqual(2, std.mem.count(u8, js, "    if (stays(box)) continue;\n    forget(box.it);\n"));
+    try expectHas(js, "    sent.at = performance.now();\n    forget(it);\n");
+    try expectHas(js, "\"unknown\")) {\n    forget(it);\n");
+    try expectHas(js, "    if (w.it.secret) continue;\n    const old = itemBox(w.it, false, true);");
     try expectHas(deskFile("desk.css").?, ".item .answer input.withheld { -webkit-text-security: disc; }");
     try expectHas(js, "      unsent(x.conv, x.text, x.why || \"the page was reloaded before harness had it\");");
     try t.expectEqual(1, std.mem.count(u8, js, "post(\"send\", { conv: mine.conv, text, ...(to && to.names) });"));
