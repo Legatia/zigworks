@@ -166,6 +166,8 @@ addEventListener("click", (e) => {
   rested = { it: box && box.it, at: pointerAt, gone: false, far: false };
   handAt = -Infinity;
 }, true);
+/** Whether the owner has gone on since the press on `it`: nothing moves under them as it goes. */
+const goneOn = (it) => !!rested.it && keyOf(rested.it) === keyOf(it) && (rested.far || (rested.gone && !keyed));
 // The item the focus went to without a scroll, the owner having gone on: it
 // may stand out of view, and the next key brings it there before that does
 // anything. One that scrolls or presses does only this.
@@ -749,26 +751,36 @@ let readKept = null;
  * in its place, no higher than the top of the view: from its first line on.
  * (A list that has become too short stands at its top, and one that is there
  * shows the next by itself. `back` of stay puts right what the owner is on.)
+ * One you answered here and scrolled on from since moves nothing as it goes:
+ * what is under it, the next one or what comes after the list, stays
+ * where it is on screen when it has more of the view than what is above it.
  */
 function keepRead(list, change) {
   const v = sideView();
   const were = (v.far > 0 && !gliding() ? [...list.querySelectorAll(".item")] : []).map((box) => {
     const r = box.getBoundingClientRect();
-    return { box, top: r.top, seen: Math.min(r.bottom, v.to) - Math.max(r.top, v.top), whole: r.top >= v.top && r.bottom <= v.to, on: under(box) || box.contains(document.activeElement) };
+    return { box, top: r.top, foot: r.bottom, seen: Math.min(r.bottom, v.to) - Math.max(r.top, v.top), whole: r.top >= v.top && r.bottom <= v.to, on: under(box) || box.contains(document.activeElement) };
   });
+  const after = list.parentElement.nextElementSibling;
+  const end = { now: after, top: topOf(after) };
   change();
   const boxes = [...list.querySelectorAll(".item")];
   for (const w of were) w.now = w.box.isConnected ? w.box : boxes.find((x) => keyOf(x.it) === keyOf(w.box.it));
   const gone = were.findIndex((w) => !w.now);
   if (gone < 0) return;
-  const most = Math.max(...were.filter((w) => !w.now).map((w) => w.seen));
+  const went = were.filter((w) => !w.now);
+  const most = Math.max(...went.map((w) => w.seen));
   const read = were.filter((w) => w.now && w.seen > 0 && (w.on || w.whole || w.seen > most)).sort((a, b) => b.on - a.on || b.seen - a.seen)[0];
   // (what goes under the one being read moves nothing of it)
   if (read && were.indexOf(read) < gone) return;
-  const to = read || (most > 0 && were.slice(gone).find((w) => w.now));
+  const next = were.slice(gone).find((w) => w.now);
+  const past = !read && rested.far && went.some((w) => goneOn(w.box.it));
+  if (past && v.to - went[went.length - 1].foot <= went[0].top - v.top) return;
+  const stays = read || (past && (next || end));
+  const to = stays || (most > 0 && next);
   if (!to) return;
   const top = topOf(to.now);
-  const by = read ? top - read.top : Math.min(0, top - v.from);
+  const by = stays ? top - stays.top : Math.min(0, top - v.from);
   if (Math.abs(by) >= 0.5) {
     v.by ? (v.by.scrollTop += by) : window.scrollBy(0, by);
     // (the browser holds in place what a list that has just become shorter
@@ -779,7 +791,7 @@ function keepRead(list, change) {
       box.style.overflowAnchor = "";
     }));
   }
-  readKept = { box: to.now, read: !!read };
+  readKept = { box: to.now, read: !!stays };
   queueMicrotask(() => {
     readKept = null;
   });
@@ -1872,7 +1884,7 @@ function letGo(box) {
   delete row.dataset.hold;
   // (the focus is on what was pressed: it must not be carried over to an answer of the box made anew)
   if (had) document.activeElement.blur();
-  const on = !!rested.it && keyOf(rested.it) === keyOf(box.it) && (rested.far || (rested.gone && !keyed));
+  const on = goneOn(box.it);
   renderNeeds();
   const read = readKept && readKept.read ? readKept.box : null;
   renderChat();

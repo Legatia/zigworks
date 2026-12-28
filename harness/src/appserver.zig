@@ -3804,11 +3804,15 @@ test "desk_a_press_or_an_enter_does_only_what_stood_there_long_enough" {
     try expectHas(js, "  const were = (v.far > 0 && !gliding() ? [...list.querySelectorAll(\".item\")] : []).map((box) => {");
     try expectHas(js, "  change();\n  const boxes = [...list.querySelectorAll(\".item\")];");
     try expectHas(js, "  const read = were.filter((w) => w.now && w.seen > 0 && (w.on || w.whole || w.seen > most)).sort((a, b) => b.on - a.on || b.seen - a.seen)[0];");
-    try expectHas(js, "  const to = read || (most > 0 && were.slice(gone).find((w) => w.now));\n  if (!to) return;");
-    try expectHas(js, "  const by = read ? top - read.top : Math.min(0, top - v.from);");
+    try expectHas(js, "  const to = stays || (most > 0 && next);\n  if (!to) return;");
+    try expectHas(js, "  const by = stays ? top - stays.top : Math.min(0, top - v.from);");
     try expectHas(js, "    v.by ? (v.by.scrollTop += by) : window.scrollBy(0, by);");
     try expectHas(js, "    box.style.overflowAnchor = \"none\";");
-    try expectHas(js, "  readKept = { box: to.now, read: !!read };");
+    try expectHas(js, "  readKept = { box: to.now, read: !!stays };");
+    // (one answered here and scrolled on from since moves nothing as it goes,
+    // still partly in view or not: the larger part of the view stays)
+    try expectHas(js, "  const end = { now: after, top: topOf(after) };\n  change();");
+    try expectHas(js, "  const past = !read && rested.far && went.some((w) => goneOn(w.box.it));\n  if (past && v.to - went[went.length - 1].foot <= went[0].top - v.top) return;\n  const stays = read || (past && (next || end));");
     // S2: after an answer the pointer rests on what the page scrolls under it, or
     // has gone on, and then the next key brings the item into view first
     try expectHas(js, "  rested = { it: box && box.it, at: pointerAt, gone: false, far: false };\n  handAt = -Infinity;");
@@ -3821,7 +3825,8 @@ test "desk_a_press_or_an_enter_does_only_what_stood_there_long_enough" {
     try expectHas(js, "addEventListener(\"scroll\", () => theirs(), true);");
     try expectHas(js, "  moved();\n  theirs();\n  const was = new Map();");
     try expectHas(js, "  const by = scrolls().map((to, i) => to - from[i]);\n  theirs(!own);");
-    try expectHas(js, "  const on = !!rested.it && keyOf(rested.it) === keyOf(box.it) && (rested.far || (rested.gone && !keyed));");
+    try expectHas(js, "const goneOn = (it) => !!rested.it && keyOf(rested.it) === keyOf(it) && (rested.far || (rested.gone && !keyed));");
+    try expectHas(js, "  const on = goneOn(box.it);");
     try expectHas(js, "  aside = \"\";\n  if (!its) return;\n  const top = box.getBoundingClientRect().top;\n  intoView(box);");
     // DR-1: an "Undo" that asks and was moved takes no press for half a second
     try expectHas(js, "    // on its way before the question was there, or was where it is now\n    shoved();\n    if (tooSoon(b.settledAt)) return;");
