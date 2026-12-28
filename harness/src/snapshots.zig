@@ -312,7 +312,7 @@ pub fn leadsNowhere(arena: std.mem.Allocator, io: Io, workspace: []const u8, fol
     if (std.fs.path.isAbsolute(folder)) return false;
     const abs = std.fs.path.join(arena, &.{ workspace, native(arena, folder) catch return false }) catch return false;
     if (!isLink(io, abs)) return false;
-    _ = Io.Dir.cwd().statFile(io, abs, .{}) catch |e| return e == error.FileNotFound;
+    _ = Io.Dir.cwd().statFile(io, abs, .{}) catch |e| return notThere(e);
     return false;
 }
 
@@ -1123,9 +1123,9 @@ pub const Store = struct {
     /// and executable bit), or something else (a folder, a symbolic link,
     /// or one on the way).
     fn nowOf(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8) Now {
-        s.checkWay(arena, root, rel, false) catch |e| return if (e == error.FileNotFound) .absent else .other;
+        s.checkWay(arena, root, rel, false) catch |e| return if (notThere(e)) .absent else .other;
         const abs = std.fs.path.join(arena, &.{ root, native(arena, rel) catch return .other }) catch return .other;
-        const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (e == error.FileNotFound) .absent else .other;
+        const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (notThere(e)) .absent else .other;
         if (st.kind != .file) return .other;
         const h = hashFile(s.io, abs) catch return .other;
         return .{ .file = .{ .sha = h.sha, .exec = if (has_exec) st.permissions.toMode() & 0o111 != 0 else false } };
@@ -1262,7 +1262,7 @@ pub const Store = struct {
     fn thereNow(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8, want: ?File) There {
         s.checkWay(arena, root, rel, false) catch return .none;
         const abs = std.fs.path.join(arena, &.{ root, native(arena, rel) catch return .other }) catch return .other;
-        const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (e == error.FileNotFound) .none else .other;
+        const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (notThere(e)) .none else .other;
         if (st.kind != .file) return .none;
         const w = want orelse return .other;
         return if (st.size == w.size and sameAs(s.nowOf(arena, root, rel), w)) .same else .other;
@@ -1971,7 +1971,7 @@ fn depth(name: []const u8) usize {
 /// Whether `p` is there, and whether a drive is mounted at it or at one of
 /// the `up` - 1 folders over it. null: not known.
 fn placeOf(io: Io, p: []const u8, up: usize) ?Place {
-    _ = Io.Dir.cwd().statFile(io, p, .{ .follow_symlinks = false }) catch |e| return if (e == error.FileNotFound) .missing else null;
+    _ = Io.Dir.cwd().statFile(io, p, .{ .follow_symlinks = false }) catch |e| return if (notThere(e)) .missing else null;
     const own = volumeOf(p) orelse return null;
     var over = p;
     for (0..up) |_| {
@@ -2003,8 +2003,14 @@ fn volumeOf(p: []const u8) ?u64 {
 
 /// Whether nothing is at `p`, not even a link.
 fn isGone(io: Io, p: []const u8) bool {
-    _ = Io.Dir.cwd().statFile(io, p, .{ .follow_symlinks = false }) catch |e| return e == error.FileNotFound;
+    _ = Io.Dir.cwd().statFile(io, p, .{ .follow_symlinks = false }) catch |e| return notThere(e);
     return false;
+}
+
+/// Whether `e` says that nothing is at a path. A path that leads through a
+/// file is not there either: macOS says FileNotFound for it, Linux NotDir.
+fn notThere(e: anyerror) bool {
+    return e == error.FileNotFound or e == error.NotDir;
 }
 
 fn isLink(io: Io, p: []const u8) bool {
