@@ -863,7 +863,8 @@ function placeOf(r) {
   return q.width && foot > top ? { left: q.left, right: q.right, top, foot } : null;
 }
 function holdPlaces(more) {
-  places = places.filter((x) => tooSoon(x.at));
+  // (kept for longer than they hold: a busy page gets to a press late)
+  places = places.filter((x) => Date.now() - x.at < 5000);
   if (!more.length || !S.drawn) return;
   const far = scrolls();
   for (const x of more) places.push(Object.assign(x, { far, at: Infinity }));
@@ -871,15 +872,20 @@ function holdPlaces(more) {
     for (const x of more) x.at = Date.now();
   });
 }
-/** Whether the press `e` of the pointer, which begins, is on something the page has brought to such a place. (Answers have their own hold.) */
+/**
+ * Whether the press `e` of the pointer, which begins, is on something the
+ * page has brought to such a place. It counts from when it was made, not from
+ * when a busy page gets to it. (Answers have their own hold.)
+ */
 function strays(e) {
   const on = e.target.closest?.(CONTROLS);
   if (!on || on.closest(".choices, .actions, dialog")) return false;
   const i = $("log").contains(on) ? 1 : on.closest(".side") ? 2 : 0;
   const far = scrolls();
+  const made = Date.now() - performance.now() + e.timeStamp;
   return places.some((x) => {
     const up = far[0] - x.far[0] + (i && far[i] - x.far[i]);
-    return Date.now() - x.at < 500 && e.clientX >= x.left && e.clientX <= x.right && e.clientY >= x.top - up && e.clientY <= x.foot - up;
+    return made - x.at < 500 && e.clientX >= x.left && e.clientX <= x.right && e.clientY >= x.top - up && e.clientY <= x.foot - up;
   });
 }
 // The press that strays: the pointer's `id`, and when it was let go or taken

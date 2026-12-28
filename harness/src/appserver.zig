@@ -3830,7 +3830,10 @@ test "desk_a_press_or_an_enter_does_only_what_stood_there_long_enough" {
     try expectHas(js, "  for (const x of more) places.push(Object.assign(x, { far, at: Infinity }));\n  requestAnimationFrame(() => {\n    for (const x of more) x.at = Date.now();\n  });");
     try expectHas(js, "function strays(e) {\n  const on = e.target.closest?.(CONTROLS);");
     try expectHas(js, "  if (!on || on.closest(\".choices, .actions, dialog\")) return false;");
-    try expectHas(js, "    return Date.now() - x.at < 500 && e.clientX >= x.left && e.clientX <= x.right && e.clientY >= x.top - up && e.clientY <= x.foot - up;");
+    // (by when the press was made, also when a busy page gets to it late)
+    try expectHas(js, "  const made = Date.now() - performance.now() + e.timeStamp;\n  return places.some((x) => {");
+    try expectHas(js, "  places = places.filter((x) => Date.now() - x.at < 5000);");
+    try expectHas(js, "    return made - x.at < 500 && e.clientX >= x.left && e.clientX <= x.right && e.clientY >= x.top - up && e.clientY <= x.foot - up;");
     try expectHas(js, "for (const on of [\"pointerdown\", \"pointerup\", \"pointercancel\", \"mousedown\", \"click\"]) addEventListener(on, (e) => {\n  if (on === \"pointerdown\" && !e.button) straying = strays(e) ? { id: e.pointerId, up: Infinity } : null;");
     try expectHas(js, "    if (e.pointerId === straying.id) straying.up = e.timeStamp;");
     try expectHas(js, "  if (e.timeStamp - straying.up > 500) return void (straying = null);\n  if (on !== \"pointerdown\") e.preventDefault();\n  e.stopPropagation();\n  if (on === \"click\" && e.pointerId === straying.id) straying = null;\n}, true);");
