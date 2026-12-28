@@ -149,21 +149,24 @@ addEventListener("keyup", (e) => {
  * nothing is scrolled for it: what is under the hand stays there. From the
  * keyboard `e` comes into view, and every row of answers that moves by it is
  * held as any other that moves (heldRows). So does the item that is `next`
- * after one was answered with a pointer that hasn't moved since (letGo).
+ * after one was answered with a pointer that hasn't moved since. One who has
+ * gone on (`on`) is left where they are (letGo).
  */
-function goTo(e, next) {
+function goTo(e, next, on) {
   e.focus({ preventScroll: true });
-  if (keyed || next) intoView(e);
+  if (!on && (keyed || next)) intoView(e);
 }
 const intoView = (e) => heldRows(() => frameOf(e).scrollIntoView({ block: "nearest" }), true);
-// The last press on an item, where the pointer was at its end, and whether it
-// has gone on since. (A hand at rest trembles by a few pixels.)
-let rested = { it: null, at: null, gone: false };
+// The last press on an item, where the pointer was at its end, whether it has
+// gone on since (a hand at rest trembles by a few pixels), and whether the
+// owner has scrolled since (theirs).
+let rested = { it: null, at: null, gone: false, far: false };
 addEventListener("click", (e) => {
   const box = e.target.closest?.(".item");
-  rested = { it: box && box.it, at: pointerAt, gone: false };
+  rested = { it: box && box.it, at: pointerAt, gone: false, far: false };
+  handAt = -Infinity;
 }, true);
-// The item the focus went to without a scroll, that pointer having gone on: it
+// The item the focus went to without a scroll, the owner having gone on: it
 // may stand out of view, and the next key brings it there before that does
 // anything. One that scrolls or presses does only this.
 let aside = "";
@@ -601,6 +604,21 @@ function pointerTo(at) {
   pointerAt = at;
   pointerLeft();
 }
+// When the owner's hand was last on what scrolls (a wheel, a finger, a key; to
+// a scroll bar the pointer has to move), and where the page, the log and the
+// side panel were scrolled when that was last looked at.
+let handAt = -Infinity;
+let farAt = "";
+for (const on of ["wheel", "touchmove", "keydown"]) addEventListener(on, (e) => {
+  if (on !== "keydown" || /^( |Page(Up|Down)|Home|End|Arrow(Up|Down))$/.test(e.key)) handAt = performance.now();
+}, { capture: true, passive: true });
+/** Notes a scroll of the owner's own since the last press: what the page scrolls itself is none (`own`: that is over). */
+function theirs(own) {
+  const at = scrolled();
+  if (!own && at !== farAt && !gliding() && performance.now() - handAt < 500) rested.far = true;
+  farAt = at;
+}
+addEventListener("scroll", () => theirs(), true);
 /** Whether the pointer is over `e`. */
 const under = (e) => !!pointerAt && e.contains(document.elementFromPoint(pointerAt[0], pointerAt[1]));
 
@@ -806,6 +824,7 @@ function passing(change) {
 /** `change`, and every row of answers it made or moved takes no press for half a second (`own`: the owner's step through a text, which reads it). */
 function heldRows(change, shown, own) {
   moved();
+  theirs();
   const was = new Map();
   for (const r of rows()) was.set(r, seenAt(r));
   const stoodAt = own ? [] : [...was.keys()].map((r) => [r, placeOf(r)]);
@@ -818,6 +837,7 @@ function heldRows(change, shown, own) {
   }
   // (what the page scrolls itself leaves a place on screen where it was)
   const by = scrolls().map((to, i) => to - from[i]);
+  theirs(!own);
   for (const x of places) x.far = x.far.map((far, i) => far + by[i]);
   holdPlaces(stoodAt.filter(([r, x]) => x && (!r.isConnected || shifted(was.get(r), seenAt(r)))).map(([, x]) => x));
   found();
@@ -1830,7 +1850,8 @@ const twins = (box) => [...document.querySelectorAll('.item[data-item="' + box.d
  * presses nothing), to a closed one only when no other is there, to the
  * "Needs you" heading when none is left, or, from the chat, to the message
  * field. The item comes into view with it, but not when the pointer that
- * answered has gone on: then nothing moves under it (goTo).
+ * answered has gone on, or the owner has scrolled on since: then nothing
+ * moves under them (goTo).
  */
 function letGo(box) {
   const row = rowOf(box);
@@ -1845,7 +1866,7 @@ function letGo(box) {
   delete row.dataset.hold;
   // (the focus is on what was pressed: it must not be carried over to an answer of the box made anew)
   if (had) document.activeElement.blur();
-  const gone = rested.gone && !!rested.it && keyOf(rested.it) === keyOf(box.it);
+  const on = !!rested.it && keyOf(rested.it) === keyOf(box.it) && (rested.far || (rested.gone && !keyed));
   renderNeeds();
   const read = readKept && readKept.read ? readKept.box : null;
   renderChat();
@@ -1862,8 +1883,8 @@ function letGo(box) {
   if (next) next.tabIndex = -1;
   // (the one being read stays where it is)
   if (next && next === read) next.focus({ preventScroll: true });
-  else goTo(next || (list === $("needs") ? $("needsH") : $("msg")), !!next && !gone);
-  aside = next && gone && !keyed ? keyOf(next.it) : "";
+  else goTo(next || (list === $("needs") ? $("needsH") : $("msg")), !!next, on);
+  aside = next && on ? keyOf(next.it) : "";
 }
 
 /**

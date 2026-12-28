@@ -3807,8 +3807,17 @@ test "desk_a_press_or_an_enter_does_only_what_stood_there_long_enough" {
     try expectHas(js, "  readKept = { box: to.now, read: !!read };");
     // S2: after an answer the pointer rests on what the page scrolls under it, or
     // has gone on, and then the next key brings the item into view first
-    try expectHas(js, "  rested = { it: box && box.it, at: pointerAt, gone: false };");
-    try expectHas(js, "  const gone = rested.gone && !!rested.it && keyOf(rested.it) === keyOf(box.it);");
+    try expectHas(js, "  rested = { it: box && box.it, at: pointerAt, gone: false, far: false };\n  handAt = -Infinity;");
+    // (a hand at rest trembles by a few pixels: as many are no going on)
+    try expectHas(js, "  if (at && from ? Math.hypot(at[0] - from[0], at[1] - from[1]) > 6 : at || from) rested.gone = true;");
+    // L2: nor does anything move under one who has scrolled on since; what the
+    // page scrolls itself is no such scroll
+    try expectHas(js, "for (const on of [\"wheel\", \"touchmove\", \"keydown\"]) addEventListener(on, (e) => {\n  if (on !== \"keydown\" || /^( |Page(Up|Down)|Home|End|Arrow(Up|Down))$/.test(e.key)) handAt = performance.now();\n}, { capture: true, passive: true });");
+    try expectHas(js, "  if (!own && at !== farAt && !gliding() && performance.now() - handAt < 500) rested.far = true;\n  farAt = at;");
+    try expectHas(js, "addEventListener(\"scroll\", () => theirs(), true);");
+    try expectHas(js, "  moved();\n  theirs();\n  const was = new Map();");
+    try expectHas(js, "  const by = scrolls().map((to, i) => to - from[i]);\n  theirs(!own);");
+    try expectHas(js, "  const on = !!rested.it && keyOf(rested.it) === keyOf(box.it) && (rested.far || (rested.gone && !keyed));");
     try expectHas(js, "  aside = \"\";\n  if (!its) return;\n  const top = box.getBoundingClientRect().top;\n  intoView(box);");
     // DR-1: an "Undo" that asks and was moved takes no press for half a second
     try expectHas(js, "    // on its way before the question was there, or was where it is now\n    shoved();\n    if (tooSoon(b.settledAt)) return;");
@@ -3964,7 +3973,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // pointer; from the keyboard its new place comes into view, and what that
     // moves is held. Every such move of the chat and the items goes this way
     try expectHas(js, "  e.focus({ preventScroll: true });");
-    try expectHas(js, "  if (keyed || next) intoView(e);");
+    try expectHas(js, "  if (!on && (keyed || next)) intoView(e);");
     try expectHas(js, "const intoView = (e) => heldRows(() => frameOf(e).scrollIntoView({ block: \"nearest\" }), true);");
     // after an answer with the mouse: brought into view only for a pointer that hasn't moved since; else the next key does it, and nothing besides
     try expectHas(js, "  if (at && from ? Math.hypot(at[0] - from[0], at[1] - from[1]) > 6 : at || from) rested.gone = true;");
@@ -3983,8 +3992,8 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "return r.top - 4 >= clear.under && r.bottom + 4 <= clear.foot;");
     try expectHas(js, "  if (keyed && e.target !== fieldLeft) fieldShown();");
     try expectHas(js, "addEventListener(\"click\", (e) => { if (e.target === document.activeElement) fieldShown(); });\naddEventListener(\"input\", fieldShown);");
-    try expectHas(js, "goTo(next || (list === $(\"needs\") ? $(\"needsH\") : $(\"msg\")), !!next && !gone);");
-    try expectHas(js, "  aside = next && gone && !keyed ? keyOf(next.it) : \"\";");
+    try expectHas(js, "goTo(next || (list === $(\"needs\") ? $(\"needsH\") : $(\"msg\")), !!next, on);");
+    try expectHas(js, "  aside = next && on ? keyOf(next.it) : \"\";");
     try expectHas(js, "      else goTo(input);");
     try t.expect(std.mem.indexOf(u8, js, "$(\"msg\").focus(") == null);
     try t.expect(std.mem.indexOf(u8, js, "querySelector(\".choices button, .choices input\")") == null);
