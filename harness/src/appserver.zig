@@ -3755,7 +3755,9 @@ test "desk_a_press_or_an_enter_does_only_what_stood_there_long_enough" {
     // K18-3 and its approvals: what the line over the message field hasn't
     // named long enough takes no Enter, and the words stay where they are
     try expectHas(js, "  const to = namedBy(text);\n  if (lineDue(text, to)) return;\n  fieldHead = \"\";");
-    try expectHas(js, "  if (!back && lineNow.hold && tooSoon(lineNow.at)) return true;\n  if (to) return pressAt() < lineNow.at;");
+    try expectHas(js, "  if (!back && lineNow.hold && tooSoon(lineNow.at)) return true;\n");
+    // (a question's line comes by a timer after its half second: until it stands there, for that item, and was drawn, the words answer nothing)
+    try expectHas(js, "  if (to && !back && (lineNow.does !== to.key || !$(\"denyNote\").textContent)) return true;\n  if (to) return pressAt() < lineNow.at;");
     try expectHas(js, "  if (!meant.it || meant.it.secret || meant.it.conversation !== S.conv) return false;\n  if (meant.read) return true;");
     try expectHas(js, "  return openItems().some((box) => keyOf(box.it) === meant.key && (fresh ? inView(box).some((t) => t.first || t.line || t.end) : inView(box).every((t) => t.first && t.end)));");
     // its time counts from its first frame: of a new approval, and of the

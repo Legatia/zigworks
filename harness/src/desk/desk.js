@@ -1381,7 +1381,8 @@ function sayDenies() {
 
 /**
  * Whether the words `text` would go to an item (`to`, namedBy) that the line
- * over the field hasn't named yet in any frame, or would answer the question
+ * over the field hasn't named yet in any frame (a question's line comes by a
+ * timer, a moment after its half second or later), or would answer the question
  * whose line is still to come: its text was read less than half a second ago,
  * or it has just come and is being read, or stands there whole and the
  * browser is slow to say so; or that the line hasn't stood its half second
@@ -1394,6 +1395,8 @@ function lineDue(text, to) {
   const back = !!to && to === resentTo(text);
   if (back && !$("denyNote").textContent) return false;
   if (!back && lineNow.hold && tooSoon(lineNow.at)) return true;
+  // (the line has to stand there, and for that item)
+  if (to && !back && (lineNow.does !== to.key || !$("denyNote").textContent)) return true;
   if (to) return pressAt() < lineNow.at;
   if (!meant.it || meant.it.secret || meant.it.conversation !== S.conv) return false;
   if (meant.read) return true;
