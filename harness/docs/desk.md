@@ -123,7 +123,9 @@ it, or to "Answer under Needs you". When the window is wide again it goes
 back to the chat's copy with all that stands in the field by then, unless
 the chat's copy has words of its own or the field under Needs you had some
 before. The answers take no press for the
-first half second there either.
+first half second there either. In Settings an open explanation is placed
+anew: whole, or its foot fades where there is more of it. It closes when its
+"i" is out of view, unless you are at that or in the explanation.
 
 When an open item is answered or withdrawn, here or anywhere else, the one
 you are reading under it keeps its place in the window. Where the list has

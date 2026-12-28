@@ -8134,13 +8134,15 @@ function placeBubble(b) {
 /**
  * The window or the dialog has another size: the open bubble is placed in
  * it as one that opens there would be, at the line it was read to and with
- * the focus it had. When its "i" is no longer in view it is shut.
+ * the focus it had. When its "i" is no longer in view it is shut; but with
+ * the focus on either, that comes back into view (toSpot), so it stays.
  */
 function bubbleAgain() {
   const b = bubbleOf;
   if (!b || !$("settings").contains(b) || bubbleRoom === roomNow()) return;
   const bubble = $(b.getAttribute("aria-controls"));
   const read = bubble.contains(document.activeElement);
+  if (read || b === document.activeElement) b.scrollIntoView({ block: "nearest" });
   if (outOfView(b)) {
     closeBubble();
     if (read) b.focus({ preventScroll: true });
@@ -8547,11 +8549,13 @@ function toSpot() {
   heldRows(() => {
     if (up) box ? (box.scrollTop = rest.home) : window.scrollTo(0, rest.home);
     // (as wide and as high as it was left, it shows what it did, to the edge)
-    if (s && !(free && innerWidth === rest.wide && innerHeight >= rest.high && midSeen(s.a))) spotBack(s);
+    if (s && !explained(s.a) && !(free && innerWidth === rest.wide && innerHeight >= rest.high && midSeen(s.a))) spotBack(s);
     if (free) rest.far = sideView().far;
   }, S.drawn);
   if (s) s.top = topOf(s.e);
 }
+/** Whether `e` is the "i" of Settings' open explanation, or in that: placeBubble has put both where there is room for them. */
+const explained = (e) => !!bubbleOf && $("settings").contains(bubbleOf) && (bubbleOf === e || $(bubbleOf.getAttribute("aria-controls")).contains(e));
 function spotBack(s) {
   const v = sideView();
   // (the window as it was: to where it stood, to the edge)

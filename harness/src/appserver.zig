@@ -4886,6 +4886,9 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "if (fits === !more) return;");
     try expectHas(js, "for (const e of [$(\"settings\"), ...$(\"settings\").querySelectorAll(\".pane\")]) room.observe(e);");
     try expectHas(js, "if (!b || !$(\"settings\").contains(b) || bubbleRoom === roomNow()) return;");
+    // with the focus on its "i" or in it, both come back into view; what keeps the focus in view then leaves it where it was placed
+    try expectHas(js, "  if (read || b === document.activeElement) b.scrollIntoView({ block: \"nearest\" });\n  if (outOfView(b)) {");
+    try expectHas(js, "if (s && !explained(s.a) && !(free");
     // the page behind the open dialog is held still
     try expectHas(js, "document.documentElement.classList.add(\"modal\");");
     try expectHas(deskFile("desk.css").?, "html.modal { overflow: hidden; }");
