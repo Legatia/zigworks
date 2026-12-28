@@ -331,10 +331,11 @@ approval open beside a question for a secret it is "Sending this denies the
 open question. A password or code goes on its card." The field on that card
 shows what you type; the browser is told to keep, correct and capitalise
 nothing in it. Sent as `/answer 14 …`, such an answer stands in the chat as
-"/answer 14 (withheld)", from the moment you send it. Where no open item has
-the number, it may be a part of the secret: the chat has "/answer (withheld)"
-then. So may what follows a slip in the command's name: "/anser 482135" is
-"/anser (withheld)". The page reads the number as harness does, zeros in
+"/answer 14 (withheld)", from the moment you send it; so does one with
+something else than a blank behind the number ("/answer 14.482135"), which
+answers nothing. Where no open item has the number, it may be a part of the
+secret: the chat has "/answer (withheld)" then. So may what follows a slip in
+the command's name: "/anser 482135" is "/anser (withheld)". The page reads the number as harness does, zeros in
 front too ("/answer 014 …"). It doesn't know harness's commands: while such a
 question is open, "/undo 3" too reads "/undo (withheld)" until harness has
 it. Once sent, the words stand nowhere on the page: the field on the card

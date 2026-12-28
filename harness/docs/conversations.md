@@ -619,7 +619,10 @@ Runs on this machine (host), in the workspace.
   waits, all behind `/answer` is "(withheld)" in the three, unless the
   number of an open item comes first: any other number may be the code. So
   is all behind a word with "/" that is no command: "/anser 482135" is
-  "/anser (withheld)". While one approval of a run waits in a conversation,
+  "/anser (withheld)". Digits behind `/answer` count as the number for this
+  whatever follows them, though nothing is answered then: "/answer 14.482135"
+  is "/answer 14 (withheld)" if item 14 asks for a password or a code, open
+  or closed. While one approval of a run waits in a conversation,
   a plain message of yours there (in Telegram, the terminal or the desk; not
   a command) is its answer the same way, so "no, use staging" changes the
   task without a reply; with several waiting there, harness asks which one

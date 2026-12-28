@@ -3795,6 +3795,10 @@ test "desk_a_press_or_an_enter_does_only_what_stood_there_long_enough" {
     try expectHas(js, "  answersOver(asked);\n  withheldOver(asked);");
     // N5: the number behind /answer is read as harness reads it
     try expectHas(js, "  const id = /^\\+?\\d[\\d_]*$/.test(first) ? Number(first.replace(/\\D/g, \"\")) : null;");
+    // (digits are the number for what is withheld, whatever follows them)
+    try expectHas(js, "  const slip = /^(\\+?\\d+)[^\\d \\t\\r\\n\\u00a0\\u2000-\\u200a\\u202f\\u3000]/.exec(behind)?.[1];");
+    try expectHas(js, "  if (slip && asks !== false) return asks ? \"/answer \" + slip + \" (withheld)\" : \"/answer (withheld)\";");
+    try expectHas(js, "[behind.split(/\\s+/)[0], /^\\+?\\d*/.exec(behind)[0]].includes(withheld[2])");
     // K18-2: an item that goes leaves the one being read where it is
     try expectHas(js, "  settled(() => keepRead(list, () => {");
     try expectHas(js, "  const were = (v.far > 0 && !gliding() ? [...list.querySelectorAll(\".item\")] : []).map((box) => {");
@@ -5121,7 +5125,7 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     try expectHas(js, "sig: shownOf(x), make: () => pendingEl(x)");
     // (and what no open item has as its number may be the secret itself)
     try expectHas(js, "waits = !S.data || S.items.some((it) => it.secret), behind = behindAnswer(text);");
-    try expectHas(js, "if (waits && !S.items.some((it) => String(it.id) === first)) return \"/answer (withheld)\";");
+    try expectHas(js, "if (waits && !S.items.some((it) => String(it.id) === (slip || first))) return \"/answer (withheld)\";");
     // (nor is what follows a slip in the command's name shown: core.zig's slipWord)
     try expectHas(js, "return waits && word !== text ? word + \" (withheld)\" : text;");
     try expectHas(js, "if (!out && !err.own && shownOf(mine) !== text) {");

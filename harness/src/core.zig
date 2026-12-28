@@ -9491,6 +9491,27 @@ pub const Core = struct {
         return c.secretWaits();
     }
 
+    /// The digits what stands behind `/answer` begins with, where something
+    /// else than a blank ends them ("14.", "14_", a space `wideSpace` hasn't)
+    /// and what follows may be a secret: they are the number of an item that
+    /// asks for one, open or closed, or of an open item while a question for
+    /// a secret waits. (Nothing is answered by such a number.) null: they
+    /// aren't, or all of it may be the secret (`answerHidden`).
+    fn slipNumber(c: *Core, rest: []const u8) ?[]const u8 {
+        const s = pastSpaces(rest);
+        const sign: usize = @intFromBool(std.mem.startsWith(u8, s, "+"));
+        const end = for (s[sign..], sign..) |ch, i| {
+            if (!std.ascii.isDigit(ch)) break i;
+        } else return null;
+        if (numberFirst(s).word.len == end) return null;
+        const id = std.fmt.parseInt(u64, s[0..end], 10) catch return null;
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        const it = c.inbox.find(id) orelse return null;
+        const shown = if (c.secretWaits()) it.status == .open and s[0] >= '1' and s[0] <= '9' else it.asksSecret();
+        return if (shown) s[0..end] else null;
+    }
+
     /// Whether a question for a secret waits for its answer. Under
     /// inbox.mutex.
     fn secretWaits(c: *Core) bool {
@@ -9524,6 +9545,7 @@ pub const Core = struct {
     fn answerShown(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) []const u8 {
         const w = numberFirst(rest);
         if (w.word.len == 0) return rest;
+        if (c.slipNumber(rest)) |n| return std.fmt.allocPrint(a, "{s} (withheld)", .{n}) catch "(withheld)";
         if (c.answerHidden(rest)) return "(withheld)";
         const id = std.fmt.parseInt(u64, w.word, 10) catch return "(withheld)";
         if (w.rest.len == 0) return rest;
@@ -9541,11 +9563,13 @@ pub const Core = struct {
     /// The owner's words `text` as the desk's chat keeps them: `/answer 14
     /// (withheld)` for an answer to a question that asks for a secret, taken
     /// or not, and `/answer (withheld)` where all of it may be one
-    /// (`answerHidden`, `slipWord`). (Such an answer on the item's card
-    /// stands nowhere.)
+    /// (`answerHidden`, `slipWord`). For this alone digits are the number
+    /// whatever follows them (`slipNumber`). (Such an answer on the item's
+    /// card stands nowhere.)
     fn withoutSecret(c: *Core, a: std.mem.Allocator, text: []const u8) []const u8 {
         if (c.slipWord(a, text)) |word| return std.fmt.allocPrint(a, "{s} (withheld)", .{word}) catch "/ (withheld)";
         const rest = c.behindAnswer(a, text) orelse return text;
+        if (c.slipNumber(rest)) |n| return std.fmt.allocPrint(a, "/answer {s} (withheld)", .{n}) catch "/answer (withheld)";
         if (c.answerHidden(rest)) return "/answer (withheld)";
         // (a wide space between the command and the number is none to answer by, but the words are the same)
         const to = numberFirst(pastSpaces(rest));
@@ -63825,6 +63849,59 @@ test "a_wide_or_no_break_space_ends_the_number_behind_answer_as_a_blank_does" {
     }
     outDone(&f);
     try noneHas(&f, from, &.{ "wordsA", "wordsB", "wordsC", "wordsD", "wordsE" });
+}
+
+test "digits_behind_answer_are_the_number_for_what_is_withheld_whatever_follows_them" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const from = f.core.desk_feed.last();
+    const slips = [_][]const u8{ "\u{205f}", "\u{feff}", "\u{1680}", "\u{2028}", "\u{200b}", ".", "_", ":", ")", "-", "x", "\u{205f} ", ". ", "\xff" };
+    // an open question in words, and one that is closed
+    const plain = try openQuestion(&f, "main", "Which colour?");
+    const old = try openQuestion(&f, "main", "Which size?");
+    try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer {d} wide", .{old}));
+    for (slips) |x| {
+        const code = try openQuestion(&f, "main", "What is the login code?");
+        const says = struct {
+            fn n(fix: *Fix, line: []const u8) !usize {
+                return std.mem.count(u8, try deskSays(fix, "main"), line);
+            }
+        }.n;
+        const own = try std.fmt.allocPrint(a, "you: /answer {d} (withheld)\n", .{code});
+        const other = try std.fmt.allocPrint(a, "you: /answer {d} (withheld)\n", .{plain});
+        const all = try says(&f, "you: /answer (withheld)\n");
+        const others = try says(&f, other);
+        // while it waits: behind its number, behind another open item's, and behind a number that is none (all of it may be the code)
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer {d}{s}wordsA", .{ code, x }));
+        try t.expectEqual(1, try says(&f, own));
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer {d}{s}wordsB", .{ plain, x }));
+        try t.expectEqual(others + 1, try says(&f, other));
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer {d}{s}wordsC", .{ old, x }));
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer 0{d}{s}wordsD", .{ code, x }));
+        try t.expectEqual(all + 2, try says(&f, "you: /answer (withheld)\n"));
+        // none of them is its answer, as before
+        try t.expect(f.core.inbox.find(code).?.status == .open);
+        try t.expect(f.core.inbox.find(plain).?.status == .open);
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer {d} wordsE", .{code}));
+        try t.expect(f.core.inbox.find(code).?.status != .open);
+        try t.expectEqual(2, try says(&f, own));
+        // once it is closed and none waits
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer {d}{s}wordsF", .{ code, x }));
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer{d}{s}wordsG", .{ code, x }));
+        try f.core.handleTextIn("main", try std.fmt.allocPrint(a, "/answer {d}{s}wordsH", .{ code, x }));
+        try t.expectEqual(5, try says(&f, own));
+        try deskSends(&f, "main", try std.fmt.allocPrint(a, "/answer 0{d}{s}wordsI", .{ code, x }));
+        try t.expectEqual(1, try says(&f, try std.fmt.allocPrint(a, "you: /answer 0{d} (withheld)\n", .{code})));
+        // (what is typed behind the number of a question in words stays, as before)
+        const typed = try std.fmt.allocPrint(a, "/answer {d}{s}teal", .{ old, x });
+        try deskSends(&f, "main", typed);
+        if (x[0] != 0xff) try t.expectEqual(1, try says(&f, try std.fmt.allocPrint(a, "you: {s}\n", .{typed})));
+    }
+    outDone(&f);
+    try expectHas(try logText(&f), try std.fmt.allocPrint(a, "\"command\":\"/answer\",\"args\":\"{d} (withheld)\"", .{plain}));
+    try noneHas(&f, from, &.{ "wordsA", "wordsB", "wordsC", "wordsD", "wordsE", "wordsF", "wordsG", "wordsH", "wordsI" });
 }
 
 test "a_slip_in_a_commands_name_stands_without_its_words_while_a_question_for_a_secret_waits" {

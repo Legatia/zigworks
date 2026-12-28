@@ -4237,7 +4237,11 @@ function withoutSecret(text) {
   }
   const [, first, rest] = /^(\S*)\s*([^]*)$/.exec(behind);
   if (!first) return text;
-  if (waits && !S.items.some((it) => String(it.id) === first)) return "/answer (withheld)";
+  // (digits are the number also before what doesn't end one for harness, as a blank, a wide or a no-break space does)
+  const slip = /^(\+?\d+)[^\d \t\r\n\u00a0\u2000-\u200a\u202f\u3000]/.exec(behind)?.[1];
+  if (waits && !S.items.some((it) => String(it.id) === (slip || first))) return "/answer (withheld)";
+  const asks = slip && (waits || secrets.get(Number(slip)));
+  if (slip && asks !== false) return asks ? "/answer " + slip + " (withheld)" : "/answer (withheld)";
   // (harness reads "014", "+14" and "1_4" as 14)
   const id = /^\+?\d[\d_]*$/.test(first) ? Number(first.replace(/\D/g, "")) : null;
   if (id === null || !rest || secrets.get(id) === false) return text;
@@ -4256,7 +4260,7 @@ function sameWords(row, text) {
   if (withheld) {
     const behind = behindAnswer(text);
     if (behind === null) return !withheld[2] && /^(\/[a-z]*)?/i.exec(text)[0] === withheld[1];
-    return withheld[1] === "/answer" && (!withheld[2] || withheld[2] === behind.split(/\s+/)[0]);
+    return withheld[1] === "/answer" && (!withheld[2] || [behind.split(/\s+/)[0], /^\+?\d*/.exec(behind)[0]].includes(withheld[2]));
   }
   const cut = row.length > 4000 && new TextEncoder().encode(row).length > 16380;
   const parts = row.split(/\[secret:[^\]\s]+\]/);

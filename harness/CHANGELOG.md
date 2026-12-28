@@ -523,7 +523,8 @@ under `harness-vVERSION`.
 - `/answer 14 …` with a wide or a no-break space behind the number, as an
   input method for Chinese or Japanese types it, answers item 14. It was
   refused, and to a question for a password or a code that had just closed
-  the desk's chat showed the words.
+  the desk's chat showed the words. It showed them too behind anything else
+  that isn't a blank ("/answer 14.482135"), which still answers nothing.
 - A password or a code an agent asks you for is given to that agent and not
   written down: the log, the Inbox, the conversation's file and summaries say
   "(withheld)" for it, and `state/inbox` keeps only its size. All had the
