@@ -3705,9 +3705,10 @@ function logDrawn(change, stick) {
   const h = log.getBoundingClientRect().height;
   clearTimeout(logTimer);
   const loads = S.hist === "loading";
-  if (!loads) log.classList.remove("first");
   const keeps = loads && !log.classList.contains("first") && matchMedia("(max-width: 900px)").matches;
   const draw = (held) => {
+    // (in the change itself: taken off before, what the owner is on would be measured where it never stood, and the page scrolled for it)
+    if (!loads) log.classList.remove("first");
     change();
     const lines = $("logLines");
     lines.hidden = [...lines.children].every((p) => p.hidden);

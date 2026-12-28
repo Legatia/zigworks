@@ -4538,7 +4538,9 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     // while a conversation loads in one column the log keeps its height: at the first load the most it takes
     try expectHas(html, "<ol class=\"log first\" id=\"log\"");
     try expectHas(css, "  .log.first { height: 100vh; }");
-    try expectHas(js, "if (!loads) log.classList.remove(\"first\");");
+    // (taken off in the change that steady() measures round, not before it: the page would scroll for a height nobody saw)
+    try expectHas(js, "    if (!loads) log.classList.remove(\"first\");\n    change();\n");
+    try t.expectEqual(1, std.mem.count(u8, js, "classList.remove(\"first\")"));
     try expectHas(js, "log.style.height = held || keeps || !lines.hidden ? h + \"px\" : \"\";");
     // in a short window the conversation gives way, never the stage or the field
     try expectHas(css, ".chat { flex: 0 1 auto; min-height: 0;");
