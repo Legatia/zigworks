@@ -12,8 +12,10 @@ where a key comes from.
    the command line, `harness secret add anthropic` (or `openai`,
    `openrouter`) asks for it without showing it.
 
-The key goes to your system's key store, not to a file harness writes
-and never to the chat. Don't paste a key into a conversation with any
+On macOS the key goes to the Keychain and on Windows to the Credential
+Manager, not to a file harness writes. On Linux it goes to a file in
+`secrets/` that only your user can read; that file is not encrypted.
+The key never goes to the chat. Don't paste a key into a conversation with any
 agent.
 
 ## A chat subscription is not an API key
