@@ -275,7 +275,9 @@ const Snap = struct {
     }
 };
 
-const Opts = struct { keep: u32 = 50, clock: i96 = 0, max_file: u64 = 64 };
+/// `pause`: the seconds between two steps. (A file written less than 2 s
+/// before a look is read again; an older one is told by its size and time.)
+const Opts = struct { keep: u32 = 50, pause: i96 = 0, max_file: u64 = 64 };
 
 /// A workspace with one kept folder (`ws/src`), a folder outside (`out`), a
 /// store and its log; and the acts of an owner or a run, which go to the
@@ -308,7 +310,7 @@ const World = struct {
         }
         w.sections = .{.{ .name = "src", .folder = "src", .line = 1, .snapshots = o.keep, .skip = &.{ "*.skip", "s" } }};
         w.roles = .{ .sections = &w.sections };
-        disk.clock_add = o.clock * std.time.ns_per_s;
+        disk.clock_add = 0;
         try w.open();
     }
 
@@ -451,7 +453,19 @@ const World = struct {
     fn put(w: *World, sub: []const u8, data: []const u8) !void {
         const p = try w.inSrc(sub);
         try w.dir.createDirPath(t.io, std.fs.path.dirname(p).?);
+        try w.write(p, data);
+    }
+
+    fn wait(w: *World) void {
+        disk.clock_add += w.opts.pause * std.time.ns_per_s;
+    }
+
+    /// The file has the time of the clock the store goes by. (Linux keeps a
+    /// file's time in steps of some milliseconds: two writes in one of them
+    /// would be a pause apart by that clock, and look like one.)
+    fn write(w: *World, p: []const u8, data: []const u8) !void {
         try w.dir.writeFile(t.io, .{ .sub_path = p, .data = data });
+        try w.dir.setTimestamps(t.io, p, .{ .modify_timestamp = .{ .new = Io.Clock.real.now(disk.io()) } });
     }
 
     /// As an editor saves: beside its place, then moved into it.
@@ -459,7 +473,7 @@ const World = struct {
         const p = try w.inSrc(sub);
         try w.dir.createDirPath(t.io, std.fs.path.dirname(p).?);
         const beside = try std.fmt.allocPrint(w.al(), "{s}.saving", .{p});
-        try w.dir.writeFile(t.io, .{ .sub_path = beside, .data = data });
+        try w.write(beside, data);
         errdefer w.dir.deleteFile(t.io, beside) catch {};
         try w.dir.rename(beside, w.dir, p, t.io);
     }
@@ -1142,7 +1156,7 @@ const Sequence = struct {
         for (pick) |*x| x.* = all_paths[r.uintLessThan(usize, all_paths.len)];
         return .{ .steps = steps.items, .pick = pick, .opts = .{
             .keep = ([_]u32{ 1, 2, 3, 5, 50, 50 })[r.uintLessThan(usize, 6)],
-            .clock = if (r.boolean()) 1000 else 0,
+            .pause = if (r.boolean()) 10 else 0,
         } };
     }
 
@@ -1155,6 +1169,7 @@ const Sequence = struct {
         var m: Model = .{ .w = &w, .pick = q.pick, .aloud = aloud };
         for (steps, 0..) |st, i| {
             if (aloud) std.debug.print("{d}. {t} {x} {t} {d} {t}\n", .{ i, st.op, st.r, st.how, st.at, st.kind });
+            w.wait();
             try m.step(st);
         }
     }
@@ -1220,7 +1235,7 @@ test "whatever_runs_undos_restores_and_kills_come_nothing_of_the_owner_s_is_lost
                 return e;
             }
             const steps = try s.shrink(a, root);
-            std.debug.print("\n=== seed {d}: keep {d}, clock +{d} ===\n", .{ seed, s.opts.keep, s.opts.clock });
+            std.debug.print("\n=== seed {d}: keep {d}, {d} s between steps ===\n", .{ seed, s.opts.keep, s.opts.pause });
             s.play(steps, root, true) catch {};
             std.debug.print("*** {s}\n", .{said});
             if (n_bad >= 5) break;
@@ -1286,13 +1301,17 @@ test "something_else_at_work_in_the_folder_loses_nothing_and_leads_nowhere_outsi
         var n: usize = 1 + k % every;
         while (true) : (n += every) {
             var w: World = undefined;
-            try w.init(root, .{ .clock = if (n % 2 == 0) 1000 else 0 });
+            try w.init(root, .{ .pause = if (n % 2 == 0) 10 else 0 });
             defer w.deinit();
             for ([_][]const u8{ "a", "d/a", "d/gone" }) |p| try w.put(p, try std.fmt.allocPrint(w.al(), "owner's {s}", .{p}));
+            w.wait();
             _ = try w.take(.before, 1);
+            w.wait();
             for ([_][]const u8{ "a", "d/a", "d/n" }) |p| try w.put(p, try std.fmt.allocPrint(w.al(), "run's {s}", .{p}));
             try w.remove("d/gone");
+            w.wait();
             _ = try w.take(.after, 1);
+            w.wait();
             const out0 = try w.scan("out");
             Other.w = &w;
             Other.act = act;
