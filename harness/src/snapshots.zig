@@ -2117,7 +2117,8 @@ pub const Store = struct {
         // (its kept copy, open, before anything of the file is changed)
         var in = Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, f.sha), .{}) catch |e| return if (e == error.FileNotFound) error.NotKept else e;
         defer in.close(s.io);
-        const had = bitsOf(there);
+        // (as they are on the handle: what was seen there may have changed)
+        const had = bitsOf(try out.stat(s.io));
         const want: ?Bits = f.mode orelse if (had) |h| (if (f.exec) h | ((h & 0o444) >> 2) else h & ~@as(Bits, 0o111)) else null;
         const narrow: ?Bits = if (f.mode) |m| if (had) |h| if (h & ~m != 0) h & m else null else null else null;
         // Its bits will have to be set, before the write or after it: whether
@@ -2133,7 +2134,7 @@ pub const Store = struct {
             out.setLength(s.io, 0) catch |e| break :blk e;
             cut = true;
             s.pour(in, out) catch |e| break :blk e;
-            if (want) |m| s.set_bits(s.io, out, m) catch |e| break :blk e;
+            if (want) |m| s.bitsTo(out, m) catch |e| break :blk e;
         };
         done catch |e| {
             if (cut) {
@@ -2152,11 +2153,21 @@ pub const Store = struct {
                 };
             }
             // its content is as it was: so are its bits
-            if (had) |h| if (narrow != null or cut) s.set_bits(s.io, out, h) catch {
+            if (had) |h| s.bitsTo(out, h) catch {
                 made.narrowed = true;
             };
             return e;
         };
+    }
+
+    /// Sets the permission bits of the open file `out` to `bits`, where it
+    /// has others: nothing is asked of a file that is as it should be, so
+    /// one whose bits can't be set is no failure then.
+    fn bitsTo(s: *Store, out: Io.File, bits: Bits) !void {
+        if (out.stat(s.io)) |st| {
+            if (bitsOf(st)) |now| if (now == bits) return;
+        } else |_| {}
+        try s.set_bits(s.io, out, bits);
     }
 
     /// Notes that what stands at `rel` (the open file `out`) is the part
@@ -4511,6 +4522,46 @@ const NoBits = struct {
     }
 };
 
+test "a_write_in_place_sets_no_bits_that_are_as_they_should_be" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    // the run changes the content alone: the bits are as the snapshot has them
+    try f.put("d/a.md", "as it was before the run");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("d/a.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    const bits = try modeOf(&f, "d/a.md");
+    try setMode(&f, "d", 0o555);
+    defer setMode(&f, "d", 0o755) catch {};
+    f.store.no_lift = true;
+    // a volume or an owner that refuses every change of bits: none is asked for
+    f.store.set_bits = NoBits.set;
+    NoBits.calls = 0;
+    NoBits.fails_at = 1;
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/d/a.md"}, u.undone);
+    try t.expectEqual(0, u.failed.len);
+    try t.expectEqual(0, NoBits.calls);
+    try t.expectEqualStrings("as it was before the run", try f.get("d/a.md"));
+    try t.expectEqual(bits, try modeOf(&f, "d/a.md"));
+    try t.expect(f.gone(try std.fmt.allocPrint(a, "store/folders/{s}/begun", .{&folderKey("src")})));
+    // nor when the write breaks off and what stood there goes back: its
+    // bits were never touched
+    try setMode(&f, "d", 0o755);
+    try f.put("d/a.md", "the run's");
+    try setMode(&f, "d", 0o555);
+    f.store.write_out = FullAtFirst.write;
+    FullAtFirst.after = 0;
+    FullAtFirst.fails = 1;
+    const v = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqualStrings("the disk is full", v.failed[0].why);
+    try t.expectEqual(0, NoBits.calls);
+    try t.expectEqualStrings("the run's", try f.get("d/a.md"));
+}
+
 test "a_write_in_place_whose_last_step_fails_leaves_content_bits_and_record_agreeing" {
     if (!posix) return;
     var f: Fx = undefined;
@@ -4518,12 +4569,13 @@ test "a_write_in_place_whose_last_step_fails_leaves_content_bits_and_record_agre
     defer f.deinit();
     const a = f.arena.allocator();
     const begun_at = try std.fmt.allocPrint(a, "store/folders/{s}/begun", .{&folderKey("src")});
-    // the run changes the file and makes it executable: its undo has to
-    // set bits at the end
+    // the run takes bits from the file and gives it others: its undo has to
+    // narrow it first and to set bits at the end
     try f.put("d/a.md", "as it was before the run");
+    try setMode(&f, "d/a.md", 0o750);
     _ = try runSnap(&f, .before, 41, 0);
     try f.put("d/a.md", "the run's");
-    try setMode(&f, "d/a.md", 0o755);
+    try setMode(&f, "d/a.md", 0o604);
     _ = try runSnap(&f, .after, 41, 0);
     try setMode(&f, "d", 0o555);
     defer setMode(&f, "d", 0o755) catch {};
@@ -4537,7 +4589,7 @@ test "a_write_in_place_whose_last_step_fails_leaves_content_bits_and_record_agre
     try t.expectEqualStrings("in use or not allowed", no.failed[0].why);
     try t.expectEqual(0, no.snapshot);
     try t.expectEqualStrings("the run's", try f.get("d/a.md"));
-    try t.expectEqual(0o755, try modeOf(&f, "d/a.md"));
+    try t.expectEqual(0o604, try modeOf(&f, "d/a.md"));
     try t.expect(f.gone(begun_at));
     // it can, and then the last step fails all the same: what stood there
     // is written back, with its bits; nothing is noted
@@ -4548,7 +4600,7 @@ test "a_write_in_place_whose_last_step_fails_leaves_content_bits_and_record_agre
     try t.expectEqualStrings("in use or not allowed", back.failed[0].why);
     try t.expectEqual(0, back.snapshot);
     try t.expectEqualStrings("the run's", try f.get("d/a.md"));
-    try t.expectEqual(0o755, try modeOf(&f, "d/a.md"));
+    try t.expectEqual(0o604, try modeOf(&f, "d/a.md"));
     try t.expect(f.gone(begun_at));
     // and when that can't be written back either: the half is noted, said,
     // and has a way back; the next undo takes it for its own
@@ -4567,7 +4619,7 @@ test "a_write_in_place_whose_last_step_fails_leaves_content_bits_and_record_agre
     const mended = (try f.store.undo(a, 41, f.root, null)).folders[0];
     try expectNames(&.{"src/d/a.md"}, mended.undone);
     try t.expectEqualStrings("as it was before the run", try f.get("d/a.md"));
-    try t.expectEqual(0o644, (try modeOf(&f, "d/a.md")) | 0o044);
+    try t.expectEqual(0o750, try modeOf(&f, "d/a.md"));
     try t.expect(f.gone(begun_at));
 }
 
