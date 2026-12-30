@@ -197,7 +197,10 @@ under `harness-vVERSION`.
   big2 (the disk is full)." beside a big2 cut off), and the next `/undo` took
   that half for a change of yours and left it. Now the file stays as it was,
   and the next `/undo RUN` puts it back once there is room. A file in a
-  read-only folder is still put back, as before.
+  read-only folder is still put back, as before, and one that is still there
+  keeps its owner and group, extended attributes and access list. On Windows,
+  where a new file would not have the old one's ACL, it is written in place as
+  before; a write that breaks off there puts back what stood there.
 - Undo and `/restore` put a file back with the permission bits it had (Linux,
   macOS): a key that only you could read (600) came back readable by everyone
   on the machine (644), a read-only file writable. A folder that is made

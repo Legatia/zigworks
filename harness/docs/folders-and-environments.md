@@ -119,7 +119,7 @@ commands say which folder that is ("notes/one has no snapshots of its own.
 It is in notes, which keeps them, and only the whole folder goes back:
 /restore notes 121."). `/restore` is refused while a run is going, it takes a
 snapshot first, writes back each file that differs (whole beside its
-place, then moved into it; never
+place, then moved into it, on Windows in place; never
 through a symbolic link, with the permission bits it had then), deletes files the snapshot doesn't have (those
 it had left out stay, also what lies in a folder `skip` named then and
 doesn't now: "2 files the snapshot had left out stay."), and says what it wrote and deleted and the id that
@@ -131,7 +131,8 @@ big.bin (the disk is full)."; the same `/restore`, or `/undo RUN`, puts it back
 once there is room. In a folder that takes no new file (read-only), a file that
 stands there is put back all the same, and so is a file of a folder that was
 read-only when the snapshot was taken: harness lets the folder's owner write in
-it for that moment and takes that back; where the folder isn't yours to change,
+it for that moment and takes that back. Where the folder isn't yours to change,
+or a new file can't have the old one's group or attributes, and on Windows,
 it writes the file in place, and should that break off, puts back what stood
 there, or says "only a part of it was written" and overwrites that part at the
 next try. A file with a second name (a hard link) is never written in place,
@@ -196,9 +197,13 @@ reply names it. A folder the run removed is made again.
 A file comes back with the permission bits it had (a key that only you could
 read is yours alone again, from its first byte on; a read-only file is
 read-only), and so does a folder that is made again; a file whose bits alone
-changed counts as changed. On Windows, and from a snapshot taken before 0.5.2,
-it is the executable bit alone. A folder that is there keeps the bits it has
-now. Files snapshots don't keep (`skip` matches, `.git`,
+changed counts as changed. From a snapshot taken before 0.5.2
+it is the executable bit alone, and on Windows there are none. A folder that is
+there keeps the bits it has now. A file that is still there keeps its owner and
+group, its extended attributes and its access list as they are now; on macOS and
+Linux it is a new file in the old one's place, so its creation date, file flags
+such as "hidden" and its hard links are not kept. On Windows it is written in
+place, which keeps its own ACL. Files snapshots don't keep (`skip` matches, `.git`,
 symbolic links, files over 100 MiB) are not undone, also when that came after
 the run ("Left as it is: notes/cache/ (left out by skip now)."), and nothing is
 written through a symbolic link. Undo and `/restore` reach what they write,

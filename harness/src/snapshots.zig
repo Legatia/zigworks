@@ -22,6 +22,7 @@ const gate = @import("gate.zig");
 const util = @import("util.zig");
 const jv = @import("jv.zig");
 const masks_mod = @import("masks.zig");
+const fileattrs = @import("fileattrs.zig");
 const Io = std.Io;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
@@ -321,6 +322,12 @@ fn bitsOf(st: Io.File.Stat) ?Bits {
     return if (has_exec) @intCast(st.permissions.toMode() & 0o777) else null;
 }
 
+/// `bits` with the executable bit an older snapshot has (`exec`): for all
+/// who may read, or for none.
+fn withExec(bits: Bits, exec: bool) Bits {
+    return if (exec) bits | ((bits & 0o444) >> 2) else bits & ~@as(Bits, 0o111);
+}
+
 /// Whether two entries have the same permission bits, as far as both are
 /// known: else by their executable bit.
 fn sameBits(x_mode: ?Bits, x_exec: bool, y_mode: ?Bits, y_exec: bool) bool {
@@ -429,6 +436,14 @@ pub const Store = struct {
     /// Sets the permission bits of an open file that is written in place
     /// (a test's own stands in for a file whose bits can't be set).
     set_bits: *const fn (io: Io, out: Io.File, bits: Bits) anyerror!void = setBits,
+    /// Gives a file that takes the place of another what that one had beside
+    /// its content and bits (a test's own stands in for a file whose group
+    /// or attributes harness may not set).
+    carry: fileattrs.Fn = fileattrs.carry,
+    /// A changed file is written in place, not beside it (`writeBack`): on
+    /// Windows, where a new file would not have the old one's own ACL. (A
+    /// test sets it to go that way elsewhere.)
+    in_place: bool = builtin.os.tag == .windows,
     /// Called while a snapshot is taken, with a folder's path before it is
     /// gone into and a file's before it is read (a test's own stands in for
     /// something else at work in the folder meanwhile).
@@ -1412,9 +1427,9 @@ pub const Store = struct {
     /// it can be undone (none possible: error.CannotUndo); deletes the
     /// files that `id` neither kept nor left out (itself, or a folder it is
     /// in), and counts those it had left out; writes back each file of
-    /// `id` that is missing or differs, in place (an existing file keeps
-    /// what it was given, a Windows folder's ACEs too; a new one inherits
-    /// them), never through a symbolic link: a link where `id` has a file
+    /// `id` that is missing or differs (`writeBack`: an existing file keeps
+    /// what it was given beside its content and bits, on Windows its own
+    /// ACL; a new one inherits its folder's), never through a symbolic link: a link where `id` has a file
     /// is replaced, a file behind a linked folder is named and not
     /// written. A file that can't be written or deleted (held open on
     /// Windows) is named and the rest go on. What the snapshot taken first
@@ -1971,7 +1986,13 @@ pub const Store = struct {
     /// owner write in it for that moment, on the folder's own handle, and
     /// takes that back on every way out; nothing for its group or others.
     /// Where the folder isn't harness's to change, a file that stands there
-    /// is written in place (`writeInPlace`).
+    /// is written in place (`writeInPlace`). So is one whose owner, group,
+    /// attributes or access list a new file can't be given (`fileattrs`):
+    /// in place it keeps them.
+    ///
+    /// On Windows a plain file that stands there is always written in place:
+    /// a new file would have the ACL its folder hands down, not the file's
+    /// own, which may let fewer read it.
     fn writeBack(s: *Store, arena: std.mem.Allocator, top: Io.Dir, f: File, begun: *bool, made: *Back) !void {
         // (its kept copy first: without it nothing is made or touched)
         {
@@ -1990,10 +2011,10 @@ pub const Store = struct {
             else => return error.NotAFile,
         };
         const plain = if (there) |st| st.kind == .file else false;
+        if (plain and s.in_place) return s.writeInPlace(arena, up.dir, name, f, there.?, begun, made);
         s.writeBeside(arena, up.dir, name, f, there, begun) catch |e| {
-            const err: anyerror = e;
-            if (err != error.AccessDenied and err != error.PermissionDenied) return e;
-            if (has_exec and !s.no_lift) lift: {
+            var err: anyerror = e;
+            if (notAllowed(err) and has_exec and !s.no_lift) lift: {
                 var own = s.stepInto(up.dir, ".", true) catch break :lift;
                 defer own.close(s.io);
                 const now = bitsOf(own.stat(s.io) catch break :lift).?;
@@ -2003,21 +2024,34 @@ pub const Store = struct {
                 if (!plain and !as_kept) break :lift;
                 own.setPermissions(s.io, .fromMode(now | 0o300)) catch break :lift;
                 defer own.setPermissions(s.io, .fromMode(now)) catch {};
-                return s.writeBeside(arena, up.dir, name, f, there, begun);
+                s.writeBeside(arena, up.dir, name, f, there, begun) catch |again| {
+                    err = again;
+                    break :lift;
+                };
+                return;
             }
-            if (plain) return s.writeInPlace(arena, up.dir, name, f, there.?, begun, made);
-            return e;
+            if (plain and (notAllowed(err) or err == error.NotAsItWas)) return s.writeInPlace(arena, up.dir, name, f, there.?, begun, made);
+            return err;
         };
     }
 
+    fn notAllowed(e: anyerror) bool {
+        return e == error.AccessDenied or e == error.PermissionDenied;
+    }
+
     /// `writeBack`'s usual way: the file whole under another name in its
-    /// folder `dir`, then renamed to `name`. The file is a new one. It has
-    /// the permission bits the snapshot has for it, from its first byte on,
-    /// so it is never open to more than it was; where the snapshot has none
-    /// (an older one), those of the file it replaces with the snapshot's
-    /// executable bit.
+    /// folder `dir`, then renamed to `name`. The file is a new one. It ends
+    /// with the permission bits the snapshot has for it; where the snapshot
+    /// has none (an older one), with those of the file it replaces and the
+    /// snapshot's executable bit. Until it is whole it is its owner's alone,
+    /// so it is never open to more than it was. Of a file it replaces it has
+    /// the owner, group, attributes and access list, before its first byte
+    /// (`fileattrs.carry`; error.NotAsItWas when it can't have them).
     fn writeBeside(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, name: []const u8, f: File, there: ?Io.File.Stat, begun: *bool) !void {
-        const had: ?Bits = if (there) |st| if (st.kind == .file) bitsOf(st) else null else null;
+        const old: ?Io.File = if (there) |st| if (has_exec and st.kind == .file) try s.openSeen(dir, name, st, .read_only) else null else null;
+        defer if (old) |x| x.close(s.io);
+        const had: ?Bits = if (old) |x| bitsOf(try x.stat(s.io)) else null;
+        const known = f.mode orelse had;
         var rnd: [8]u8 = undefined;
         s.io.random(&rnd);
         var beside: [beside_prefix.len + 16]u8 = undefined;
@@ -2025,20 +2059,20 @@ pub const Store = struct {
         beside[beside_prefix.len..].* = std.fmt.bytesToHex(rnd, .lower);
         const tmp: []const u8 = &beside;
         // (a new file of that name alone: nothing that is there is opened)
-        var out = try dir.createFile(s.io, tmp, .{ .exclusive = true, .permissions = if (has_exec) if (f.mode orelse had) |m| .fromMode(m) else .default_file else .default_file });
+        var out = try dir.createFile(s.io, tmp, .{ .exclusive = true, .permissions = if (has_exec) if (known) |m| .fromMode(m & 0o700 | 0o600) else .default_file else .default_file });
         var whole = false;
         defer if (!whole) dir.deleteFile(s.io, tmp) catch {};
         {
             defer out.close(s.io);
+            if (old) |x| {
+                try s.carry(s.gpa, s.io, x, out);
+                // (an access list may have brought bits of its own)
+                if (known) |m| try s.bitsTo(out, m & 0o700 | 0o600);
+            }
             try s.fill(arena, out, f.sha);
             if (has_exec) {
-                // (the process's mask may have taken bits from it)
-                const mode = bitsOf(try out.stat(s.io)).?;
-                const want = f.mode orelse blk: {
-                    const base = had orelse mode;
-                    break :blk if (f.exec) base | ((base & 0o444) >> 2) else base & ~@as(Bits, 0o111);
-                };
-                if (want != mode) try out.setPermissions(s.io, .fromMode(want));
+                const want = f.mode orelse withExec(had orelse bitsOf(try out.stat(s.io)).?, f.exec);
+                try s.bitsTo(out, want);
             }
         }
         if (there) |st| switch (st.kind) {
@@ -2082,17 +2116,26 @@ pub const Store = struct {
     /// place, that other file would be written too. Nothing is changed
     /// before this has looked.
     fn openPlain(s: *Store, dir: Io.Dir, name: []const u8, seen: Io.File.Stat) !Io.File {
-        var out = try dir.openFile(s.io, name, .{ .mode = .read_write, .follow_symlinks = false, .allow_directory = false });
+        var out = try s.openSeen(dir, name, seen, .read_write);
+        errdefer out.close(s.io);
+        if ((try out.stat(s.io)).nlink > 1) return error.LinkedElsewhere;
+        return out;
+    }
+
+    /// Opens the plain file `name` in the open folder `dir`: the one `seen`
+    /// there, and nothing that a link leads to.
+    fn openSeen(s: *Store, dir: Io.Dir, name: []const u8, seen: Io.File.Stat, mode: Io.Dir.OpenFileOptions.Mode) !Io.File {
+        var out = try dir.openFile(s.io, name, .{ .mode = mode, .follow_symlinks = false, .allow_directory = false });
         errdefer out.close(s.io);
         const st = try out.stat(s.io);
         if (st.kind != .file or st.inode != seen.inode) return error.NotTheSame;
-        if (st.nlink > 1) return error.LinkedElsewhere;
         return out;
     }
 
     /// Writes file `f` over the plain file `name` in `dir`, in place: where
     /// no file can be made beside it and the folder isn't harness's to open
-    /// up. This is the exception. The usual way (`writeBeside`) makes a new
+    /// up, where a new file can't have what the old one has, and on Windows
+    /// (`writeBack`). Elsewhere this is the exception. The usual way (`writeBeside`) makes a new
     /// file and renames it, so it can write through nothing: not through a
     /// link, not through a second name of the file, and it leaves no half.
     /// In place all three are possible, so the file must be the plain one
@@ -2119,7 +2162,7 @@ pub const Store = struct {
         defer in.close(s.io);
         // (as they are on the handle: what was seen there may have changed)
         const had = bitsOf(try out.stat(s.io));
-        const want: ?Bits = f.mode orelse if (had) |h| (if (f.exec) h | ((h & 0o444) >> 2) else h & ~@as(Bits, 0o111)) else null;
+        const want: ?Bits = f.mode orelse if (had) |h| withExec(h, f.exec) else null;
         const narrow: ?Bits = if (f.mode) |m| if (had) |h| if (h & ~m != 0) h & m else null else null else null;
         // Its bits will have to be set, before the write or after it: whether
         // they can be is found out now, by setting those it has. Where they
@@ -3947,6 +3990,8 @@ test "a_file_that_can_t_be_written_whole_stays_as_it_was_and_the_next_undo_puts_
     try f.tmp.dir.deleteFile(t.io, "src/big2");
     try f.put("plan.md", "the run's");
     _ = try runSnap(&f, .after, 41, 0);
+    // (written in place, as on Windows, has tests of its own)
+    f.store.in_place = false;
     // the disk takes plan.md, big1 and half of big2
     f.store.write_out = SmallDisk.write;
     SmallDisk.room = "the plan, as it was before the run".len + 900 + 450;
@@ -4395,6 +4440,98 @@ test "a_link_where_a_folder_or_a_file_should_be_is_never_gone_through" {
     try t.expectEqual(0o644, (try f.tmp.dir.statFile(t.io, "outside/theirs", .{})).permissions.toMode() & 0o777);
     try t.expect(f.gone("outside/deep.md"));
     try t.expectEqualStrings("the run's", try f.tmp.dir.readFileAlloc(t.io, "outside/new.md", a, .unlimited));
+}
+
+/// A group of this process's that `src/a.md` isn't in; null: none.
+fn otherGroup(f: *Fx, gid: std.posix.gid_t) ?std.posix.gid_t {
+    const r = std.process.run(f.arena.allocator(), t.io, .{ .argv = &.{ "id", "-G" } }) catch return null;
+    var it = std.mem.tokenizeAny(u8, r.stdout, " \n");
+    while (it.next()) |x| {
+        const g = std.fmt.parseInt(std.posix.gid_t, x, 10) catch continue;
+        if (g != gid) return g;
+    }
+    return null;
+}
+
+test "a_file_put_back_keeps_the_group_the_attributes_and_the_access_list_of_the_one_it_replaces" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "1");
+    try setMode(&f, "a.md", 0o640);
+    const before = try runSnap(&f, .before, 41, 0);
+    try f.put("a.md", "2");
+    _ = try runSnap(&f, .after, 41, 0);
+    var old = try f.tmp.dir.openFile(t.io, "src/a.md", .{ .mode = .read_write });
+    defer old.close(t.io);
+    const own = try fileattrs.ids(old);
+    // (an account in one group alone has no other to give it)
+    const group = otherGroup(&f, own.gid) orelse own.gid;
+    if (group != own.gid) try old.setOwner(t.io, null, group);
+    const kept = if (fileattrs.set(old, "user.harness.test", "mine")) true else |_| false;
+    // files made in the folder from now on can be read by everyone
+    if (builtin.os.tag == .macos) {
+        const r = try std.process.run(a, t.io, .{ .argv = &.{ "/bin/chmod", "+a", "everyone allow read,file_inherit", f.src } });
+        try t.expect(r.term == .exited and r.term.exited == 0);
+    }
+    for ([_]bool{ true, false }) |undo| {
+        try f.put("a.md", "2");
+        if (undo) {
+            const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+            try expectNames(&.{"src/a.md"}, u.undone);
+        } else try expectNames(&.{"a.md"}, (try f.store.restore(a, f.source(), before.id, .{})).written);
+        try t.expectEqualStrings("1", try f.get("a.md"));
+        try t.expectEqual(0o640, try modeOf(&f, "a.md"));
+        var new = try f.tmp.dir.openFile(t.io, "src/a.md", .{});
+        defer new.close(t.io);
+        try t.expectEqual(group, (try fileattrs.ids(new)).gid);
+        if (kept) try t.expectEqualStrings("mine", (try fileattrs.get(a, new, "user.harness.test")).?);
+        // no more than the old one had: nothing from the folder
+        try t.expect(!try fileattrs.hasList(a, new));
+    }
+}
+
+/// A file whose group or attributes harness may not give to another.
+fn carryNone(gpa: std.mem.Allocator, io: Io, from: Io.File, to: Io.File) anyerror!void {
+    _ = .{ gpa, io, from, to };
+    return error.NotAsItWas;
+}
+
+test "a_file_that_a_new_one_can_t_be_like_is_written_in_place_and_so_is_each_on_windows" {
+    for ([_]bool{ false, true }) |windows| {
+        if (!posix and !windows) continue;
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        try f.put("a.md", "as it was before the run");
+        try f.put("gone.md", "3");
+        _ = try runSnap(&f, .before, 41, 0);
+        try f.put("a.md", "the run's");
+        try f.tmp.dir.deleteFile(t.io, "src/gone.md");
+        _ = try runSnap(&f, .after, 41, 0);
+        if (windows) f.store.in_place = true else f.store.carry = carryNone;
+        const was = try f.tmp.dir.statFile(t.io, "src/a.md", .{});
+        // a full disk: it is as it was, and no other file is left there
+        f.store.write_out = FullAtFirst.write;
+        FullAtFirst.after = 0;
+        FullAtFirst.fails = 1;
+        const full = (try f.store.undo(a, 41, f.root, null)).folders[0];
+        try t.expectEqual(1, full.failed.len);
+        try t.expectEqualStrings("src/a.md", full.failed[0].path);
+        try t.expectEqualStrings("the disk is full", full.failed[0].why);
+        try t.expectEqualStrings("the run's", try f.get("a.md"));
+        try expectNames(&.{"src/gone.md"}, full.undone);
+        f.store.write_out = writeOut;
+        // the file itself is written: all it has beside its content stays
+        const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+        try expectNames(&.{"src/a.md"}, u.undone);
+        try t.expectEqualStrings("as it was before the run", try f.get("a.md"));
+        try t.expectEqual(was.inode, (try f.tmp.dir.statFile(t.io, "src/a.md", .{})).inode);
+        try expectNames(&.{ "a.md", "gone.md" }, try namesInSrc(&f));
+    }
 }
 
 test "a_changed_file_in_a_folder_that_takes_no_new_file_is_put_back_all_the_same" {
