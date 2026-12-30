@@ -1696,7 +1696,8 @@ pub const Store = struct {
     /// else 50; `f` null: 50; which count and which go: `surplus`), then
     /// drops the oldest while the objects named exceed `total_mb` (each
     /// folder keeps its newest), then deletes the objects and temporary
-    /// files nothing names.
+    /// files nothing names. While something of the store can't be read, it
+    /// isn't known what is named: no object goes then.
     pub fn prune(s: *Store, arena: std.mem.Allocator, f: ?*const folders.Folders) !Pruned {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
@@ -1704,6 +1705,7 @@ pub const Store = struct {
         const root = try std.fs.path.join(arena, &.{ s.dir, "folders" });
         const Kept = struct { fdir: []const u8, id: u64, time: i64, newest: bool, files: []const File };
         var kept: std.ArrayList(Kept) = .empty;
+        var unread = false;
         if (Io.Dir.cwd().openDir(s.io, root, .{ .iterate = true })) |d_const| {
             var d = d_const;
             defer d.close(s.io);
@@ -1713,19 +1715,37 @@ pub const Store = struct {
                 const fdir = try std.fs.path.join(arena, &.{ root, e.name });
                 const known = try s.ids(arena, fdir);
                 if (known.len == 0) continue;
-                const newest = s.header(arena, fdir, known[known.len - 1]) catch continue;
-                const goes = try s.surplus(arena, fdir, known, keepFor(f, newest.folder));
+                // (its name, from the newest that can be read)
+                var i = known.len;
+                const name = while (i > 0) : (i -= 1) {
+                    break (s.header(arena, fdir, known[i - 1]) catch continue).folder;
+                } else "";
+                const goes = try s.surplus(arena, fdir, known, keepFor(f, name));
                 for (known, goes) |id, gone| {
-                    if (gone) {
-                        s.deleteSnapshot(arena, fdir, id);
+                    if (gone and s.deleteSnapshot(arena, fdir, id)) {
                         out.snapshots += 1;
                         continue;
                     }
-                    const snap = s.load(arena, fdir, id) catch continue;
+                    const snap = s.load(arena, fdir, id) catch |err| switch (@as(anyerror, err)) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        error.NoSuchSnapshot => continue,
+                        // (damaged: what can still be read of it is named)
+                        error.BadSnapshot => Snap{ .header = .{}, .files = try s.legible(arena, fdir, id), .skipped = &.{} },
+                        else => {
+                            unread = true;
+                            continue;
+                        },
+                    };
                     try kept.append(arena, .{ .fdir = fdir, .id = id, .time = snap.header.time, .newest = id == known[known.len - 1], .files = snap.files });
                 }
             }
-        } else |_| {}
+        } else |e| if (e != error.FileNotFound) {
+            unread = true;
+        }
+        if (unread) {
+            if (out.snapshots > 0) s.logLine(.{ .event = "prune", .snapshots = out.snapshots, .objects = out.objects });
+            return out;
+        }
         // the objects the snapshots left name, and how many name each
         const Ref = struct { count: u32, size: u64 };
         var refs: std.StringHashMapUnmanaged(Ref) = .empty;
@@ -1749,8 +1769,7 @@ pub const Store = struct {
             }.lt);
             for (kept.items) |k| {
                 if (total <= cap) break;
-                if (k.newest) continue;
-                s.deleteSnapshot(arena, k.fdir, k.id);
+                if (k.newest or !s.deleteSnapshot(arena, k.fdir, k.id)) continue;
                 out.snapshots += 1;
                 for (k.files) |file| if (refs.getPtr(&file.sha)) |r| {
                     r.count -= 1;
@@ -1853,7 +1872,7 @@ pub const Store = struct {
         defer s.mutex.unlock(s.io);
         const fdir = try s.folderDir(arena, name);
         const known = try s.ids(arena, fdir);
-        for (known) |id| s.deleteSnapshot(arena, fdir, id);
+        for (known) |id| _ = s.deleteSnapshot(arena, fdir, id);
         Io.Dir.cwd().deleteTree(s.io, fdir) catch {};
         if (known.len > 0) s.logLine(.{ .event = "drop", .folder = name, .snapshots = known.len });
         return known.len;
@@ -1970,9 +1989,26 @@ pub const Store = struct {
         return .{ .header = head, .files = files.items, .skipped = skipped.items, .folders = dirs.items };
     }
 
-    fn deleteSnapshot(s: *Store, arena: std.mem.Allocator, fdir: []const u8, id: u64) void {
-        const p = snapPath(arena, fdir, id) catch return;
-        Io.Dir.cwd().deleteFile(s.io, p) catch {};
+    /// Whether it is gone now.
+    fn deleteSnapshot(s: *Store, arena: std.mem.Allocator, fdir: []const u8, id: u64) bool {
+        const p = snapPath(arena, fdir, id) catch return false;
+        Io.Dir.cwd().deleteFile(s.io, p) catch |e| return e == error.FileNotFound;
+        return true;
+    }
+
+    /// The files a damaged snapshot still names, for `prune` alone: each
+    /// line of it that begins as a file's does.
+    fn legible(s: *Store, arena: std.mem.Allocator, fdir: []const u8, id: u64) ![]const File {
+        const text = try Io.Dir.cwd().readFileAlloc(s.io, try snapPath(arena, fdir, id), arena, .limited(256 << 20));
+        var out: std.ArrayList(File) = .empty;
+        var it = std.mem.splitScalar(u8, text, '\n');
+        lines: while (it.next()) |line| {
+            if (line.len < 65 or line[64] != '\t') continue;
+            for (line[0..64]) |c| if (!std.ascii.isHex(c)) continue :lines;
+            const size = line[65 .. std.mem.indexOfScalarPos(u8, line, 65, '\t') orelse line.len];
+            try out.append(arena, .{ .path = "", .sha = line[0..64].*, .size = std.fmt.parseInt(u64, size, 10) catch 0, .exec = false, .mtime = 0 });
+        }
+        return out.items;
     }
 
     fn objectPath(s: *Store, arena: std.mem.Allocator, sha: [64]u8) ![]const u8 {
@@ -3471,6 +3507,49 @@ test "old_snapshots_and_their_objects_are_deleted" {
     const last = try f.store.list(a, "src");
     try t.expectEqual(1, last.len);
     try t.expectEqual(3, last[0].id);
+}
+
+test "kept_copies_are_never_deleted_because_a_snapshot_could_not_be_read" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "1");
+    try f.put("b.md", "2");
+    const one = try f.take("");
+    try f.put("a.md", "3");
+    const two = try f.take("");
+    const mode = struct {
+        fn set(fx: *Fx, sub: []const u8, bits: std.posix.mode_t) !void {
+            try fx.tmp.dir.setFilePermissions(t.io, sub, .fromMode(bits), .{});
+        }
+    };
+    const place = try std.fmt.allocPrint(a, "store/folders/{s}", .{&folderKey("src")});
+    // the list of folders, a folder's, the newest snapshot of it, an older one
+    for ([_][]const u8{ "store/folders", place, try std.fmt.allocPrint(a, "{s}/{d}", .{ place, two.id }), try std.fmt.allocPrint(a, "{s}/{d}", .{ place, one.id }) }) |sub| {
+        errdefer std.debug.print("{s}\n", .{sub});
+        try mode.set(&f, sub, 0o000);
+        const got = f.store.prune(a, null);
+        try mode.set(&f, sub, if (std.mem.count(u8, sub, "/") == 3) 0o600 else 0o700);
+        if (got) |p| try t.expectEqual(0, p.objects + p.snapshots) else |_| {}
+        try t.expectEqual(3, try f.objects());
+    }
+    // a newest one that is damaged: its files and the older one's stay
+    const newest = try std.fmt.allocPrint(a, "{s}/{d}", .{ place, two.id });
+    const whole = try f.snapText("src", two.id);
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = newest, .data = whole[std.mem.indexOfScalar(u8, whole, '\n').? - 3 ..] });
+    try t.expectEqual(0, (try f.store.prune(a, null)).objects);
+    try t.expectEqual(3, try f.objects());
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = newest, .data = whole });
+    // one that should go and can't be deleted keeps its copies too
+    f.store.total_mb = 0;
+    try mode.set(&f, place, 0o500);
+    _ = try f.store.prune(a, null);
+    try mode.set(&f, place, 0o700);
+    try t.expectEqual(3, try f.objects());
+    try t.expectEqual(1, (try f.store.prune(a, null)).snapshots);
+    try t.expectEqual(2, try f.objects());
 }
 
 test "a_run_that_changed_nothing_takes_no_place_among_the_snapshots_kept" {
@@ -6009,7 +6088,7 @@ test "an_undo_or_a_restore_that_ends_in_an_error_has_changed_nothing_and_else_al
             // (only the run's two snapshots stay)
             for (dirs) |d| {
                 const fdir = try fx.store.folderDir(al, d);
-                for (try fx.store.ids(al, fdir)) |id| if (id > 2) fx.store.deleteSnapshot(al, fdir, id);
+                for (try fx.store.ids(al, fdir)) |id| if (id > 2) try t.expect(fx.store.deleteSnapshot(al, fdir, id));
             }
         }
         /// Whether file `i` of `d` is as before the run.
