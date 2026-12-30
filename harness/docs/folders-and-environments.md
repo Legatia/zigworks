@@ -98,7 +98,10 @@ notes" now`), and so does a backslash before a blank, in `/snapshots`,
 that keeps snapshots can't set its own.
 
 Not kept, and named in the snapshot: `.git` folders, `skip` matches (by
-name or by path), symbolic links, files over 100 MiB. What a run does to
+name or by path), symbolic links, files over 100 MiB, and what could not be
+looked at or read when it was taken (a folder like that with all in it). When
+the folder itself can't be read there is no snapshot ("No snapshot of notes:
+it can't be read."). What a run does to
 those goes unnoticed, and so does a file it wrote with the size, time and mode
 it had: no line counts them, and a link the run made stays after `/restore`.
 A folder over 20,000

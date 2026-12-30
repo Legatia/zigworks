@@ -308,6 +308,7 @@ fn cutWhy(a: std.mem.Allocator, why: snapshots.Cut.Why) ![]const u8 {
 fn refusal(why: []const u8) []const u8 {
     if (std.mem.eql(u8, why, "NoSpaceLeft")) return "the disk is full";
     if (std.mem.eql(u8, why, "LinkOnTheWay")) return "it is a symbolic link";
+    if (std.mem.eql(u8, why, "CantBeRead")) return "the folder can't be read";
     return why;
 }
 

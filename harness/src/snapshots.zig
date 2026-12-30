@@ -213,6 +213,9 @@ pub const UndoFolder = struct {
     refused: ?[]const u8 = null,
 };
 
+/// What a snapshot could not see (`Store.take_fails`).
+pub const Unseen = enum { list, look };
+
 /// A symbolic link where the run found a file (`file`), or a folder.
 pub const Linked = struct { path: []const u8, file: bool };
 
@@ -427,6 +430,10 @@ pub const Store = struct {
     /// gone into and a file's before it is read (a test's own stands in for
     /// something else at work in the folder meanwhile).
     take_hook: ?*const fn (rel: []const u8) void = null,
+    /// Whether, while a snapshot is taken, the entries of folder `rel` can't
+    /// be read on (`list`), or entry `rel` can't be looked at (`look`): a
+    /// test's own stands in for a disk that answers with an error.
+    take_fails: ?*const fn (what: Unseen, rel: []const u8) bool = null,
     /// `[limits] snapshot_mb`: the objects all snapshots name, at most.
     total_mb: u32 = 5120,
     /// A folder with more files, or more bytes, gets no snapshot.
@@ -1130,7 +1137,10 @@ pub const Store = struct {
             else => return .missing,
         };
         defer if (top) |d| d.close(s.io);
-        const found: Found = if (top) |d| try s.walk(arena, src, d) else .{ .missing = true };
+        const found: Found = if (top) |d| s.walk(arena, src, d) catch |e| switch (e) {
+            error.OutOfMemory => return e,
+            else => return .missing,
+        } else .{ .missing = true };
         // (a folder that wasn't there then either is as it was)
         if (found.missing and b.files.len + b.skipped.len > 0) return .missing;
         if (found.refused != null) return error.TooBig;
@@ -2332,6 +2342,17 @@ pub const Store = struct {
     };
     const FoundFile = struct { path: []const u8, size: u64, mtime: i128, exec: bool, mode: ?Bits };
 
+    fn unseen(s: *Store, what: Unseen, rel: []const u8) bool {
+        return if (s.take_fails) |fails| fails(what, rel) else false;
+    }
+
+    /// What entry `name` of the open folder `dir` is (`rel` in the kept
+    /// folder), itself and not what a link there leads to.
+    fn lookAt(s: *Store, dir: Io.Dir, name: []const u8, rel: []const u8) !Io.File.Stat {
+        if (s.unseen(.look, rel)) return error.InputOutput;
+        return dir.statFile(s.io, name, .{ .follow_symlinks = false });
+    }
+
     /// The files a snapshot of `src`, open as `top`, keeps, and those it
     /// names as skipped. Links are never followed: every folder is opened
     /// from its parent's handle as what it is (`stepInto`), so one that is
@@ -2346,15 +2367,29 @@ pub const Store = struct {
     }
 
     /// `walk`, of the open folder `dir` (`rel` in the kept folder; "": it)
-    /// and the folders in it.
+    /// and the folders in it. Nothing is passed over in silence: what can't
+    /// be looked at is named as left out with why ("unreadable"; "link" or
+    /// "other" for what is no file by the time it is looked at), and a
+    /// folder whose entries can't be read on is named itself, so that all
+    /// in it counts as left out. An undo compares with this: a file the
+    /// snapshot does not know of would be taken for one a run made. When it
+    /// is the kept folder's own entries that can't be read, there is no
+    /// snapshot (error.CantBeRead), not a part of one.
     fn walkIn(s: *Store, arena: std.mem.Allocator, src: Source, dir: Io.Dir, rel: []const u8, found: *Found, total: *u64) !void {
         var it = dir.iterate();
         while (true) {
-            // (a folder that can't be read on: its other entries are not kept)
-            const entry = (it.next(s.io) catch return) orelse return;
+            const read_on: anyerror!?Io.Dir.Entry = if (s.unseen(.list, rel)) error.InputOutput else it.next(s.io);
+            const entry = (read_on catch {
+                if (rel.len == 0) return error.CantBeRead;
+                try found.skipped.append(arena, .{ .path = rel, .why = "unreadable" });
+                return;
+            }) orelse return;
             const path = if (rel.len == 0) try arena.dupe(u8, entry.name) else try std.fmt.allocPrint(arena, "{s}/{s}", .{ rel, entry.name });
             const name = std.fs.path.basenamePosix(path);
-            const kind = if (entry.kind != .unknown) entry.kind else (dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch continue).kind;
+            const kind = if (entry.kind != .unknown) entry.kind else (s.lookAt(dir, name, path) catch {
+                try found.skipped.append(arena, .{ .path = path, .why = "unreadable" });
+                continue;
+            }).kind;
             switch (kind) {
                 .directory => {
                     if (std.mem.eql(u8, name, ".git")) {
@@ -2385,8 +2420,15 @@ pub const Store = struct {
                         try found.skipped.append(arena, .{ .path = path, .why = "skip" });
                         continue;
                     }
-                    const st = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch continue;
-                    if (st.kind != .file) continue;
+                    const st = s.lookAt(dir, name, path) catch {
+                        try found.skipped.append(arena, .{ .path = path, .why = "unreadable" });
+                        continue;
+                    };
+                    // (no file any more since the folder was read)
+                    if (st.kind != .file) {
+                        try found.skipped.append(arena, .{ .path = path, .why = if (st.kind == .sym_link) "link" else "other" });
+                        continue;
+                    }
                     if (st.size > s.max_file) {
                         try found.skipped.append(arena, .{ .path = path, .why = "big" });
                         continue;
@@ -2743,6 +2785,7 @@ pub fn whyNot(e: anyerror) []const u8 {
         error.NotAFile => "not a file",
         error.AccessDenied, error.PermissionDenied, error.FileBusy => "in use or not allowed",
         error.NoSpaceLeft, error.DiskQuota => "the disk is full",
+        error.CantBeRead => "it can't be read",
         error.NotKept => "its kept copy is gone",
         error.BadSnapshot => "its file is damaged",
         error.FileNotFound => "it is not there",
@@ -4100,6 +4143,64 @@ test "a_snapshot_reads_nothing_through_a_link_put_in_a_folder_s_place_while_it_i
         _ = try f.store.restore(a, f.source(), before.id, .{});
         try t.expect(f.gone("src/zsub/secret") or !std.mem.eql(u8, "the owner's key", try f.get("zsub/secret")));
     }
+}
+
+/// A disk that answers with an error: for the entries of folder `at`, or
+/// for a look at entry `at`.
+const Unread = struct {
+    var what: Unseen = .list;
+    var at: []const u8 = "";
+
+    fn fails(w: Unseen, rel: []const u8) bool {
+        return w == what and std.mem.eql(u8, rel, at);
+    }
+};
+
+test "what_a_snapshot_could_not_look_at_is_named_as_left_out_never_passed_over" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "1");
+    try f.put("other.md", "the owner's");
+    try f.put("sub/one.md", "1");
+    try f.put("sub/deep/two.md", "2");
+    f.store.take_fails = Unread.fails;
+    // an entry that can't be looked at: named, with why
+    Unread.what = .look;
+    Unread.at = "other.md";
+    const one = try f.take("");
+    try t.expectEqual(3, one.files);
+    try expectHas(try f.snapText("src", one.id), "\n-\tunreadable\tother.md\n");
+    // a folder whose entries can't be read on: the folder itself is named,
+    // and so all that is in it counts as left out
+    Unread.what = .list;
+    Unread.at = "sub";
+    const two = try f.take("");
+    try t.expectEqual(2, two.files);
+    try expectHas(try f.snapText("src", two.id), "\n-\tunreadable\tsub\n");
+    // the kept folder itself: no snapshot, not a part of one
+    Unread.at = "";
+    try t.expectError(error.CantBeRead, f.take(""));
+    try t.expectEqual(2, (try f.store.list(a, "src")).len);
+    try t.expectEqualStrings("it can't be read", whyNot(error.CantBeRead));
+    // a run's "before" that could not read a folder and a file: its undo
+    // removes or writes over nothing of them
+    Unread.at = "sub";
+    const before = try runSnap(&f, .before, 41, 0);
+    try expectHas(try f.snapText("src", before.id), "\n-\tunreadable\tsub\n");
+    f.store.take_fails = null;
+    try f.put("a.md", "2");
+    try f.put("sub/one.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/a.md"}, u.undone);
+    try t.expectEqual(0, u.removed.len);
+    try t.expectEqual(1, u.kept.len);
+    try t.expectEqualStrings("src/sub/", u.kept[0].path);
+    try t.expectEqual(2, u.kept[0].files);
+    try t.expectEqualStrings("the run's", try f.get("sub/one.md"));
+    try t.expectEqualStrings("2", try f.get("sub/deep/two.md"));
 }
 
 test "what_the_snapshot_before_a_run_had_left_out_is_not_the_run_s_to_take_back" {

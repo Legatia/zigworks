@@ -215,6 +215,11 @@ under `harness-vVERSION`.
   still running there could put a link to a folder outside in a folder's
   place while the snapshot was taken; the snapshot then kept the outside
   files as the folder's, and Undo or `/restore` wrote them into it.
+- A snapshot names what it could not look at when it was taken (a file, or a
+  folder whose entries could not be read, with all in it) as left out. It
+  passed them over, so the next one took them for new, and an undo for files
+  the run had made. When the kept folder itself can't be read, no snapshot is
+  taken.
 - Undo no longer removes a file because the snapshot before the run had left
   it out (a link then, a file it could not read or one over 100 MiB) and the
   one after it has it: "Left as it is: notes/big.bin (not in the snapshot
