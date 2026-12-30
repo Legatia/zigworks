@@ -996,9 +996,13 @@ pub const Store = struct {
             // back to, and when it is that already it stays
             var based: std.StringHashMapUnmanaged(File) = .empty;
             var by: ?Based = null;
+            // the members that stay for that: they are as an undone run found
+            // them, and not as this one did
+            var as_found: std.ArrayList(Theirs) = .empty;
             for (members.items) |m| {
                 const from = try s.baseOf(arena, fdir, earlier, m, was.get(m));
                 if (by == null) by = from;
+                if (from) |x| if (sameFile(x.file, is.get(m))) try as_found.append(arena, .{ .path = try shownPath(arena, base, m), .run = x.run, .made = x.file == null });
                 if (if (from) |x| x.file else was.get(m)) |file| try based.put(arena, m, file);
             }
             if (by) |from| {
@@ -1026,6 +1030,7 @@ pub const Store = struct {
                 } else try left.append(arena, try shownPath(arena, base, key));
                 continue;
             }
+            try theirs.appendSlice(arena, as_found.items);
             for (members.items) |m| if (!sameFile(based.get(m), is.get(m))) try writes.append(arena, .{ .key = key, .path = m, .from = based.get(m), .shown = try shownPath(arena, base, m) });
         }
         res.left = try sorted(arena, left.items);
@@ -4178,6 +4183,29 @@ test "what_a_run_undone_before_had_made_is_no_part_of_a_later_run_s_before" {
         try t.expectEqual(0, early.folders[0].removed.len + early.folders[0].theirs.len);
         try t.expectEqualStrings("a draft", try f.get("draft.md"));
     }
+}
+
+test "a_side_file_an_undone_run_had_made_is_named_beside_its_database_that_goes_back" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("app.db", "rows");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("app.db-wal", "run 41's rows");
+    _ = try runSnap(&f, .after, 41, 0);
+    _ = try runSnap(&f, .before, 42, 0);
+    try f.tmp.dir.deleteFile(t.io, "src/app.db-wal");
+    try f.put("app.db", "run 42's rows");
+    _ = try runSnap(&f, .after, 42, 0);
+    const u = (try f.store.undoIn(a, 42, f.root, null, null, &.{.{ .run = 41, .seen = &.{.{ .folder = "src", .id = 4 }} }})).folders[0];
+    try expectNames(&.{"src/app.db"}, u.undone);
+    try t.expect(f.gone("src/app.db-wal"));
+    // run 42 took it away, and it does not come back: that is said
+    try t.expectEqual(1, u.theirs.len);
+    try t.expectEqualStrings("src/app.db-wal", u.theirs[0].path);
+    try t.expectEqual(41, u.theirs[0].run);
+    try t.expect(u.theirs[0].made);
 }
 
 test "a_file_changed_since_is_left_and_listed" {
