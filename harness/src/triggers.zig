@@ -1072,9 +1072,16 @@ pub fn nextPoll(tr: Trigger, after: i64, zone: zones.Zone, jitter: u32) i64 {
 
 /// Ends the sentence in `out` with a full stop, unless it has its end
 /// mark: the owner's own words stand last there, and they may end with
-/// ".", "!", "?" or "…".
+/// ".", "!", "?" or "…", also inside a quote or a bracket that closes there.
 fn fullStop(out: *std.ArrayList(u8), a: Allocator) !void {
-    const said = std.mem.trimEnd(u8, out.items, " \t");
+    var said = std.mem.trimEnd(u8, out.items, " \t");
+    closed: while (true) {
+        for ([_][]const u8{ "\"", "'", ")", "]", "”", "’", "»" }) |mark| if (std.mem.endsWith(u8, said, mark)) {
+            said = said[0 .. said.len - mark.len];
+            continue :closed;
+        };
+        break;
+    }
     for ([_][]const u8{ ".", "!", "?", "…" }) |mark| if (std.mem.endsWith(u8, said, mark)) return;
     try out.append(a, '.');
 }
@@ -1606,7 +1613,7 @@ test "a_schedules_run_may_name_its_tools" {
     try t.expectEqual(null, (try tasksOf(a, &.{plain}))[0].tools);
     // one full stop: words that end with their own mark get no second one
     try t.expectEqualStrings("At 09:00, a run of main: Look for news.", try reading(a, plain, "claude-haiku"));
-    for ([_][2][]const u8{ .{ "Look for news", "Look for news." }, .{ "Is the boiler on?", "Is the boiler on?" }, .{ "Put the bins out!", "Put the bins out!" }, .{ "And so on…", "And so on…" }, .{ "Say \"done.\"", "Say \"done.\"." } }) |x| {
+    for ([_][2][]const u8{ .{ "Look for news", "Look for news." }, .{ "Is the boiler on?", "Is the boiler on?" }, .{ "Put the bins out!", "Put the bins out!" }, .{ "And so on…", "And so on…" }, .{ "Say \"done.\"", "Say \"done.\"" }, .{ "Is it \"on\"", "Is it \"on\"." }, .{ "Read it (all of it!)", "Read it (all of it!)" }, .{ "Read it (all)", "Read it (all)." }, .{ "Say “done?”", "Say “done?”" }, .{ "\"\"", "\"\"." } }) |x| {
         const tr = try parseOne(a, try std.fmt.allocPrint(a, "[plain]\nat = 09:00\ndo = {s}\n", .{x[0]}));
         try t.expectEqualStrings(try std.fmt.allocPrint(a, "At 09:00, a run of main: {s}", .{x[1]}), try reading(a, tr, "claude-haiku"));
         const said = try parseOne(a, try std.fmt.allocPrint(a, "[watch]\nfeed = https://example.com/feed\nsay = {s}\n", .{x[0]}));
