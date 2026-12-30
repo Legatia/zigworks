@@ -2807,6 +2807,21 @@ pub const Core = struct {
         return null;
     }
 
+    /// Whether a run or an app's act may be at work in the workspace, so
+    /// that nothing is put back or taken away there now. Called with
+    /// settings_mutex and queue_mutex held.
+    fn folderInUse(c: *const Core) bool {
+        return c.busy.load(.acquire) or c.queue.items.len > 0 or c.bg_active.load(.acquire) > 0 or c.app_active.load(.acquire) > 0 or c.restarting.load(.acquire);
+    }
+
+    /// What an app starts begins here, on its own thread and counted by
+    /// then: an undo or a restore that looked before (`folderInUse`) is
+    /// over first.
+    fn afterUndo(c: *Core) void {
+        c.settings_mutex.lockUncancelable(c.io);
+        c.settings_mutex.unlock(c.io);
+    }
+
     /// Whether anything runs that new settings or a restart of the MCP
     /// servers would meet. Called with queue_mutex held.
     fn somethingRuns(c: *const Core) bool {
@@ -7204,13 +7219,14 @@ pub const Core = struct {
     /// (`cutAfter`); refused while a run is going, as /restore is.
     /// `pressed`: from the run's Undo button.
     fn undoRun(c: *Core, a: std.mem.Allocator, conv: []const u8, rid_in: ?u64, pressed: bool) !UndoSaid {
-        // no run may start meanwhile: the scheduler waits on
-        // settings_mutex, the chat worker on queue_mutex (as for /restore)
+        // no run may start meanwhile: the scheduler and what an app starts
+        // wait on settings_mutex, the chat worker on queue_mutex (as for
+        // /restore)
         c.settings_mutex.lockUncancelable(c.io);
         defer c.settings_mutex.unlock(c.io);
         c.queue_mutex.lockUncancelable(c.io);
         defer c.queue_mutex.unlock(c.io);
-        if (c.busy.load(.acquire) or c.queue.items.len > 0 or c.bg_active.load(.acquire) > 0 or c.restarting.load(.acquire))
+        if (c.folderInUse())
             return .{ .text = if (pressed) "Not now: a run is going. Press Undo again when nothing is running." else "Not now: a run is going. Send /undo again when nothing is running.", .done = false };
         const log = c.readSnaps(a);
         const rid = rid_in orelse blk: {
@@ -23455,13 +23471,14 @@ pub const Core = struct {
     /// first, so the reply names the id that undoes it.
     fn restoreCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
         const fi = folderAndId(rest) orelse return "Use /restore FOLDER ID, an id as /snapshots FOLDER lists it.";
-        // no run may start meanwhile: the scheduler waits on
-        // settings_mutex, the chat worker on queue_mutex (as for /reload)
+        // no run may start meanwhile: the scheduler and what an app starts
+        // wait on settings_mutex, the chat worker on queue_mutex (as for
+        // /reload)
         c.settings_mutex.lockUncancelable(c.io);
         defer c.settings_mutex.unlock(c.io);
         c.queue_mutex.lockUncancelable(c.io);
         defer c.queue_mutex.unlock(c.io);
-        if (c.busy.load(.acquire) or c.queue.items.len > 0 or c.bg_active.load(.acquire) > 0 or c.restarting.load(.acquire))
+        if (c.folderInUse())
             return "Not now: a run is going. Send /restore again when nothing is running.";
         const src = switch (try c.snapSource(a, fi.folder)) {
             .src => |x| x,
@@ -23899,7 +23916,7 @@ pub const Core = struct {
         defer c.settings_mutex.unlock(c.io);
         c.queue_mutex.lockUncancelable(c.io);
         defer c.queue_mutex.unlock(c.io);
-        if (c.busy.load(.acquire) or c.queue.items.len > 0 or c.bg_active.load(.acquire) > 0 or c.restarting.load(.acquire))
+        if (c.folderInUse())
             return "Not now: a run is going. Send /env rm again when nothing is running.";
         const dir = try std.fs.path.join(a, &.{ c.paths.env_dir, name });
         // a remote's folder holds its key and kept host key; a sandbox's
@@ -24851,6 +24868,7 @@ pub const Core = struct {
     fn appActThread(job: *AppJob) void {
         const c = job.core;
         defer _ = c.app_active.fetchSub(1, .acq_rel);
+        c.afterUndo();
         const ja = job.arena.allocator();
         var out_text: []const u8 = "";
         var refused = false;
@@ -24956,6 +24974,7 @@ pub const Core = struct {
     fn appRunThread(job: *AppJob) void {
         const c = job.core;
         defer _ = c.bg_active.fetchSub(1, .acq_rel);
+        c.afterUndo();
         const ja = job.arena.allocator();
         var out_text: []const u8 = "";
         var refused = false;
@@ -46085,6 +46104,63 @@ test "nothing_an_app_started_outlives_harness" {
         try expectHas(lt, "[harness stopped]");
         try expectHas(lt, "\"app_acts\":1,");
     }
+}
+
+/// An app's act that starts while an undo or a restore writes: `call` is
+/// made at its first bytes, and the undo goes on a moment later.
+const ActMeanwhile = struct {
+    var f: ?*Fix = null;
+    var began_then = false;
+    var body: []const u8 = "";
+
+    fn write(io: Io, out: Io.File, bytes: []const u8, at: u64) anyerror!void {
+        if (f) |fx| {
+            f = null;
+            const got = appCall(fx, "notes", .POST, "act", "", body);
+            if (got.status != .ok) return error.TestUnexpectedResult;
+            io.sleep(.fromMilliseconds(400), .awake) catch {};
+            const p = try std.fs.path.join(fx.e.arena.allocator(), &.{ fx.core.workspace, "notes", "began" });
+            began_then = exists(p);
+        }
+        try out.writePositionalAll(io, bytes, at);
+    }
+};
+
+test "undo_and_restore_wait_for_an_apps_command_as_for_a_run" {
+    if (builtin.os.tag == .windows) return;
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow shell *\n" });
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try runInNotes(&f, notes, 41, &.{.{ "a.md", "the run's" }});
+    const other = try std.fs.path.join(a, &.{ notes, "b.md" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = other, .data = "b" });
+    try expectHas(try f.core.command(a, "/snapshot notes"), "Snapshot 3 of notes");
+    // while one goes: refused, in a run's words
+    try installApp(&f, "notes", "[app]\nname = notes\nacts = shell\n", &.{.{ "index.html", "x" }});
+    const id = try jobId(&f, appCall(&f, "notes", .POST, "act", "", "{\"tool\":\"shell\",\"input\":{\"command\":\"echo x > going; sleep 30\"}}"));
+    var waited: u32 = 0;
+    while (!isIn(&f, f.core.workspace, "going") and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    try t.expectEqualStrings("Not now: a run is going. Send /undo again when nothing is running.", try f.core.command(a, "/undo 41"));
+    try t.expectEqualStrings("Not now: a run is going. Send /restore again when nothing is running.", try f.core.command(a, "/restore notes 1"));
+    try t.expect(isIn(&f, notes, "a.md"));
+    _ = try f.core.command(a, "/stop");
+    _ = try waitJob(&f, "notes", "act", id, "done");
+    // one that starts while a restore writes begins once that is over
+    try Io.Dir.cwd().deleteFile(t.io, other);
+    f.core.snaps.write_out = ActMeanwhile.write;
+    ActMeanwhile.body = "{\"tool\":\"shell\",\"input\":{\"command\":\"echo x > notes/began\"}}";
+    ActMeanwhile.began_then = false;
+    ActMeanwhile.f = &f;
+    try expectHas(try f.core.command(a, "/restore notes 3"), "Restored notes to 3: wrote b.md");
+    try t.expect(ActMeanwhile.f == null);
+    try t.expect(!ActMeanwhile.began_then);
+    waited = 0;
+    while (!isIn(&f, notes, "began") and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    try t.expect(isIn(&f, notes, "began"));
+    while (f.core.app_active.load(.acquire) > 0 and waited < 9000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
 }
 
 test "stop_counts_what_harness_asks_for_itself" {

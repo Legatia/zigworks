@@ -275,6 +275,8 @@ under `harness-vVERSION`.
   `/stop` ended it and said "Nothing was running.", as it did of a live
   session, a trigger's poll and a look for mail; it says that it stopped them
   now, and so does the Log.
+- `/undo` and `/restore` wait for an app's command as for a run ("Not now: a
+  run is going."). They went ahead while it was writing in the folder.
 - The Log has no error by the name the program has for it. "Not delivered ·
   why: TelegramRefused" is "why: it answers with an error", "RateLimited" is
   "it asked to wait", as under the answer on the desk; another one is in

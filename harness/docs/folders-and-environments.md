@@ -122,7 +122,7 @@ It is in notes, which keeps them, and only the whole folder goes back:
 without it would delete it: "Snapshot 1 of notes has no new.md. The newest that
 has it is 4, and only the whole folder goes back: /restore notes 4.", or "No
 snapshot of notes has new.md." A path that is neither there nor in a snapshot is
-told so ("There is no notse in the workspace, and no snapshot has it."). `/restore` is refused while a run is going, it takes a
+told so ("There is no notse in the workspace, and no snapshot has it."). `/restore` is refused while a run is going or an app does something, it takes a
 snapshot first, writes back each file that differs (whole beside its
 place, then moved into it, on Windows in place; never
 through a symbolic link, with the permission bits it had then), deletes files the snapshot doesn't have (those
@@ -234,7 +234,8 @@ Only files in the workspace are covered:
 databases reached through an MCP server or over the network keep what the
 run did to them.
 
-Undo is refused while a run is going, as `/restore` is, and once the run's
+Undo is refused while a run is going or an app does something, as `/restore`
+is, and what an app starts meanwhile begins once it is over; and once the run's
 snapshots were pruned ("Too old to undo: its snapshots were pruned."). A run
 without an "after" can't be undone, since what it changed isn't known: "Can't
 be undone: harness stopped before it kept what the run changed.", or "no
