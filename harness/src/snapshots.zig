@@ -2639,8 +2639,9 @@ pub const Store = struct {
             try made.roomForOne(arena);
             try in.createDir(s.io, name, .fromMode(open));
             // (one that can't be given its bits is not left there: the next
-            // try would take it for one that is there, and leave them)
-            errdefer in.deleteDir(s.io, name) catch {};
+            // try would take it for one that is there, and leave them. One
+            // that can't go either is named)
+            errdefer in.deleteDir(s.io, name) catch made.keepsBits(path);
             var dir = try s.stepInto(in, name, true);
             errdefer dir.close(s.io);
             const st = try dir.stat(s.io);
@@ -5544,6 +5545,40 @@ test "a_changed_file_in_a_folder_that_takes_no_new_file_is_put_back_all_the_same
     try t.expectEqual(0, no.undone.len);
     try t.expectEqualStrings("in use or not allowed", no.failed[0].why);
     try t.expectEqualStrings("2", try f.get("d/a.md"));
+}
+
+test "a_folder_made_again_that_gets_no_bits_and_can_t_go_is_named" {
+    if (!posix) return;
+    const Stuck = struct {
+        var vt: Io.VTable = undefined;
+
+        fn deleteDir(_: ?*anyopaque, _: Io.Dir, _: []const u8) Io.Dir.DeleteDirError!void {
+            return error.AccessDenied;
+        }
+        fn noBits(_: Io, _: Io.Dir, _: Bits) anyerror!void {
+            return error.InputOutput;
+        }
+    };
+    for ([_]bool{ false, true }) |restore| {
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        try f.put("d/a.md", "1");
+        try setMode(&f, "d", 0o777);
+        const before = try runSnap(&f, .before, 41, 0);
+        try f.tmp.dir.deleteTree(t.io, "src/d");
+        _ = try runSnap(&f, .after, 41, 0);
+        Stuck.vt = t.io.vtable.*;
+        Stuck.vt.dirDeleteDir = Stuck.deleteDir;
+        f.store.io = .{ .userdata = t.io.userdata, .vtable = &Stuck.vt };
+        f.store.set_dir_bits = Stuck.noBits;
+        const failed = if (restore) (try f.store.restore(a, f.source(), before.id, .{})).failed else (try f.store.undo(a, 41, f.root, null)).folders[0].failed;
+        try t.expectEqual(2, failed.len);
+        try t.expectEqualStrings("the disk answers with an error", failed[0].why);
+        try t.expectEqualStrings(if (restore) "d/" else "src/d/", failed[1].path);
+        try t.expectEqualStrings("its permission bits could not be set back", failed[1].why);
+    }
 }
 
 test "a_file_that_has_another_name_outside_leaves_that_one_as_it_is" {
