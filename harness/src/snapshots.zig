@@ -6475,6 +6475,38 @@ test "a_database_stays_whole_when_one_of_its_files_is_locked_or_its_copy_gone" {
     };
 }
 
+test "a_database_in_a_read_only_folder_goes_back_whole_or_stays_whole" {
+    if (!posix) return;
+    // (a file can be put back there, but none deleted)
+    for ([_]bool{ true, false }) |had_wal| for ([_]bool{ false, true }) |restore| {
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        try f.put("ro/app.db", "1");
+        if (had_wal) try f.put("ro/app.db-wal", "1 too");
+        const before = try runSnap(&f, .before, 41, 0);
+        try f.put("ro/app.db", "the run's");
+        try f.put("ro/app.db-wal", "the run's too");
+        _ = try runSnap(&f, .after, 41, 0);
+        try setMode(&f, "ro", 0o500);
+        defer setMode(&f, "ro", 0o700) catch {};
+        const gone, const failed = if (restore) x: {
+            const r = try f.store.restore(a, f.source(), before.id, .{});
+            break :x .{ r.written.len + r.deleted.len, r.failed };
+        } else x: {
+            const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+            break :x .{ u.undone.len, u.failed };
+        };
+        try t.expectEqual(0o500, try modeOf(&f, "ro"));
+        try t.expectEqualStrings(if (had_wal) "1" else "the run's", try f.get("ro/app.db"));
+        try t.expectEqualStrings(if (had_wal) "1 too" else "the run's too", try f.get("ro/app.db-wal"));
+        try t.expectEqual(@as(usize, if (had_wal) 2 else 0), gone);
+        try t.expectEqual(@as(usize, if (had_wal) 0 else 2), failed.len);
+        for (failed) |x| try t.expectEqualStrings(if (std.mem.endsWith(u8, x.path, "-wal")) "in use or not allowed" else "another file of its database can't go back; left as it is", x.why);
+    };
+}
+
 test "once_a_file_of_a_database_failed_the_rest_stays_and_the_way_back_has_all" {
     const Full = struct {
         fn write(io: Io, out: Io.File, bytes: []const u8, at: u64) anyerror!void {
