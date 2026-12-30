@@ -36667,6 +36667,28 @@ test "what_an_undone_run_had_made_does_not_come_back_with_a_later_run_s_undo" {
     try t.expectEqualStrings("a draft", try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ notes, "draft.md" }), a, .unlimited));
 }
 
+test "undo_leaves_what_the_snapshot_before_the_run_had_left_out_and_says_so" {
+    if (builtin.os.tag == .windows) return;
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const src = (try f.core.snapSource(a, "notes")).src;
+    const linked = try std.fs.path.join(a, &.{ notes, "linked" });
+    const elsewhere = try std.fs.path.join(a, &.{ f.home, "elsewhere" });
+    try Io.Dir.cwd().createDirPath(t.io, elsewhere);
+    try Io.Dir.cwd().symLink(t.io, elsewhere, linked, .{ .is_directory = true });
+    // a link when the run began; the run puts a folder with a file there
+    _ = try f.core.snaps.take(a, src, .{ .when = .before, .by = .{ .rid = 41, .conversation = "main" } });
+    try Io.Dir.cwd().deleteFile(t.io, linked);
+    try Io.Dir.cwd().createDirPath(t.io, linked);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ linked, "in.md" }), .data = "the run's" });
+    _ = try f.core.snaps.take(a, src, .{ .when = .after, .by = .{ .rid = 41, .conversation = "main" } });
+    for (0..2) |_| try t.expectEqualStrings("Nothing of run 41 was undone.\nLeft as it is: notes/linked/ (not in the snapshot taken before the run).", try f.core.command(a, "/undo 41"));
+    try t.expect(isIn(&f, linked, "in.md"));
+}
+
 test "what_was_made_again_after_an_undo_is_not_the_undone_run_s" {
     // the same words again in a file an undone run had made: by hand, then
     // changed by a run; by a run that stays, then removed by another; and a

@@ -209,6 +209,15 @@ under `harness-vVERSION`.
   symbolic link on the way (Linux, macOS). They looked first and then went by
   the path, so a command still running in the workspace could put a link in a
   folder's place in between.
+- A snapshot reads no file through a symbolic link either: it goes into each
+  folder from the one over it and reads each file from its folder. A command
+  still running there could put a link to a folder outside in a folder's
+  place while the snapshot was taken; the snapshot then kept the outside
+  files as the folder's, and Undo or `/restore` wrote them into it.
+- Undo no longer removes a file because the snapshot before the run had left
+  it out (a link then, a file it could not read or one over 100 MiB) and the
+  one after it has it: "Left as it is: notes/big.bin (not in the snapshot
+  taken before the run)."
 - Undo and `/restore` make a folder again that is gone, then put its files
   back. They put none back and said "Not put back: a.md (FileNotFound)." Where
   it can't be made: "the folder is gone and can't be made: not allowed".

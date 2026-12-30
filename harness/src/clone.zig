@@ -21,6 +21,43 @@ pub const platform: ?Fn = switch (builtin.os.tag) {
     else => null,
 };
 
+/// The same from a file that is open for reading (the snapshot store
+/// opens each file from its folder's handle, never by a path that could
+/// lead through a link): `dst`, made now, shares its blocks.
+pub const FromFn = *const fn (io: Io, src: Io.File, dst: []const u8) anyerror!bool;
+
+pub const platform_from: ?FromFn = switch (builtin.os.tag) {
+    .linux => linuxCloneFrom,
+    .windows => windowsCloneFrom,
+    .macos => macCloneFrom,
+    else => null,
+};
+
+/// fclonefileat: as `macClone`, of an open file.
+fn macCloneFrom(io: Io, src: Io.File, dst: []const u8) anyerror!bool {
+    if (builtin.os.tag != .macos) return false;
+    _ = io;
+    const c = std.c;
+    const d = try std.posix.toPosixPath(dst);
+    var st: c.Stat = undefined;
+    const rc = c.fstat(src.handle, &st);
+    if (rc != 0) return failed(std.posix.errno(rc));
+    if (st.flags & no_clone_flags != 0) return false;
+    const cl = fclonefileat(src.handle, c.AT.FDCWD, &d, 0);
+    if (cl != 0) {
+        const e = std.posix.errno(cl);
+        if (e == .OPNOTSUPP or e == .XDEV or @backingInt(e) == 102) return false;
+        return failed(e);
+    }
+    if (c.chmod(&d, 0o600) != 0) {
+        _ = c.unlink(&d);
+        return false;
+    }
+    return true;
+}
+
+extern "c" fn fclonefileat(src: c_int, dst_dir: c_int, dst: [*:0]const u8, flags: u32) c_int;
+
 /// clonefile: `dst`, made now, shares `src`'s blocks (APFS). A clone takes
 /// its source's mode and flags, so it is made the owner's alone, as a
 /// copied object is, and a file made unchangeable (chflags) is copied
@@ -72,9 +109,14 @@ fn failed(e: std.posix.E) anyerror {
 /// FICLONE: `dst`, made now, shares `src`'s extents.
 fn linuxClone(io: Io, src: []const u8, dst: []const u8) anyerror!bool {
     if (builtin.os.tag != .linux) return false;
-    const linux = std.os.linux;
     const s = try Io.Dir.cwd().openFile(io, src, .{});
     defer s.close(io);
+    return linuxCloneFrom(io, s, dst);
+}
+
+fn linuxCloneFrom(io: Io, s: Io.File, dst: []const u8) anyerror!bool {
+    if (builtin.os.tag != .linux) return false;
+    const linux = std.os.linux;
     const d = try Io.Dir.cwd().createFile(io, dst, .{ .exclusive = true });
     var cloned = false;
     defer {
@@ -97,10 +139,21 @@ fn linuxClone(io: Io, src: []const u8, dst: []const u8) anyerror!bool {
 fn windowsClone(io: Io, src: []const u8, dst: []const u8) anyerror!bool {
     if (builtin.os.tag != .windows) return false;
     var src_buf: [windows.PATH_MAX_WIDE + 8]u16 = undefined;
-    var dst_buf: [windows.PATH_MAX_WIDE + 8]u16 = undefined;
     const s = win.CreateFileW(try longPath(&src_buf, src), win.GENERIC_READ, win.FILE_SHARE_READ, null, win.OPEN_EXISTING, 0, null);
     if (s == windows.INVALID_HANDLE_VALUE) return error.FileNotFound;
     defer windows.CloseHandle(s);
+    return windowsCloneOf(io, s, dst);
+}
+
+fn windowsCloneFrom(io: Io, src: Io.File, dst: []const u8) anyerror!bool {
+    if (builtin.os.tag != .windows) return false;
+    return windowsCloneOf(io, src.handle, dst);
+}
+
+/// `s`: the source, open for reading.
+fn windowsCloneOf(io: Io, s: windows.HANDLE, dst: []const u8) anyerror!bool {
+    if (builtin.os.tag != .windows) return false;
+    var dst_buf: [windows.PATH_MAX_WIDE + 8]u16 = undefined;
     var flags: u32 = 0;
     if (!win.GetVolumeInformationByHandleW(s, null, 0, null, null, &flags, null, 0).toBool()) return false;
     if (flags & win.FILE_SUPPORTS_BLOCK_REFCOUNTING == 0) return false;
@@ -228,6 +281,16 @@ test "a_clone_is_whole_where_the_file_system_can_and_nothing_where_it_cannot" {
     } else {
         // the store copies then: no half file in the way
         try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "dst.bin", .{}));
+    }
+    // from an open file the same
+    if (platform_from) |from| {
+        var open = try tmp.dir.openFile(t.io, "src.bin", .{});
+        defer open.close(t.io);
+        const of = try std.fs.path.join(a, &.{ root, "of.bin" });
+        if (try from(t.io, open, of)) {
+            try t.expectEqualSlices(u8, content, try tmp.dir.readFileAlloc(t.io, "of.bin", a, .unlimited));
+            if (builtin.os.tag == .macos) try t.expectEqual(@as(u32, 0o600), (try tmp.dir.statFile(t.io, "of.bin", .{})).permissions.toMode() & 0o7777);
+        } else try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "of.bin", .{}));
     }
     // a file that is there already is never overwritten
     try tmp.dir.writeFile(t.io, .{ .sub_path = "taken.bin", .data = "mine" });

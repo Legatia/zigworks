@@ -34,17 +34,18 @@ const beside_prefix = ".harness-tmp-";
 const folder_why = "dir ";
 const has_exec = Io.File.Permissions.has_executable_bit;
 
-/// Makes `dst`, a new file, share `src`'s blocks where the file system can
-/// (`clonefile` on APFS, `FICLONE` on btrfs and XFS, block cloning on ReFS
-/// and Dev Drives); false where it can't, and then the store copies. The
-/// store hashes what `dst` holds and names the object by that, so a helper
-/// never hashes.
-pub const CloneFn = *const fn (io: Io, src: []const u8, dst: []const u8) anyerror!bool;
+/// Makes `dst`, a new file, share the blocks of `src`, a file open for
+/// reading, where the file system can (`fclonefileat` on APFS, `FICLONE`
+/// on btrfs and XFS, block cloning on ReFS and Dev Drives); false where it
+/// can't, and then the store copies. The store hashes what `dst` holds and
+/// names the object by that, so a helper never hashes. (By the open file,
+/// never by its path: a path could lead through a link.)
+pub const CloneFn = *const fn (io: Io, src: Io.File, dst: []const u8) anyerror!bool;
 
 /// This platform's clone helper, where one is built (clone.zig: FICLONE on
-/// Linux, block cloning on Windows, clonefile on macOS); null: every
+/// Linux, block cloning on Windows, fclonefileat on macOS); null: every
 /// object is copied.
-pub const platform_clone: ?CloneFn = @import("clone.zig").platform;
+pub const platform_clone: ?CloneFn = @import("clone.zig").platform_from;
 
 /// A `skip` pattern of the section for `folder` (inside the workspace):
 /// it matches an entry in that folder by its name or by its path from it.
@@ -416,6 +417,10 @@ pub const Store = struct {
     /// Writes the next bytes of a file that is put back (a test's own
     /// stands in for a full disk).
     write_out: *const fn (Io, Io.File, []const u8) anyerror!void = writeOut,
+    /// Called while a snapshot is taken, with a folder's path before it is
+    /// gone into and a file's before it is read (a test's own stands in for
+    /// something else at work in the folder meanwhile).
+    take_hook: ?*const fn (rel: []const u8) void = null,
     /// `[limits] snapshot_mb`: the objects all snapshots name, at most.
     total_mb: u32 = 5120,
     /// A folder with more files, or more bytes, gets no snapshot.
@@ -450,7 +455,18 @@ pub const Store = struct {
         const fdir = try s.folderDir(arena, src.name);
         const known = try s.ids(arena, fdir);
         const prev: ?Snap = if (known.len > 0) s.load(arena, fdir, known[known.len - 1]) catch null else null;
-        var found = try s.walk(arena, src);
+        // open, from the workspace down and through no link: all that is
+        // looked at and read for the snapshot is reached from this handle
+        const top: ?Io.Dir = s.openRoot(arena, src.name, src.path, null) catch |e| switch (@as(anyerror, e)) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // (a link over it, and nothing where it leads: nothing to read)
+            error.LinkOnTheWay => if (isGone(s.io, src.path)) null else return error.LinkOnTheWay,
+            // not there, or a file is where it or a folder over it should be
+            error.FileNotFound, error.NotAFolder, error.NotDir => null,
+            else => return e,
+        };
+        defer if (top) |d| d.close(s.io);
+        var found: Found = if (top) |d| try s.walk(arena, src, d) else .{ .missing = true };
         if (found.missing and opts.must_exist) return error.NoSuchFolder;
         if (found.refused) |why| {
             try s.setRefused(src.name, why);
@@ -466,6 +482,8 @@ pub const Store = struct {
         var files: std.ArrayList(File) = .empty;
         var bytes: u64 = 0;
         var changed: usize = 0;
+        var reading: Reading = .{};
+        defer reading.close(s.io);
         for (found.files.items) |ff| {
             const old = before.get(ff.path);
             if (old) |pf| if (pf.size == ff.size and pf.mtime == ff.mtime and ff.mtime < window and s.hasObject(arena, pf.sha)) {
@@ -473,8 +491,7 @@ pub const Store = struct {
                 if (!sameBits(pf.mode, pf.exec, ff.mode, ff.exec)) changed += 1;
                 continue;
             };
-            const abs = try std.fs.path.join(arena, &.{ src.path, try native(arena, ff.path) });
-            const stored = s.storeObject(arena, abs) catch |e| switch (e) {
+            const stored = s.storeAt(arena, top.?, &reading, ff.path) catch |e| switch (@as(anyerror, e)) {
                 error.OutOfMemory, error.NoSpaceLeft, error.DiskQuota => return e,
                 // gone or unreadable since the walk: not kept, and named
                 else => {
@@ -794,9 +811,21 @@ pub const Store = struct {
         for (b.files) |x| try was.put(arena, x.path, x);
         var is: std.StringHashMapUnmanaged(File) = .empty;
         for (af.files) |x| try is.put(arena, x.path, x);
+        // What the "before" had left out (a link then, a file it could not
+        // read, one over the size) is in the "after" as if the run had made
+        // it. What the run did there isn't known: it stays, and is named.
+        const out_before = try mapsOf(arena, &.{}, b.skipped);
+        var kept: KeptNames = .empty;
         // each changed file, or a database with its side files, is one group
         var keys: std.StringArrayHashMapUnmanaged(void) = .empty;
-        for ([_][]const []const u8{ ch.added, ch.changed, ch.removed }) |paths| for (paths) |p| try keys.put(arena, groupKey(p, &was, &is), {});
+        for ([_][]const []const u8{ ch.added, ch.changed, ch.removed }) |paths| for (paths) |p| {
+            if (!was.contains(p)) if (out_before.out(p)) |at| {
+                const shown = try shownPath(arena, base, at);
+                try keptAdd(arena, &kept, if (at.len < p.len) try std.fmt.allocPrint(arena, "{s}/", .{shown}) else shown, "not in the snapshot taken before the run");
+                continue;
+            };
+            try keys.put(arena, groupKey(p, &was, &is), {});
+        };
         var cur: Looks = .{};
         const Write = struct { key: []const u8, path: []const u8, from: ?File };
         var writes: std.ArrayList(Write) = .empty;
@@ -870,6 +899,7 @@ pub const Store = struct {
             }
         }.lt);
         res.links = links.items;
+        res.kept = try keptList(arena, &kept);
         if (writes.items.len == 0) return res;
         const n_left = left.items.len;
         // snapshotted first, so a restore of it takes the undo back
@@ -886,7 +916,6 @@ pub const Store = struct {
         // restore of it could not bring it back
         const now = try s.load(arena, try s.folderDir(arena, name), first.id);
         const safe = try mapsOf(arena, now.files, now.skipped);
-        var kept: KeptNames = .empty;
         var stay: std.StringHashMapUnmanaged(void) = .empty;
         for (writes.items) |w| {
             // (one the run took away isn't there: a look may find another,
@@ -1076,10 +1105,14 @@ pub const Store = struct {
         };
         const root = src.path;
         if (isLink(s.io, root)) return error.LinkOnTheWay;
-        const found = s.walk(arena, src) catch |e| switch (e) {
-            error.OutOfMemory => return e,
+        const top: ?Io.Dir = s.openRoot(arena, src.name, root, null) catch |e| switch (@as(anyerror, e)) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.LinkOnTheWay => return error.LinkOnTheWay,
+            error.FileNotFound, error.NotAFolder, error.NotDir => null,
             else => return .missing,
         };
+        defer if (top) |d| d.close(s.io);
+        const found: Found = if (top) |d| try s.walk(arena, src, d) else .{ .missing = true };
         // (a folder that wasn't there then either is as it was)
         if (found.missing and b.files.len + b.skipped.len > 0) return .missing;
         if (found.refused != null) return error.TooBig;
@@ -1778,10 +1811,43 @@ pub const Store = struct {
 
     const Stored = struct { sha: [64]u8, size: u64, new_bytes: u64 };
 
-    /// Stores the file at `abs` as an object: cloned where the file system
+    /// The folder the file read last for a snapshot is in, kept open for
+    /// the next (files come folder by folder).
+    const Reading = struct {
+        dir: []const u8 = "",
+        held: ?Held = null,
+
+        fn close(r: *Reading, io: Io) void {
+            if (r.held) |h| h.close(io);
+            r.held = null;
+        }
+    };
+
+    /// Stores the file `rel` of the kept folder open as `top` as an object.
+    /// It is opened from its folder's handle as what it is, and that folder
+    /// is reached from `top` through no symbolic link (`openDown`): what is
+    /// swapped for a link while the snapshot is taken is not read.
+    fn storeAt(s: *Store, arena: std.mem.Allocator, top: Io.Dir, reading: *Reading, rel: []const u8) !Stored {
+        if (s.take_hook) |hook| hook(rel);
+        const dir = std.fs.path.dirnamePosix(rel) orelse "";
+        if (reading.held == null or !std.mem.eql(u8, reading.dir, dir)) {
+            reading.close(s.io);
+            reading.held = try s.openDown(arena, top, dir, null);
+            reading.dir = dir;
+        }
+        const name = std.fs.path.basenamePosix(rel);
+        // (Windows opens what a link leads to: a look first, as for a folder)
+        if (builtin.os.tag == .windows and s.linkAt(reading.held.?.dir, name)) return error.LinkOnTheWay;
+        var in = try reading.held.?.dir.openFile(s.io, name, .{ .follow_symlinks = false, .allow_directory = false });
+        defer in.close(s.io);
+        if ((try in.stat(s.io)).kind != .file) return error.NotAFile;
+        return s.storeObject(arena, in);
+    }
+
+    /// Stores the open file `in` as an object: cloned where the file system
     /// can, then hashed from the clone; else copied while hashing what is
     /// copied. Either way the name is the hash of what was stored.
-    fn storeObject(s: *Store, arena: std.mem.Allocator, abs: []const u8) !Stored {
+    fn storeObject(s: *Store, arena: std.mem.Allocator, in: Io.File) !Stored {
         const objects = try std.fs.path.join(arena, &.{ s.dir, "objects" });
         try Io.Dir.cwd().createDirPath(s.io, objects);
         var rnd: [8]u8 = undefined;
@@ -1789,8 +1855,8 @@ pub const Store = struct {
         const tmp = try std.fmt.allocPrint(arena, "{s}{c}.tmp-{s}", .{ objects, std.fs.path.sep, &std.fmt.bytesToHex(rnd, .lower) });
         var kept = false;
         defer if (!kept) Io.Dir.cwd().deleteFile(s.io, tmp) catch {};
-        const cloned = if (s.clone) |c| c(s.io, abs, tmp) catch false else false;
-        const h = if (cloned) try hashFile(s.io, tmp) else try copyHashing(s.io, abs, tmp);
+        const cloned = if (s.clone) |c| c(s.io, in, tmp) catch false else false;
+        const h = if (cloned) try hashFile(s.io, tmp) else try copyHashing(s.io, in, tmp);
         const dst = try s.objectPath(arena, h.sha);
         if (s.hasObject(arena, h.sha)) return .{ .sha = h.sha, .size = h.size, .new_bytes = 0 };
         try Io.Dir.cwd().createDirPath(s.io, std.fs.path.dirname(dst).?);
@@ -2090,70 +2156,80 @@ pub const Store = struct {
     };
     const FoundFile = struct { path: []const u8, size: u64, mtime: i128, exec: bool, mode: ?Bits };
 
-    /// The files a snapshot of `src` keeps, and those it names as skipped;
-    /// links are never followed.
-    fn walk(s: *Store, arena: std.mem.Allocator, src: Source) !Found {
+    /// The files a snapshot of `src`, open as `top`, keeps, and those it
+    /// names as skipped. Links are never followed: every folder is opened
+    /// from its parent's handle as what it is (`stepInto`), so one that is
+    /// a link by then (something else at work there) is named as a link and
+    /// not gone into.
+    fn walk(s: *Store, arena: std.mem.Allocator, src: Source, top: Io.Dir) !Found {
         var found: Found = .{};
-        var root = Io.Dir.cwd().openDir(s.io, src.path, .{ .iterate = true }) catch |e| switch (e) {
-            error.FileNotFound, error.NotDir => {
-                found.missing = true;
-                return found;
-            },
-            else => return e,
-        };
-        defer root.close(s.io);
-        if (root.stat(s.io)) |st| found.mode = bitsOf(st) else |_| {}
-        var w = try root.walkSelectively(arena);
-        defer w.deinit();
+        if (top.stat(s.io)) |st| found.mode = bitsOf(st) else |_| {}
         var total: u64 = 0;
+        try s.walkIn(arena, src, top, "", &found, &total);
+        return found;
+    }
+
+    /// `walk`, of the open folder `dir` (`rel` in the kept folder; "": it)
+    /// and the folders in it.
+    fn walkIn(s: *Store, arena: std.mem.Allocator, src: Source, dir: Io.Dir, rel: []const u8, found: *Found, total: *u64) !void {
+        var it = dir.iterate();
         while (true) {
-            const entry = (w.next(s.io) catch |e| switch (e) {
-                error.OutOfMemory => return e,
-                // a folder that can't be read: its entries are not kept
-                else => continue,
-            }) orelse break;
-            const rel = try relOf(arena, entry.path);
-            const kind = if (entry.kind != .unknown) entry.kind else (entry.dir.statFile(s.io, entry.basename, .{ .follow_symlinks = false }) catch continue).kind;
+            // (a folder that can't be read on: its other entries are not kept)
+            const entry = (it.next(s.io) catch return) orelse return;
+            const path = if (rel.len == 0) try arena.dupe(u8, entry.name) else try std.fmt.allocPrint(arena, "{s}/{s}", .{ rel, entry.name });
+            const name = std.fs.path.basenamePosix(path);
+            const kind = if (entry.kind != .unknown) entry.kind else (dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch continue).kind;
             switch (kind) {
                 .directory => {
-                    if (std.mem.eql(u8, entry.basename, ".git")) {
-                        try found.skipped.append(arena, .{ .path = rel, .why = "git" });
-                    } else if (try skippedBy(arena, src, rel, entry.basename)) {
-                        try found.skipped.append(arena, .{ .path = rel, .why = "skip" });
-                    } else if (w.enter(s.io, entry)) |_| {
-                        if (has_exec) if (entry.dir.statFile(s.io, entry.basename, .{ .follow_symlinks = false })) |st| {
-                            if (st.kind == .directory) try found.folders.append(arena, .{ .path = rel, .mode = bitsOf(st).? });
-                        } else |_| {};
-                    } else |_| try found.skipped.append(arena, .{ .path = rel, .why = "unreadable" });
-                },
-                .sym_link => try found.skipped.append(arena, .{ .path = rel, .why = "link" }),
-                .file => {
-                    if (try skippedBy(arena, src, rel, entry.basename)) {
-                        try found.skipped.append(arena, .{ .path = rel, .why = "skip" });
+                    if (std.mem.eql(u8, name, ".git")) {
+                        try found.skipped.append(arena, .{ .path = path, .why = "git" });
                         continue;
                     }
-                    const st = entry.dir.statFile(s.io, entry.basename, .{ .follow_symlinks = false }) catch continue;
+                    if (try skippedBy(arena, src, path, name)) {
+                        try found.skipped.append(arena, .{ .path = path, .why = "skip" });
+                        continue;
+                    }
+                    if (s.take_hook) |hook| hook(path);
+                    var sub = s.stepInto(dir, name, true) catch |e| {
+                        const err: anyerror = e;
+                        if (err == error.OutOfMemory) return error.OutOfMemory;
+                        try found.skipped.append(arena, .{ .path = path, .why = if (err == error.LinkOnTheWay) "link" else "unreadable" });
+                        continue;
+                    };
+                    defer sub.close(s.io);
+                    if (has_exec) if (sub.stat(s.io)) |st| {
+                        try found.folders.append(arena, .{ .path = path, .mode = bitsOf(st).? });
+                    } else |_| {};
+                    try s.walkIn(arena, src, sub, path, found, total);
+                    if (found.refused != null) return;
+                },
+                .sym_link => try found.skipped.append(arena, .{ .path = path, .why = "link" }),
+                .file => {
+                    if (try skippedBy(arena, src, path, name)) {
+                        try found.skipped.append(arena, .{ .path = path, .why = "skip" });
+                        continue;
+                    }
+                    const st = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch continue;
                     if (st.kind != .file) continue;
                     if (st.size > s.max_file) {
-                        try found.skipped.append(arena, .{ .path = rel, .why = "big" });
+                        try found.skipped.append(arena, .{ .path = path, .why = "big" });
                         continue;
                     }
-                    total += st.size;
+                    total.* += st.size;
                     const exec = if (has_exec) st.permissions.toMode() & 0o111 != 0 else false;
-                    try found.files.append(arena, .{ .path = rel, .size = st.size, .mtime = st.mtime.nanoseconds, .exec = exec, .mode = bitsOf(st) });
+                    try found.files.append(arena, .{ .path = path, .size = st.size, .mtime = st.mtime.nanoseconds, .exec = exec, .mode = bitsOf(st) });
                     if (found.files.items.len > s.max_files) {
                         found.refused = try std.fmt.allocPrint(arena, "over {d} files", .{s.max_files});
-                        return found;
+                        return;
                     }
-                    if (total > s.max_bytes) {
+                    if (total.* > s.max_bytes) {
                         found.refused = if (s.max_bytes % (1 << 20) == 0) try std.fmt.allocPrint(arena, "over {d} MiB", .{s.max_bytes >> 20}) else try std.fmt.allocPrint(arena, "over {d} bytes", .{s.max_bytes});
-                        return found;
+                        return;
                     }
                 },
-                else => try found.skipped.append(arena, .{ .path = rel, .why = "other" }),
+                else => try found.skipped.append(arena, .{ .path = path, .why = "other" }),
             }
         }
-        return found;
     }
 };
 
@@ -2533,11 +2609,8 @@ fn hashFile(io: Io, path: []const u8) !Hashed {
     return .{ .sha = std.fmt.bytesToHex(h.finalResult(), .lower), .size = size };
 }
 
-/// Copies `src` to the new file `dst`, hashing what it copies.
-fn copyHashing(io: Io, src: []const u8, dst: []const u8) !Hashed {
-    var in = try Io.Dir.cwd().openFile(io, src, .{ .follow_symlinks = false, .allow_directory = false });
-    defer in.close(io);
-    if ((try in.stat(io)).kind != .file) return error.NotAFile;
+/// Copies the open file `in` to the new file `dst`, hashing what it copies.
+fn copyHashing(io: Io, in: Io.File, dst: []const u8) !Hashed {
     var out = try Io.Dir.cwd().createFile(io, dst, .{ .truncate = true, .permissions = util.private_file });
     defer out.close(io);
     var h = Sha256.init(.{});
@@ -3129,14 +3202,14 @@ test "a_folder_that_is_a_symbolic_link_is_neither_snapshotted_nor_restored" {
 var clones: std.atomic.Value(u32) = .init(0);
 
 /// A stand-in clone helper: copies, and counts.
-fn cloneCopy(io: Io, src: []const u8, dst: []const u8) anyerror!bool {
+fn cloneCopy(io: Io, src: Io.File, dst: []const u8) anyerror!bool {
     _ = clones.fetchAdd(1, .monotonic);
-    try Io.Dir.cwd().copyFile(src, Io.Dir.cwd(), dst, io, .{});
+    _ = try copyHashing(io, src, dst);
     return true;
 }
 
 /// A file system that can't clone.
-fn cloneNever(io: Io, src: []const u8, dst: []const u8) anyerror!bool {
+fn cloneNever(io: Io, src: Io.File, dst: []const u8) anyerror!bool {
     _ = io;
     _ = src;
     _ = dst;
@@ -3766,6 +3839,124 @@ test "a_folder_swapped_for_a_link_while_files_go_back_changes_nothing_outside" {
             try t.expectEqual(0o755, try modeOf(&f, "ro"));
         }
         try setMode(&f, "ro-moved", 0o700);
+    }
+}
+
+/// Something else at work in the folder while a snapshot is taken: when
+/// the take comes to `at` (a folder it is about to go into, or a file it
+/// is about to read), `src/zsub` is moved away and a link to `outside`
+/// stands in its place.
+const Flipped = struct {
+    var dir: ?Io.Dir = null;
+    var at: []const u8 = "";
+
+    fn hook(rel: []const u8) void {
+        const d = dir orelse return;
+        if (!std.mem.eql(u8, rel, at)) return;
+        dir = null;
+        Io.Dir.rename(d, "src/zsub", d, "src/zsub-moved", t.io) catch return;
+        d.symLink(t.io, "../outside", "src/zsub", .{ .is_directory = true }) catch {};
+    }
+};
+
+test "a_snapshot_reads_nothing_through_a_link_put_in_a_folder_s_place_while_it_is_taken" {
+    if (!posix) return;
+    // the link comes just before the folder is gone into; or after its
+    // files were seen, before one of them is read (the last form: before
+    // the first of them is, so the folder is not open yet)
+    for ([_]struct { []const u8, bool }{ .{ "zsub", false }, .{ "zsub/secret", false }, .{ "zsub/secret", true } }) |form| {
+        const at, const alone = form;
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        try f.put("a.md", "x");
+        if (!alone) try f.put("zsub/in.md", "inside");
+        try f.put("zsub/secret", "a secret of the folder's own");
+        try f.tmp.dir.createDirPath(t.io, "outside");
+        try f.tmp.dir.writeFile(t.io, .{ .sub_path = "outside/secret", .data = "the owner's key" });
+        try f.tmp.dir.writeFile(t.io, .{ .sub_path = "outside/in.md", .data = "outside" });
+        f.store.take_hook = Flipped.hook;
+        Flipped.dir = f.tmp.dir;
+        Flipped.at = at;
+        // a run's "before", taken while the folder is swapped
+        const before = try runSnap(&f, .before, 41, 0);
+        try t.expect(Flipped.dir == null);
+        f.store.take_hook = null;
+        errdefer std.debug.print("swapped at {s}:\n{s}\n", .{ at, f.snapText("src", before.id) catch "" });
+        // nothing of the folder outside is in the store, under any name
+        const outside = try keptAt(&f, "the owner's key");
+        try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, outside, .{}));
+        try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try keptAt(&f, "outside"), .{}));
+        // the snapshot says that a link is there; or it has the file as the
+        // folder itself has it (read by the folder's handle, opened before it
+        // was moved away), or says that it could not read it
+        const text = try f.snapText("src", before.id);
+        const own = std.mem.indexOf(u8, text, "\tzsub/secret\t") != null;
+        if (alone) try t.expect(!own);
+        if (std.mem.eql(u8, at, "zsub")) {
+            try expectHas(text, "\n-\tlink\tzsub\n");
+            try t.expect(std.mem.indexOf(u8, text, "\tzsub/") == null);
+        } else if (own) {
+            _ = try Io.Dir.cwd().statFile(t.io, try keptAt(&f, "a secret of the folder's own"), .{});
+            try expectHas(text, "\t28\t-\t");
+        } else try expectHas(text, "\n-\tunreadable\tzsub/secret\n");
+        // the run goes on with the folder as it was, and removes the secret;
+        // its undo puts back what the folder had, never what was outside
+        try f.tmp.dir.deleteFile(t.io, "src/zsub");
+        try Io.Dir.rename(f.tmp.dir, "src/zsub-moved", f.tmp.dir, "src/zsub", t.io);
+        try f.tmp.dir.deleteFile(t.io, "src/zsub/secret");
+        try f.put("a.md", "y");
+        _ = try runSnap(&f, .after, 41, 0);
+        const u = try f.store.undo(a, 41, f.root, null);
+        try t.expectEqual(0, u.folders[0].removed.len);
+        if (own) {
+            try expectNames(&.{ "src/a.md", "src/zsub/secret" }, u.folders[0].undone);
+            try t.expectEqualStrings("a secret of the folder's own", try f.get("zsub/secret"));
+        } else {
+            try expectNames(&.{"src/a.md"}, u.folders[0].undone);
+            try t.expect(f.gone("src/zsub/secret"));
+        }
+        // (what the "before" could not look at is not taken for the run's)
+        if (!alone) try t.expectEqualStrings("inside", try f.get("zsub/in.md"));
+        try t.expectEqualStrings("the owner's key", try f.tmp.dir.readFileAlloc(t.io, "outside/secret", a, .unlimited));
+        // and a restore of that snapshot writes nothing from out there either
+        _ = try f.store.restore(a, f.source(), before.id, .{});
+        try t.expect(f.gone("src/zsub/secret") or !std.mem.eql(u8, "the owner's key", try f.get("zsub/secret")));
+    }
+}
+
+test "what_the_snapshot_before_a_run_had_left_out_is_not_the_run_s_to_take_back" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    f.store.max_file = 10;
+    try f.put("a.md", "1");
+    try f.put("big.bin", "more than ten bytes of the owner's");
+    try f.tmp.dir.createDirPath(t.io, "elsewhere");
+    try f.tmp.dir.symLink(t.io, "../elsewhere", "src/linked", .{ .is_directory = true });
+    _ = try runSnap(&f, .before, 41, 0);
+    // the run makes the big file a small one, puts a folder with a file in
+    // the link's place, and changes a.md
+    try f.put("big.bin", "small");
+    try f.tmp.dir.deleteFile(t.io, "src/linked");
+    try f.put("linked/in.md", "the run's");
+    try f.put("a.md", "2");
+    _ = try runSnap(&f, .after, 41, 0);
+    for (0..2) |n| {
+        const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+        // only what the "before" had is put back; the rest stays, and is named
+        if (n == 0) try expectNames(&.{"src/a.md"}, u.undone) else try t.expectEqual(0, u.undone.len);
+        try t.expectEqual(0, u.removed.len + u.left.len + u.failed.len);
+        try t.expectEqual(2, u.kept.len);
+        try t.expectEqualStrings("src/big.bin", u.kept[0].path);
+        try t.expectEqualStrings("src/linked/", u.kept[1].path);
+        for (u.kept) |k| try t.expectEqualStrings("not in the snapshot taken before the run", k.why);
+        try t.expectEqualStrings("small", try f.get("big.bin"));
+        try t.expectEqualStrings("the run's", try f.get("linked/in.md"));
+        try t.expectEqualStrings("1", try f.get("a.md"));
     }
 }
 

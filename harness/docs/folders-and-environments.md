@@ -193,7 +193,12 @@ the run ("Left as it is: notes/cache/ (left out by skip now)."), and nothing is
 written through a symbolic link. Undo and `/restore` reach what they write,
 delete or change the mode of from the folder itself, one folder at a time, so
 a link that a command still running puts in a folder's place meanwhile is not
-followed either (Linux and macOS; on Windows they look first, then open). A link the run put in a file's place is named
+followed either (Linux and macOS; on Windows they look first, then open).
+A snapshot is taken the same way: it reads no file through a link, and a
+folder that is a link by the time the snapshot comes to it is named as one and
+not gone into. What the snapshot before a run had left out (a link then, a
+file it could not read or one over 100 MiB) is not the run's to take back:
+"Left as it is: notes/linked/ (not in the snapshot taken before the run)." A link the run put in a file's place is named
 with the way back: "notes/e is a link now; not undone. /restore notes 8 puts
 the whole folder back as it was before the run.", and what goes back with it.
 Only files in the workspace are covered:
