@@ -107,7 +107,8 @@ pub fn mayGo(a: std.mem.Allocator, io: Io, dir: Io.Dir, name: []const u8, goes: 
         .linux => {
             var st: linux.Statx = undefined;
             const rc = linux.statx(dir.handle, try a.dupeSentinel(u8, name, 0), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true }, &st);
-            if (linux.errno(rc) == .SUCCESS and (st.attributes.IMMUTABLE or st.attributes.APPEND)) return error.AccessDenied;
+            // STATX_ATTR_IMMUTABLE, STATX_ATTR_APPEND (std has both one bit off)
+            if (linux.errno(rc) == .SUCCESS and @as(u64, @bitCast(st.attributes)) & (0x10 | 0x20) != 0) return error.AccessDenied;
         },
         .windows => {
             const h = try win.hold(io, dir.handle, try std.unicode.wtf8ToWtf16LeAlloc(a, name), win.DELETE | win.look);
