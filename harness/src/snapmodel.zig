@@ -50,6 +50,13 @@ const disk = struct {
     var fired = false;
     /// What acts before call `n`, and whether it did.
     var other: ?*const fn (n: usize) bool = null;
+    /// How the stand-in for Windows' call that replaces a file ends, by turns.
+    var ends: []const End = &.{.done};
+    var n_ends: usize = 0;
+    /// The next move back of an old file, or its deletion, is refused.
+    var stuck = false;
+    /// A new file can't be given the group of the old one.
+    var no_group = false;
     /// The call it acted before.
     var met_buf: [256]u8 = undefined;
     var met: []const u8 = "";
@@ -170,6 +177,7 @@ const disk = struct {
     }
     fn deleteFile(u: ?*anyopaque, d: Io.Dir, p: []const u8) Io.Dir.DeleteFileError!void {
         change("unlink", p) catch |e| return as(Io.Dir.DeleteFileError, e);
+        if (isAside(p) and wasStuck()) return error.AccessDenied;
         return base.vtable.dirDeleteFile(u, d, p);
     }
     fn deleteDir(u: ?*anyopaque, d: Io.Dir, p: []const u8) Io.Dir.DeleteDirError!void {
@@ -182,6 +190,7 @@ const disk = struct {
     }
     fn renamePreserve(u: ?*anyopaque, a: Io.Dir, from: []const u8, b: Io.Dir, to: []const u8) Io.Dir.RenamePreserveError!void {
         change("rename", to) catch |e| return as(Io.Dir.RenamePreserveError, e);
+        if (isAside(from) and wasStuck()) return error.AccessDenied;
         return base.vtable.dirRenamePreserve(u, a, from, b, to);
     }
     fn dirSetPermissions(u: ?*anyopaque, d: Io.Dir, m: Io.Dir.Permissions) Io.Dir.SetPermissionsError!void {
@@ -251,7 +260,33 @@ const disk = struct {
 
     fn carry(gpa: Allocator, i: Io, from: Io.File, to: Io.File) anyerror!bool {
         change("carry", "") catch return error.NotAsItWas;
-        return fileattrs.carry(gpa, i, from, to);
+        return try fileattrs.carry(gpa, i, from, to) and !no_group;
+    }
+    /// (a folder that isn't harness's to change)
+    fn notOurs(_: Io, _: Io.Dir, _: u16) anyerror!void {
+        return error.AccessDenied;
+    }
+    fn replace(_: Allocator, _: Io, dir: Io.Dir, tmp: []const u8, name: []const u8, aside: []const u8) anyerror!void {
+        change("replace", name) catch |e| return if (e == error.Dead) error.Unexpected else error.AccessDenied;
+        defer n_ends += 1;
+        switch (ends[n_ends % ends.len]) {
+            .done, .held => |x| {
+                try Io.Dir.rename(dir, name, dir, aside, base);
+                try Io.Dir.rename(dir, tmp, dir, name, base);
+                stuck = x == .held;
+            },
+            .refused => return fileattrs.replaceError(1175),
+            .kept => return fileattrs.replaceError(1176),
+            .moved, .lost => |x| {
+                try Io.Dir.rename(dir, name, dir, aside, base);
+                stuck = x == .lost;
+                return fileattrs.replaceError(1177);
+            },
+        }
+    }
+    fn wasStuck() bool {
+        defer stuck = false;
+        return stuck;
     }
     fn cloneFrom(i: Io, src: Io.File, dst: []const u8) anyerror!bool {
         change("clone", dst) catch |e| return if (e == error.Dead) error.Unexpected else false;
@@ -259,8 +294,27 @@ const disk = struct {
     }
 };
 
+/// How a call to replace a file ends: as asked; so, but the old file can't
+/// be deleted; 1175; 1176; 1177; 1177 and the old file can't go back.
+const End = enum { done, held, refused, kept, moved, lost };
+
 fn isTemp(p: []const u8) bool {
-    return std.mem.indexOf(u8, p, ".harness-tmp-") != null;
+    return std.mem.indexOf(u8, p, ".harness-tmp-") != null or isAside(p);
+}
+
+/// The file that stood in a place, beside it.
+fn isAside(p: []const u8) bool {
+    return std.mem.startsWith(u8, std.fs.path.basename(p), ".harness-old-");
+}
+
+/// Whether anything of `s` has the place that the old file `aside` is of.
+fn placeTaken(s: *const Tree, aside: []const u8) bool {
+    const at = std.fs.path.dirname(aside) orelse "";
+    for (s.keys()) |p| {
+        if (isTemp(p) or p.len == 0 or !std.mem.eql(u8, std.fs.path.dirname(p) orelse "", at)) continue;
+        if (std.mem.eql(u8, snapshots.folderKey(std.fs.path.basename(p))[0..8], std.fs.path.basename(aside)[13..21])) return true;
+    }
+    return false;
 }
 
 fn shaOf(data: []const u8) [64]u8 {
@@ -299,7 +353,21 @@ const Snap = struct {
 
 /// `pause`: the seconds between two steps. (A file written less than 2 s
 /// before a look is read again; an older one is told by its size and time.)
-const Opts = struct { keep: u32 = 50, pause: i96 = 0, max_file: u64 = 64 };
+/// `way`: what the store can do there. `caps`: the names differ in their
+/// capitals only; where the volume takes those for one, so does the model.
+/// (The store doesn't: `d/b` gone and `d/B` made since are two to it. So of
+/// those the model asks that nothing is lost, not that each is named.)
+const Opts = struct { keep: u32 = 50, pause: i96 = 0, max_file: u64 = 64, way: Way = .usual, ends: [7]End = @splat(.done), caps: bool = false };
+const Way = enum {
+    usual,
+    /// Windows' call puts files in their places, and ends in all its ways.
+    replace,
+    /// The folders are not harness's to change.
+    not_ours,
+    /// A new file can't have the group of the old one.
+    no_group,
+};
+const folds = builtin.os.tag == .macos;
 
 /// A workspace with one kept folder (`ws/src`), a folder outside (`out`), a
 /// store and its log; and the acts of an owner or a run, which go to the
@@ -324,7 +392,7 @@ const World = struct {
         w.opts = o;
         try Io.Dir.cwd().createDirPath(t.io, root);
         w.dir = try Io.Dir.cwd().openDir(t.io, root, .{});
-        for ([_][]const u8{ "ws/src", "out/d" }) |p| try w.dir.createDirPath(t.io, p);
+        for ([_][]const u8{ "ws/src", "out/d", "twins" }) |p| try w.dir.createDirPath(t.io, p);
         for ([_][]const u8{ "secret", "a", "d/a", "d/n", "d/gone" }) |p| {
             const at = try std.fmt.allocPrint(w.al(), "out/{s}", .{p});
             try w.dir.writeFile(t.io, .{ .sub_path = at, .data = try std.fmt.allocPrint(w.al(), "outside {s}", .{p}) });
@@ -334,12 +402,23 @@ const World = struct {
         w.roles = .{ .sections = &w.sections };
         disk.clock_add = 0;
         disk.n_moves = 0;
+        disk.ends = &w.opts.ends;
+        disk.n_ends = 0;
+        disk.stuck = false;
+        disk.no_group = o.way == .no_group;
         try w.open();
     }
 
     fn open(w: *World) !void {
         w.log = try log_mod.Log.open(t.allocator, disk.io(), try std.fs.path.join(w.al(), &.{ w.root, "actions.jsonl" }));
         w.store = .{ .gpa = t.allocator, .io = disk.io(), .dir = try std.fs.path.join(w.al(), &.{ w.root, "store" }), .log = &w.log, .carry = disk.carry, .clone = if (clone.platform_from != null) disk.cloneFrom else null, .max_file = w.opts.max_file };
+        if (w.opts.way == .replace) w.store.replace = disk.replace;
+        if (w.opts.way == .not_ours) w.store.set_dir_bits = disk.notOurs;
+    }
+
+    /// A name as the model has it.
+    fn low(w: *World, p: []const u8) ![]const u8 {
+        return if (folds and w.opts.caps) std.ascii.allocLowerString(w.al(), p) else p;
     }
 
     /// Harness is gone, and started again.
@@ -424,12 +503,12 @@ const World = struct {
             const first = p.next().?;
             if (std.mem.eql(u8, first, "-")) {
                 const why = p.next().?;
-                const path = try util.unescapeField(a, p.rest());
+                const path = try w.low(try util.unescapeField(a, p.rest()));
                 if (std.mem.startsWith(u8, why, "dir ")) try out.dirs.put(a, path[0 .. path.len - 1], try std.fmt.parseInt(u16, why[4..], 8)) else try out.skipped.put(a, path, {});
                 continue;
             }
             for (0..3) |_| _ = p.next();
-            const path = try util.unescapeField(a, p.next().?);
+            const path = try w.low(try util.unescapeField(a, p.next().?));
             const sha = first[0..64].*;
             const copy = w.dir.readFileAlloc(t.io, try std.fmt.allocPrint(a, "store/objects/{s}/{s}", .{ sha[0..2], &sha }), a, .unlimited) catch "";
             if (!std.mem.eql(u8, &shaOf(copy), &sha)) return bad("copy-gone", "snapshot {d} names a copy of {s} that is gone or damaged", .{ id, path });
@@ -450,8 +529,9 @@ const World = struct {
         const abs = try std.fs.path.join(a, &.{ base, rel });
         const st = Io.Dir.cwd().statFile(t.io, abs, .{ .follow_symlinks = false }) catch |e| return if (e == error.FileNotFound) {} else e;
         var e: Entry = .{ .kind = st.kind, .mode = @intCast(st.permissions.toMode() & 0o7777), .inode = st.inode };
-        const open_up = st.kind != .sym_link and e.mode & 0o500 != 0o500;
-        if (open_up) try Io.Dir.cwd().setFilePermissions(t.io, abs, .fromMode(e.mode | 0o500), .{});
+        const need: u16 = if (st.kind == .directory) 0o500 else 0o400;
+        const open_up = st.kind != .sym_link and e.mode & need != need;
+        if (open_up) try Io.Dir.cwd().setFilePermissions(t.io, abs, .fromMode(e.mode | need), .{});
         defer if (open_up) Io.Dir.cwd().setFilePermissions(t.io, abs, .fromMode(e.mode), .{}) catch {};
         switch (st.kind) {
             .file => e.data = try Io.Dir.cwd().readFileAlloc(t.io, abs, a, .unlimited),
@@ -461,12 +541,19 @@ const World = struct {
             },
             else => {},
         }
-        try out.put(a, rel, e);
+        try out.put(a, try w.low(rel), e);
         if (st.kind != .directory) return;
         var d = try Io.Dir.cwd().openDir(t.io, abs, .{ .iterate = true, .follow_symlinks = false });
         defer d.close(t.io);
         var it = d.iterate();
         while (try it.next(t.io)) |x| try w.scanIn(out, base, if (rel.len == 0) try a.dupe(u8, x.name) else try std.fmt.allocPrint(a, "{s}/{s}", .{ rel, x.name }));
+    }
+
+    /// A file of the size and the time that `ws/src/` `p` had at first.
+    fn twinOf(w: *World, p: []const u8) ![]const u8 {
+        const out = try std.fmt.allocPrint(w.al(), "twins/{s}", .{p});
+        std.mem.replaceScalar(u8, out["twins/".len..], '/', '_');
+        return out;
     }
 
     fn inSrc(w: *World, sub: []const u8) ![]const u8 {
@@ -537,6 +624,8 @@ const Op = enum { edit, back, begin, end, cut, undo, restore, hand, prune, reope
 const Step = struct { op: Op, r: u64, how: enum { whole, kill, fail, fails } = .whole, at: usize = 0, kind: disk.Kind = .full, part: usize = 0 };
 
 const all_paths = [_][]const u8{ "a", "b", "d/a", "d/b", "d/e/c", "db", "db-wal", "db-shm", "d", "x.skip", "s/y", "t\tb", "e", "e/f" };
+
+const capitals = [_][]const u8{ "a", "A", "d/a", "D/a", "d/B", "d/b", "D", "d" };
 
 const Run = struct {
     rid: u64,
@@ -644,6 +733,14 @@ const Model = struct {
         const x = e orelse return want == null;
         const k = want orelse return x.kind == .directory;
         return x.kind == .file and std.mem.eql(u8, x.data, k.data) and k.mode == x.mode & 0o777;
+    }
+
+    /// `want`, as it ends in the place of `was`: a file that can't have the
+    /// group of the one it replaces has bits for its group that all have.
+    fn inPlaceOf(m: *Model, was: ?Entry, want: ?Snap.Kept) ?Snap.Kept {
+        var out = want orelse return null;
+        if (m.w.opts.way == .no_group and was != null and was.?.kind == .file) out.mode &= 0o707 | (out.mode & 0o007) << 3;
+        return out;
     }
 
     fn isDir(e: ?Entry) bool {
@@ -755,7 +852,8 @@ const Model = struct {
         const back = try m.w.restore(id);
         const s2 = try m.w.scan("ws/src");
         if (back.failed.len == 0 and back.kept.len == 0) for (s0.keys(), s0.values()) |p, e| {
-            if (e.kind == .file and !isTemp(p) and !eql(e, s2.get(p))) return bad("way-back", "/restore {d} did not bring {s} back", .{ id, p });
+            // (with its group's bits cut twice where the group can't be given)
+            if (e.kind == .file and !isTemp(p) and !eql(e, s2.get(p)) and !(m.w.opts.way == .no_group and s2.contains(p) and std.mem.eql(u8, s2.get(p).?.data, e.data))) return bad("way-back", "/restore {d} did not bring {s} back", .{ id, p });
         };
         m.say("restore {d} took it back", .{id});
         m.isBack(id);
@@ -785,14 +883,101 @@ const Model = struct {
     /// What an undo or a restore says, put together: the files it wrote or
     /// deleted, those it names as left, and the folders whose bits it could
     /// not set back.
-    const Told = struct { done: Names = .empty, names: std.ArrayList([]const u8) = .empty, loose: std.ArrayList([]const u8) = .empty };
+    const Told = struct {
+        done: Names = .empty,
+        names: std.ArrayList([]const u8) = .empty,
+        loose: std.ArrayList([]const u8) = .empty,
+        /// Where the answer says that the old file of a path is.
+        asides: std.StringArrayHashMapUnmanaged([]const u8) = .empty,
 
-    fn failedOnes(m: *Model, told: *Told, failed: []const snapshots.Failed) !void {
+        fn add(told: *Told, w: *World, p: []const u8) !void {
+            try told.names.append(w.al(), try w.low(p));
+        }
+    };
+
+    /// `s0`: the folder as it stood; `alone`: nothing went wrong on the disk.
+    fn failedOnes(m: *Model, told: *Told, failed: []const snapshots.Failed, s0: *const Tree, alone: bool) !void {
+        const w = m.w;
         played.getPtr(.@"not put back").* += failed.len;
         for (failed) |x| {
             m.say("  not put back: {s} ({s})", .{ x.path, x.why });
-            try told.names.append(m.w.al(), x.path);
-            if (std.mem.indexOf(u8, x.why, "bits could not be set back") != null) try told.loose.append(m.w.al(), x.path);
+            try told.add(w, x.path);
+            const p = try w.low(if (std.mem.startsWith(u8, x.path, "src/")) x.path[4..] else x.path);
+            if (std.mem.indexOf(u8, x.why, "bits could not be set back") != null) try told.loose.append(w.al(), try w.low(x.path));
+            const is_in = "; it is in ";
+            if (std.mem.indexOf(u8, x.why, is_in)) |at| {
+                const where = x.why[at + is_in.len ..];
+                try told.asides.put(w.al(), p, if (std.mem.startsWith(u8, where, "src/")) where[4..] else where);
+            }
+            if (!alone) continue;
+            // nobody else is there
+            for ([_][]const u8{ "changed", "another file" }) |no| if (std.mem.startsWith(u8, x.why, no)) return bad("refuses-changed", "{s}: '{s}', and nobody was there", .{ p, x.why });
+            // (one that can't be read is not looked at, and stays)
+            const unread = if (s0.get(p)) |e| e.kind == .file and e.mode & 0o400 == 0 else false;
+            if (w.opts.way == .usual and std.mem.eql(u8, x.why, "in use or not allowed") and !unread and !shut(s0, p)) return bad("refuses-allowed", "{s} is not put back, and nothing forbids it", .{p});
+        }
+    }
+
+    /// Whether a folder over `p` can't be written in.
+    fn shut(s: *const Tree, p: []const u8) bool {
+        var up: []const u8 = p;
+        while (up.len > 0) {
+            up = std.fs.path.dirnamePosix(up) orelse "";
+            if (s.get(up)) |d| if (d.kind == .directory and d.mode & 0o300 != 0o300) return true;
+        }
+        return false;
+    }
+
+    /// Whether run `r` left `g`, or the database `g` with its side files, as
+    /// it is in `s`, where that can be read.
+    fn asLeft(r: *const Run, s: *const Tree, g: []const u8) bool {
+        var buf: [64]u8 = undefined;
+        for ([_][]const u8{ "", "-wal", "-shm", "-journal" }) |sfx| {
+            const q = std.fmt.bufPrint(&buf, "{s}{s}", .{ g, sfx }) catch return false;
+            const e = s.get(q);
+            if (!isAs(e, r.after.?.files.get(q))) return false;
+            if (e) |x| if (x.kind != .file or x.mode & 0o400 == 0) return false;
+            // (something else stands where its folder was)
+            var up = std.fs.path.dirnamePosix(q);
+            while (up) |d| : (up = std.fs.path.dirnamePosix(d)) if (s.get(d)) |x| if (x.kind != .directory) return false;
+        }
+        return true;
+    }
+
+    /// The snapshot `id`, that an undo or a restore took first, is a version
+    /// when something was changed, and counts for nothing when not.
+    fn checkMark(m: *Model, id: u64, changed: bool) !void {
+        const own = (try m.w.snap(id)).own;
+        if (changed and own) return bad("mark-stays", "snapshot {d} is a way back, and is marked as if nothing had been changed", .{id});
+        if (!changed and !own) return bad("mark-gone", "snapshot {d} counts as a version, and nothing was changed", .{id});
+    }
+
+    /// Where `p` was gone from its place and nothing went back (`told` names
+    /// where the old file is): it is there, itself.
+    fn isAsideNow(told: *const Told, s1: *const Tree, p: []const u8, was: Entry) !bool {
+        const at = told.asides.get(p) orelse return false;
+        const x = s1.get(at) orelse return bad("aside-gone", "{s} is said to be in {s}, and nothing is there", .{ p, at });
+        if (!eql(was, x) or was.inode != x.inode) return bad("aside-other", "{s}, where {s} is said to be, is '{s}'", .{ at, p, x.data });
+        return true;
+    }
+
+    /// No old file beside its place goes while it is the only one there.
+    fn checkAsides(s0: *const Tree, s1: *const Tree) !void {
+        for (s0.keys(), s0.values()) |p, e| if (isAside(p) and !eql(e, s1.get(p)) and !placeTaken(s0, p)) return bad("aside-lost", "{s} ('{s}') is gone, and nothing stands in its place", .{ p, e.data });
+    }
+
+    /// Nothing of harness's own is left beside, but an old file: one the
+    /// answer names, or one that could not be deleted, and then the next
+    /// snapshot does it. `broke`: the disk went on failing.
+    fn checkLeft(m: *Model, told: *const Told, s0: *const Tree, s1: *const Tree, broke: bool) !void {
+        _ = m;
+        for (s1.keys()) |p| {
+            if (!isTemp(p) or s0.contains(p) or broke) continue;
+            if (!isAside(p)) return bad("temporary-left", "{s} is left behind", .{p});
+            if (placeTaken(s1, p)) continue;
+            for (told.asides.values()) |x| {
+                if (std.mem.eql(u8, x, p)) break;
+            } else return bad("aside-untold", "{s} is left where nothing stands in its place, and nothing says so", .{p});
         }
     }
 
@@ -816,7 +1001,7 @@ const Model = struct {
         }
         if (hit and try w.logged("undo") == lines) m.unsure();
         const s1 = try w.scan("ws/src");
-        if (st.how != .fails or !hit) for (s1.keys()) |p| if (isTemp(p) and !s0.contains(p)) return bad("temporary-left", "{s} is left behind", .{p});
+        try checkAsides(&s0, &s1);
         const res = got catch |e| {
             m.say("undo {d}: {t}", .{ r.rid, e });
             return if (sameTree(&s0, &s1)) {} else bad("undo-error", "an undo that ended in {t} changed something", .{e});
@@ -834,14 +1019,19 @@ const Model = struct {
         for (res.folders) |uf| {
             way_back = uf.snapshot;
             played.getPtr(.@"files put back").* += uf.undone.len;
-            for (uf.undone) |p| try told.done.put(a, p[4..], {});
-            for (uf.left) |p| try told.names.append(a, p);
-            for (uf.links) |x| try told.names.append(a, x.path);
-            for (uf.kept) |x| try told.names.append(a, x.path);
+            for (uf.undone) |p| try told.done.put(a, try w.low(p[4..]), {});
+            for (uf.left) |p| {
+                try told.add(w, p);
+                if (!r.unsure and asLeft(r, &s0, try w.low(p[4..]))) return bad("undo-refuses", "{s} is as the run left it, and is called changed since", .{p});
+            }
+            for (uf.links) |x| try told.add(w, x.path);
+            for (uf.kept) |x| try told.add(w, x.path);
             played.getPtr(.@"left for an undone run").* += uf.theirs.len;
-            for (uf.theirs) |x| try theirs.put(a, x.path[4..], {});
-            try m.failedOnes(&told, uf.failed);
+            for (uf.theirs) |x| try theirs.put(a, try w.low(x.path[4..]), {});
+            try m.failedOnes(&told, uf.failed, &s0, !hit);
         }
+        try m.checkLeft(&told, &s0, &s1, st.how == .fails and hit);
+        if (!hit) if (way_back > 0) try m.checkMark(way_back, true) else if (there.len > ids0.len) try m.checkMark(there[there.len - 1], false);
         const names = told.names.items;
         const first: ?Snap = if (way_back > 0) try w.snap(way_back) else null;
         const b = r.before.?;
@@ -857,16 +1047,23 @@ const Model = struct {
             if (!eql(x0, x1) and !(isDir(x0) and isDir(x1))) {
                 // (an empty folder went, and then its file didn't get there)
                 if (!did and named(names, p) and x0 != null and x0.?.kind == .directory and x1 == null) continue;
+                if (!did and x0 != null and x1 == null and try isAsideNow(&told, &s1, p, x0.?)) {
+                    const from = first orelse return bad("undo-no-way", "{s} was moved aside, and no way back is named", .{p});
+                    if (!isAs(x0, from.files.get(p))) return bad("undo-lost", "{s} as it stood is not in the snapshot taken first", .{p});
+                    continue;
+                }
                 if (!did) return bad("undo-silent", "{s} changed, and nothing says so", .{p});
-                if (same(b.files.get(p), af.files.get(p))) return bad("undo-not-its", "{s} was no change of run {d}", .{ p, r.rid });
-                if (!isAs(x0, af.files.get(p))) return bad("undo-owners", "{s} was changed since the run ('{s}'), and is written over", .{ p, if (x0) |x| x.data else "(none)" });
+                if (same(b.files.get(p), af.files.get(p)) and !w.opts.caps) return bad("undo-not-its", "{s} was no change of run {d}", .{ p, r.rid });
+                if (!isAs(x0, af.files.get(p)) and !(w.opts.caps and x0 == null)) return bad("undo-owners", "{s} was changed since the run ('{s}'), and is written over", .{ p, if (x0) |x| x.data else "(none)" });
                 if (x0 != null and x0.?.kind == .file) {
                     const from = first orelse return bad("undo-no-way", "{s} was written over, and no way back is named", .{p});
                     if (!isAs(x0, from.files.get(p))) return bad("undo-lost", "{s} as it stood is not in the snapshot taken first", .{p});
                 }
             }
-            const want = try m.without(r, p);
+            const anew = did and x0 != null and x1 != null and x0.?.inode != x1.?.inode;
+            const want = m.inPlaceOf(if (anew) x0 else null, try m.without(r, p));
             if (did) {
+                if (w.opts.caps and named(names, p)) continue;
                 if (isAs(x1, want) or r.unsure and (isAs(x1, b.files.get(p)) or x1 != null and try m.isKept(p, x1.?.data))) continue;
                 return bad("undo-wrong", "{s} is '{s}' {o}, should be '{s}'", .{ p, if (x1) |x| x.data else "(none)", if (x1) |x| x.mode else 0, if (want) |x| x.data else "(none)" });
             }
@@ -881,7 +1078,7 @@ const Model = struct {
             if (isAs(x1, b.files.get(p)) or af.files.get(p) == null and x1 != null and x1.?.kind != .file) continue;
             // (undone whole before: what is changed there since is the owner's)
             if ((r.unsure or r.undone_at != null) and told.done.count() == 0 and names.len == 0) continue;
-            return bad("undo-untold", "{s} is not as before the run, and nothing says so", .{p});
+            if (!w.opts.caps) return bad("undo-untold", "{s} is not as before the run, and nothing says so", .{p});
         }
         // a database goes back whole or not at all
         const group = [_][]const u8{ "db", "db-wal", "db-shm" };
@@ -920,7 +1117,7 @@ const Model = struct {
             return m.checkKilled(&s0, ids0);
         }
         if (hit and !in_log) m.unsure();
-        if (st.how != .fails or !hit) for (s1.keys()) |p| if (isTemp(p) and !s0.contains(p)) return bad("temporary-left", "{s} is left behind", .{p});
+        try checkAsides(&s0, &s1);
         const res = got catch |e| {
             m.say("restore {d}: {t}", .{ id, e });
             return if (sameTree(&s0, &s1)) {} else bad("restore-error", "a restore that ended in {t} changed something", .{e});
@@ -931,13 +1128,15 @@ const Model = struct {
         played.getPtr(.restores).* += 1;
         played.getPtr(.@"files put back").* += res.written.len + res.deleted.len;
         var told: Told = .{};
-        for (res.written) |p| try told.done.put(a, p, {});
-        for (res.deleted) |p| try told.done.put(a, p, {});
+        for (res.written) |p| try told.done.put(a, try w.low(p), {});
+        for (res.deleted) |p| try told.done.put(a, try w.low(p), {});
         for (res.kept) |x| {
             m.say("  kept: {s} ({s})", .{ x.path, x.why });
-            try told.names.append(a, x.path);
+            try told.add(w, x.path);
         }
-        try m.failedOnes(&told, res.failed);
+        try m.failedOnes(&told, res.failed, &s0, !hit);
+        try m.checkLeft(&told, &s0, &s1, st.how == .fails and hit);
+        if (!hit) try m.checkMark(res.before_id, res.written.len + res.deleted.len > 0 or res.begun);
         const names = told.names.items;
         const first = try w.snap(res.before_id);
         var all: Names = .empty;
@@ -947,15 +1146,20 @@ const Model = struct {
             if (isTemp(p)) continue;
             const x0 = s0.get(p);
             const x1 = s1.get(p);
-            const want = target.files.get(p);
+            const want = m.inPlaceOf(if (told.done.contains(p)) x0 else null, target.files.get(p));
             if (want == null and isDir(x0) and isDir(x1)) continue;
             if (!eql(x0, x1)) {
                 if (!told.done.contains(p)) {
                     if (named(names, p) and x0 != null and x0.?.kind == .directory and x1 == null) continue;
+                    if (x0 != null and x1 == null and try isAsideNow(&told, &s1, p, x0.?)) {
+                        if (!res.begun) return bad("restore-no-word", "{s} is gone from its place, and the answer does not say it began", .{p});
+                        if (!isAs(x0, first.files.get(p))) return bad("restore-lost", "{s} is not in the snapshot taken first", .{p});
+                        continue;
+                    }
                     return bad("restore-silent", "{s} changed, and nothing says so", .{p});
                 }
                 if (x0 != null and x0.?.kind == .file and !isAs(x0, first.files.get(p))) return bad("restore-lost", "{s} ('{s}') is not in the snapshot taken first", .{ p, x0.?.data });
-                if (want == null and target.leftOut(p)) return bad("restore-left-out", "{s}, which the snapshot had left out, was deleted", .{p});
+                if (want == null and target.leftOut(p) and !w.opts.caps) return bad("restore-left-out", "{s}, which the snapshot had left out, was deleted", .{p});
             }
             if (named(names, p)) continue;
             if (want) |x| {
@@ -995,6 +1199,7 @@ const Model = struct {
         };
         if (x.refused != null) return null;
         try m.checkTake(x.id, &s1);
+        try checkAsides(&s0, &s1);
         const sn = m.snaps.get(x.id).?;
         for (s1.keys()) |p| if (isTemp(p) and !sn.leftOut(p)) return bad("temporary-left", "{s} outlives a snapshot", .{p});
         m.say("{t} {d}: snapshot {d}, {d} files, {d} changed", .{ when, rid, x.id, x.files, x.changed });
@@ -1041,6 +1246,7 @@ const Model = struct {
         const r = prng.random();
         const p = m.pick[r.uintLessThan(usize, m.pick.len)];
         const q = m.pick[r.uintLessThan(usize, m.pick.len)];
+        if (r.uintLessThan(u32, 9) == 0) return m.quietly(p, r);
         const what = r.uintLessThan(u32, 100);
         if (what < 45) {
             const data: []const u8 = switch (r.uintLessThan(u32, 16)) {
@@ -1059,14 +1265,14 @@ const Model = struct {
             w.remove(p) catch return;
             m.say("rm {s}", .{p});
         } else if (what < 70) {
-            if (std.mem.startsWith(u8, q, p)) return;
+            if (std.ascii.startsWithIgnoreCase(q, p)) return;
             w.dir.rename(try w.inSrc(p), w.dir, try w.inSrc(q), t.io) catch return;
             m.say("mv {s} {s}", .{ p, q });
         } else if (what < 86) {
             const d = if (what < 82) p else ([_][]const u8{ "", "d", "d/e", "e", "s" })[r.uintLessThan(usize, 5)];
             const kind = try w.kindAt(d) orelse return;
             if (kind == .sym_link) return;
-            const mode = if (kind == .directory) ([_]u16{ 0o755, 0o700, 0o555, 0o500, 0o775, 0o777 })[r.uintLessThan(usize, 6)] else ([_]u16{ 0o600, 0o644, 0o755, 0o444, 0o400, 0o640, 0o000 })[r.uintLessThan(usize, 7)];
+            const mode = if (kind == .directory) ([_]u16{ 0o755, 0o700, 0o555, 0o500, 0o775, 0o777 })[r.uintLessThan(usize, 6)] else ([_]u16{ 0o600, 0o644, 0o755, 0o444, 0o400, 0o640, 0o664, 0o604, 0o000 })[r.uintLessThan(usize, 9)];
             w.chmod(d, mode) catch return;
             m.say("chmod {o} '{s}'", .{ mode, d });
         } else if (what < 90) {
@@ -1088,6 +1294,30 @@ const Model = struct {
         }
     }
 
+    /// What changes a file, or nothing of it, without its size and time
+    /// saying so.
+    fn quietly(m: *Model, p: []const u8, r: std.Random) !void {
+        const w = m.w;
+        const at = try w.inSrc(p);
+        const st = w.dir.statFile(t.io, at, .{ .follow_symlinks = false }) catch return;
+        if (st.kind != .file) return;
+        switch (r.uintLessThan(u32, 4)) {
+            0, 1 => {
+                w.dir.rename(try w.twinOf(p), w.dir, at, t.io) catch return;
+                m.say("mv {s} here, of the same size and time", .{p});
+            },
+            2 => {
+                w.dir.setFilePermissions(t.io, at, st.permissions, .{}) catch return;
+                m.say("chmod {s} to what it is", .{p});
+            },
+            else => {
+                Io.Dir.hardLink(w.dir, at, w.dir, "twins/link", t.io, .{}) catch return;
+                w.dir.deleteFile(t.io, "twins/link") catch {};
+                m.say("ln {s} outside, and rm that", .{p});
+            },
+        }
+    }
+
     /// What `edit` did with the same number, by hand: the file is again as
     /// the run before this one found it.
     fn byHand(m: *Model, seed: u64) !void {
@@ -1095,7 +1325,7 @@ const Model = struct {
         const found = m.runs.items[m.runs.items.len - 2].before orelse return;
         var prng: std.Random.DefaultPrng = .init(seed);
         const p = m.pick[prng.random().uintLessThan(usize, m.pick.len)];
-        const was = found.files.get(p);
+        const was = found.files.get(try m.w.low(p));
         (if (was) |x| m.w.save(p, x.data) else m.w.remove(p)) catch return;
         if (was) |x| m.w.chmod(p, x.mode) catch return;
         m.say("{s} as it was: '{s}'", .{ p, if (was) |x| x.data else "(none)" });
@@ -1188,10 +1418,16 @@ const Sequence = struct {
             s.part = r.uintLessThan(usize, 9);
         };
         const pick = try a.alloc([]const u8, r.intRangeAtMost(usize, 2, 6));
-        for (pick) |*x| x.* = all_paths[r.uintLessThan(usize, all_paths.len)];
+        const caps = r.uintLessThan(u32, 8) == 0;
+        for (pick) |*x| x.* = if (caps) capitals[r.uintLessThan(usize, capitals.len)] else all_paths[r.uintLessThan(usize, all_paths.len)];
+        var ends: [7]End = undefined;
+        for (&ends) |*x| x.* = if (r.boolean()) .done else r.enumValue(End);
         return .{ .steps = steps.items, .pick = pick, .opts = .{
             .keep = ([_]u32{ 1, 2, 3, 5, 50, 50 })[r.uintLessThan(usize, 6)],
             .pause = if (r.boolean()) 10 else 0,
+            .way = if (r.uintLessThan(u32, 5) < 2) .usual else r.enumValue(Way),
+            .ends = ends,
+            .caps = caps,
         } };
     }
 
@@ -1200,7 +1436,15 @@ const Sequence = struct {
         try w.init(root, q.opts);
         defer w.deinit();
         for ([_][]const u8{ "a", "b", "d/a", "d/e/c", "db", "db-wal" }) |p| try w.put(p, try std.fmt.allocPrint(w.al(), "first {s}", .{p}));
+        for ([_][]const u8{ "a", "b", "d/a", "d/e/c", "db", "db-wal" }) |p| {
+            const twin = try w.twinOf(p);
+            try w.dir.writeFile(t.io, .{ .sub_path = twin, .data = try std.fmt.allocPrint(w.al(), "FIRST {s}", .{p}) });
+            try w.dir.setTimestamps(t.io, twin, .{ .modify_timestamp = .{ .new = (try w.dir.statFile(t.io, try w.inSrc(p), .{})).mtime } });
+        }
         try w.chmod("b", 0o600);
+        // (its group may more than all others: where it can't be given that is
+        // cut)
+        try w.chmod("a", 0o640);
         var m: Model = .{ .w = &w, .pick = q.pick, .aloud = aloud };
         for (steps, 0..) |st, i| {
             if (aloud) std.debug.print("{d}. {t} {x} {t} {d} {t}\n", .{ i, st.op, st.r, st.how, st.at, st.kind });
@@ -1270,7 +1514,7 @@ test "whatever_runs_undos_restores_and_kills_come_nothing_of_the_owner_s_is_lost
                 return e;
             }
             const steps = try s.shrink(a, root);
-            std.debug.print("\n=== seed {d}: keep {d}, {d} s between steps ===\n", .{ seed, s.opts.keep, s.opts.pause });
+            std.debug.print("\n=== seed {d}: {t}, keep {d}, {d} s between steps ===\n", .{ seed, s.opts.way, s.opts.keep, s.opts.pause });
             s.play(steps, root, true) catch {};
             std.debug.print("*** {s}\n", .{said});
             if (n_bad >= 5) break;
@@ -1286,7 +1530,7 @@ test "whatever_runs_undos_restores_and_kills_come_nothing_of_the_owner_s_is_lost
 
 /// Something else that acts in the folder while the store is at work there.
 const Other = struct {
-    const Act = enum { edit_a, edit_da, save_a, save_da, same_size, edit_made, make_gone, swap_d, swap_src, link_da, hard_link_da, move_d_out };
+    const Act = enum { edit_a, edit_da, save_a, save_da, same_size, edit_made, save_made, same_made, make_gone, swap_d, swap_src, link_da, hard_link_da, move_d_out };
     const typed = "MINE, typed just now";
     var w: *World = undefined;
     var act: Act = .edit_a;
@@ -1294,6 +1538,9 @@ const Other = struct {
 
     fn before(n: usize) bool {
         if (n != at) return false;
+        // (a file's time goes in ticks of 4 ms there, and nobody types that
+        // soon after the run's last write)
+        if (builtin.os.tag == .linux) t.io.sleep(.fromMilliseconds(9), .awake) catch {};
         (switch (act) {
             .edit_a => w.put("a", typed),
             .edit_da => w.put("d/a", typed),
@@ -1301,6 +1548,8 @@ const Other = struct {
             .save_da => w.save("d/a", typed),
             .same_size => w.put("d/a", "RUN's d/a"),
             .edit_made => w.put("d/n", typed),
+            .save_made => w.save("d/n", typed),
+            .same_made => w.put("d/n", "RUN's d/n"),
             .make_gone => w.put("d/gone", typed),
             .swap_d => swap("ws/src/d", "../../out/d"),
             .swap_src => swap("ws/src", "../out"),
@@ -1332,11 +1581,12 @@ test "something_else_at_work_in_the_folder_loses_nothing_and_leads_nowhere_outsi
     disk.init(t.io);
     const every: usize = if (try long(arena.allocator()) != null) 1 else 17;
     var races: usize = 0;
-    for ([_]enum { take, undo, restore }{ .take, .undo, .restore }) |what| for (std.enums.values(Other.Act), 0..) |act, k| {
-        var n: usize = 1 + k % every;
+    for ([_]enum { take, undo, restore }{ .take, .undo, .restore }) |what| for (std.enums.values(Way)) |way| for (std.enums.values(Other.Act), 0..) |act, k| {
+        if (what == .take and way != .usual) continue;
+        var n: usize = 1 + (k + 5 * @as(usize, @backingInt(way))) % every;
         while (true) : (n += every) {
             var w: World = undefined;
-            try w.init(root, .{ .pause = if (n % 2 == 0) 10 else 0 });
+            try w.init(root, .{ .pause = if (n % 2 == 0) 10 else 0, .way = way });
             defer w.deinit();
             for ([_][]const u8{ "a", "d/a", "d/gone" }) |p| try w.put(p, try std.fmt.allocPrint(w.al(), "owner's {s}", .{p}));
             w.wait();
@@ -1347,6 +1597,8 @@ test "something_else_at_work_in_the_folder_loses_nothing_and_leads_nowhere_outsi
             w.wait();
             _ = try w.take(.after, 1);
             w.wait();
+            // (a folder that takes no new file, and is not harness's to open)
+            if (way == .not_ours) try w.chmod("d", 0o555);
             const out0 = try w.scan("out");
             Other.w = &w;
             Other.act = act;
@@ -1365,7 +1617,7 @@ test "something_else_at_work_in_the_folder_loses_nothing_and_leads_nowhere_outsi
             if (n > calls) break;
             if (met.len == 0) continue;
             races += 1;
-            errdefer std.debug.print("{t}, {t} before call {d}: {s}\n", .{ what, act, n, met });
+            errdefer std.debug.print("{t}, {t}, {t} before call {d}: {s}\n", .{ what, way, act, n, met });
             const out1 = try w.scan("out");
             for (out0.keys(), out0.values()) |p, e| try t.expect(Model.eql(e, out1.get(p)));
             // (a folder that is moved out while harness has it open takes its
@@ -1373,7 +1625,11 @@ test "something_else_at_work_in_the_folder_loses_nothing_and_leads_nowhere_outsi
             for (out1.keys()) |p| try t.expect(out0.contains(p) or act == .move_d_out and std.mem.startsWith(u8, p, "moved"));
             const ws = try w.scan("ws");
             for (ws.keys()) |p| try t.expect(!isTemp(p));
-            const typed = if (act == .same_size) "RUN's d/a" else Other.typed;
+            const typed = switch (act) {
+                .same_size => "RUN's d/a",
+                .same_made => "RUN's d/n",
+                else => Other.typed,
+            };
             var have = @backingInt(act) > @backingInt(Other.Act.make_gone);
             for (ws.values()) |e| have = have or std.mem.eql(u8, e.data, typed);
             for (try w.ids()) |id| for ((try w.snap(id)).files.values()) |x| {
@@ -1382,8 +1638,85 @@ test "something_else_at_work_in_the_folder_loses_nothing_and_leads_nowhere_outsi
             };
             // what was typed is there, or in a snapshot; but for the one call
             // after the last look
-            if (!have and !std.mem.startsWith(u8, met, "rename ") and !std.mem.startsWith(u8, met, "unlink ")) return error.TypedAndLost;
+            if (!have) for ([_][]const u8{ "rename ", "replace ", "unlink " }) |last| {
+                if (std.mem.startsWith(u8, met, last)) break;
+            } else return error.TypedAndLost;
         }
     };
     if (every == 1) std.debug.print("\n{d} races\n", .{races});
+}
+
+/// A look at the folder before each call the store makes.
+const Look = struct {
+    const secret = "the owner's secret words";
+    var w: *World = undefined;
+    var n: usize = 0;
+    var seen: usize = 0;
+    var why_buf: [200]u8 = undefined;
+    var why: []const u8 = "";
+
+    fn before(_: usize) bool {
+        look() catch |e| {
+            if (why.len == 0) why = @errorName(e);
+        };
+        return false;
+    }
+
+    /// The owner's words, or a part of them, are nobody else's, and neither
+    /// is a folder that was not; one that was read-only is so to others.
+    fn look() !void {
+        n += 1;
+        const s = try w.scan("ws/src");
+        for (s.keys(), s.values()) |p, e| {
+            const open = switch (e.kind) {
+                .file => e.data.len > 0 and std.mem.startsWith(u8, secret, e.data) and e.mode & 0o077 != 0,
+                .directory => std.mem.eql(u8, p, "priv") and e.mode & 0o077 != 0 or std.mem.eql(u8, p, "d") and e.mode & 0o077 != 0o055,
+                else => false,
+            };
+            seen += @intFromBool(e.kind == .file and e.data.len > 0 and std.mem.startsWith(u8, secret, e.data));
+            if (open and why.len == 0) why = std.fmt.bufPrint(&why_buf, "{s} has {o} at look {d}", .{ p, e.mode, n }) catch "";
+        }
+    }
+};
+
+test "at_no_call_is_a_private_file_or_folder_open_to_others" {
+    if (!posix) return;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try std.fs.path.join(t.allocator, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", std.heap.page_allocator), "w" });
+    defer t.allocator.free(root);
+    disk.init(t.io);
+    for (std.enums.values(Way)) |way| for ([_]bool{ false, true }) |restore| {
+        var w: World = undefined;
+        try w.init(root, .{ .way = way });
+        defer w.deinit();
+        for ([_][]const u8{ "key", "gone", "priv/key", "d/key" }) |p| {
+            try w.put(p, Look.secret);
+            try w.chmod(p, 0o600);
+        }
+        try w.chmod("priv", 0o700);
+        try w.chmod("d", 0o555);
+        _ = try w.take(.before, 1);
+        // the run opens it all
+        try w.put("key", "open to all");
+        try w.chmod("key", 0o644);
+        try w.remove("gone");
+        try w.remove("priv");
+        try w.put("d/key", "open to all");
+        try w.chmod("d/key", 0o666);
+        _ = try w.take(.after, 1);
+        Look.w = &w;
+        Look.n = 0;
+        Look.seen = 0;
+        Look.why = "";
+        disk.arm();
+        disk.other = Look.before;
+        const put_back = if (restore) (try w.restore(1)).written.len else (try w.undo(1)).folders[0].undone.len;
+        disk.disarm();
+        try Look.look();
+        errdefer std.debug.print("{t}, {s}: {d} put back, {d} looks, {s}\n", .{ way, if (restore) "restore" else "undo", put_back, Look.n, Look.why });
+        try t.expectEqualStrings("", Look.why);
+        try t.expect(Look.n > 20 and Look.seen > 0);
+        try t.expectEqual(@as(usize, if (way == .not_ours) 2 else 4), put_back);
+    };
 }
