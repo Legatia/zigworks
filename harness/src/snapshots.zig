@@ -819,20 +819,26 @@ pub const Store = struct {
         };
         writes.shrinkRetainingCapacity(n);
         if (n == 0) return res;
+        // the folder itself, open: all that is taken away, made or written
+        // is reached from it (with the folder gone it is made again)
         var made: Back = .{ .modes = try b.modes(arena) };
-        defer s.seal(&made);
-        // (with the folder gone there is nothing to take away)
-        s.makeRoot(arena, name, root, &made) catch |e| {
-            res.refused = try cantMake(arena, e);
+        const gone = isGone(s.io, root);
+        var top = s.openRoot(arena, name, root, &made) catch |e| {
+            // (the errors it can end in differ by system)
+            const err: anyerror = e;
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            res.refused = if (gone) try cantMake(arena, err) else if (err == error.LinkOnTheWay) "it is a symbolic link" else whyNot(err);
             return res;
         };
+        defer top.close(s.io);
+        defer s.seal(arena, top, &made);
         var begun = false;
         var undone: std.ArrayList([]const u8) = .empty;
         var removed: std.ArrayList([]const u8) = .empty;
         var failed: std.ArrayList(Failed) = .empty;
         // what the run made goes first, so a file can become a folder
         for (writes.items) |w| if (w.from == null) {
-            s.deleteBack(arena, &cur, root, w.path, &was) catch |e| {
+            s.deleteBack(arena, &cur, root, top, w.path, &was) catch |e| {
                 try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = whyNot(e) });
                 continue;
             };
@@ -842,14 +848,14 @@ pub const Store = struct {
         };
         var back: std.ArrayList([]const u8) = .empty;
         for (writes.items) |w| if (w.from != null) try back.append(arena, w.path);
-        try s.respell(arena, root, back.items);
+        try s.respell(arena, root, top, back.items);
         for (writes.items) |w| if (w.from) |file| {
             // one made since, or a name in other capitals that stays
             if (is.get(w.path) == null and s.thereNow(arena, root, w.path, null) != .none) {
                 try left.append(arena, try shownPath(arena, base, w.path));
                 continue;
             }
-            s.writeBack(arena, root, file, &begun, &made) catch |e| {
+            s.writeBack(arena, top, file, &begun, &made) catch |e| {
                 try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = whyNot(e) });
                 continue;
             };
@@ -1085,7 +1091,7 @@ pub const Store = struct {
         while (std.mem.indexOfScalarPos(u8, m, from, '/')) |at| : (from = at + 1) {
             if (snap.get(m[0..at])) |x| return sameAs(try s.nowCached(arena, looks, root, m[0..at]), x);
         }
-        s.checkWay(arena, root, m, null) catch return false;
+        s.checkWay(arena, root, m) catch return false;
         const abs = try std.fs.path.join(arena, &.{ root, try native(arena, m) });
         const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch return false;
         return st.kind == .directory and hasBeneath(snap, m);
@@ -1096,7 +1102,7 @@ pub const Store = struct {
     fn linkFor(s: *Store, arena: std.mem.Allocator, root: []const u8, m: []const u8, left_out: *const Maps) ?Linked {
         const at = left_out.out(m) orelse return null;
         if (!std.mem.eql(u8, left_out.skipped.get(at).?, "link")) return null;
-        s.checkWay(arena, root, at, null) catch return null;
+        s.checkWay(arena, root, at) catch return null;
         const abs = std.fs.path.join(arena, &.{ root, native(arena, at) catch return null }) catch return null;
         return if (isLink(s.io, abs)) .{ .path = at, .file = at.len == m.len } else null;
     }
@@ -1136,7 +1142,7 @@ pub const Store = struct {
     /// The folders on the way to `paths` whose names differ in their
     /// capitals only, and that have nothing in them by now, go: `writeBack`
     /// makes them anew, spelled as the files' paths are.
-    fn respell(s: *Store, arena: std.mem.Allocator, root: []const u8, paths: []const []const u8) !void {
+    fn respell(s: *Store, arena: std.mem.Allocator, root: []const u8, top: Io.Dir, paths: []const []const u8) !void {
         if (!fold) return;
         var looks: Looks = .{};
         var seen: std.StringHashMapUnmanaged(void) = .empty;
@@ -1150,7 +1156,9 @@ pub const Store = struct {
                 const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch break;
                 if (st.kind != .directory) break;
                 if (!try s.spelled(arena, &looks, root, dir[0..end])) {
-                    s.deleteEmpty(arena, abs) catch {};
+                    const up = s.openDown(arena, top, std.fs.path.dirnamePosix(dir[0..end]) orelse "", null) catch break;
+                    defer up.close(s.io);
+                    s.deleteEmpty(arena, up.dir, std.fs.path.basenamePosix(dir[0..end])) catch {};
                     break;
                 }
                 from = end + 1;
@@ -1158,28 +1166,37 @@ pub const Store = struct {
         }
     }
 
-    /// Deletes folder `abs` when there is nothing but folders in it.
-    fn deleteEmpty(s: *Store, arena: std.mem.Allocator, abs: []const u8) !void {
+    /// Deletes the folder `name` in the open folder `in` when there is
+    /// nothing but folders in it; none is reached through a symbolic link.
+    fn deleteEmpty(s: *Store, arena: std.mem.Allocator, in: Io.Dir, name: []const u8) !void {
         var dirs: std.ArrayList([]const u8) = .empty;
-        try dirs.append(arena, abs);
+        try dirs.append(arena, name);
         var i: usize = 0;
         while (i < dirs.items.len) : (i += 1) {
-            var d = Io.Dir.cwd().openDir(s.io, dirs.items[i], .{ .iterate = true, .follow_symlinks = false }) catch return error.FolderInTheWay;
+            const rel = dirs.items[i];
+            const up = s.openDown(arena, in, std.fs.path.dirnamePosix(rel) orelse "", null) catch return error.FolderInTheWay;
+            defer up.close(s.io);
+            var d = s.stepInto(up.dir, std.fs.path.basenamePosix(rel), true) catch return error.FolderInTheWay;
             defer d.close(s.io);
             var it = d.iterate();
             while (try it.next(s.io)) |e| {
                 if (e.kind != .directory) return error.FolderInTheWay;
-                try dirs.append(arena, try std.fs.path.join(arena, &.{ dirs.items[i], e.name }));
+                try dirs.append(arena, try std.fmt.allocPrint(arena, "{s}/{s}", .{ rel, e.name }));
             }
         }
-        while (i > 0) : (i -= 1) Io.Dir.cwd().deleteDir(s.io, dirs.items[i - 1]) catch return error.FolderInTheWay;
+        while (i > 0) : (i -= 1) {
+            const rel = dirs.items[i - 1];
+            const up = s.openDown(arena, in, std.fs.path.dirnamePosix(rel) orelse "", null) catch return error.FolderInTheWay;
+            defer up.close(s.io);
+            up.dir.deleteDir(s.io, std.fs.path.basenamePosix(rel)) catch return error.FolderInTheWay;
+        }
     }
 
     /// What `rel` under `root` is now: absent, a file (its content's hash
     /// and executable bit), or something else (a folder, a symbolic link,
     /// or one on the way).
     fn nowOf(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8) Now {
-        s.checkWay(arena, root, rel, null) catch |e| return if (notThere(e)) .absent else .other;
+        s.checkWay(arena, root, rel) catch |e| return if (notThere(e)) .absent else .other;
         const abs = std.fs.path.join(arena, &.{ root, native(arena, rel) catch return .other }) catch return .other;
         const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (notThere(e)) .absent else .other;
         if (st.kind != .file) return .other;
@@ -1270,10 +1287,16 @@ pub const Store = struct {
                 try s.keepAsIs(arena, &kept, "", key, m, &cur);
             } else try keptAdd(arena, &kept, key, if (std.mem.eql(u8, out_then.?, key)) "the snapshot had left it out" else try std.fmt.allocPrint(arena, "the snapshot had left out its {s}", .{std.fs.path.basenamePosix(out_then.?)}));
         }
+        // the folder itself, open: all that is deleted, made or written is
+        // reached from it (gone, it is made again for what goes back)
         var made: Back = .{ .modes = try target.modes(arena) };
-        defer s.seal(&made);
-        if (gone and writes.items.len > 0) s.makeRoot(arena, src.name, src.path, &made) catch |e|
+        var top: ?Io.Dir = null;
+        defer if (top) |d| d.close(s.io);
+        defer s.seal(arena, top, &made);
+        if (deletes.items.len + writes.items.len > 0) top = s.openRoot(arena, src.name, src.path, &made) catch |e| {
+            if (!gone) return e;
             return .{ .before_id = first.id, .written = &.{}, .deleted = &.{}, .failed = &.{}, .refused = try cantMake(arena, e) };
+        };
         var written: std.ArrayList([]const u8) = .empty;
         var deleted: std.ArrayList([]const u8) = .empty;
         var failed: std.ArrayList(Failed) = .empty;
@@ -1281,7 +1304,7 @@ pub const Store = struct {
         // what `id` has no place for goes first, so a file can become a folder
         var looks: Looks = .{};
         for (deletes.items) |p| {
-            s.deleteBack(arena, &looks, src.path, p, &was.files) catch |e| {
+            s.deleteBack(arena, &looks, src.path, top.?, p, &was.files) catch |e| {
                 try failed.append(arena, .{ .path = p, .why = whyNot(e) });
                 continue;
             };
@@ -1289,7 +1312,7 @@ pub const Store = struct {
         }
         var back: std.ArrayList([]const u8) = .empty;
         for (writes.items) |f| try back.append(arena, f.path);
-        try s.respell(arena, src.path, back.items);
+        if (top) |d| try s.respell(arena, src.path, d, back.items);
         for (writes.items) |f| {
             // one it neither kept nor named (another program made it since,
             // a name in another case)
@@ -1301,7 +1324,7 @@ pub const Store = struct {
                     continue;
                 },
             };
-            s.writeBack(arena, src.path, f, &begun, &made) catch |e| {
+            s.writeBack(arena, top.?, f, &begun, &made) catch |e| {
                 try failed.append(arena, .{ .path = f.path, .why = whyNot(e) });
                 continue;
             };
@@ -1318,7 +1341,7 @@ pub const Store = struct {
     /// `want` has it. A link, a folder and what is behind a link are no
     /// file: `writeBack` sees to those, and nothing is lost by it.
     fn thereNow(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8, want: ?File) There {
-        s.checkWay(arena, root, rel, null) catch return .none;
+        s.checkWay(arena, root, rel) catch return .none;
         const abs = std.fs.path.join(arena, &.{ root, native(arena, rel) catch return .other }) catch return .other;
         const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (notThere(e)) .none else .other;
         if (st.kind != .file) return .none;
@@ -1610,36 +1633,42 @@ pub const Store = struct {
         return n;
     }
 
-    /// Deletes `rel` under `root`, never through a link on the way.
-    fn deleteBack(s: *Store, arena: std.mem.Allocator, looks: *Looks, root: []const u8, rel: []const u8, snap: *const std.StringHashMapUnmanaged(File)) !void {
+    /// Deletes the file `rel` in the kept folder open as `top` (at `root`),
+    /// never through a link on the way.
+    fn deleteBack(s: *Store, arena: std.mem.Allocator, looks: *Looks, root: []const u8, top: Io.Dir, rel: []const u8, snap: *const std.StringHashMapUnmanaged(File)) !void {
         if (try s.onNewDrive(arena, looks, root, rel, snap)) return error.NewDrive;
-        try s.checkWay(arena, root, rel, null);
-        const abs = try std.fs.path.join(arena, &.{ root, try native(arena, rel) });
-        const st = try Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false });
+        const up = try s.openDown(arena, top, std.fs.path.dirnamePosix(rel) orelse "", null);
+        defer up.close(s.io);
+        const name = std.fs.path.basenamePosix(rel);
+        const st = try up.dir.statFile(s.io, name, .{ .follow_symlinks = false });
         if (st.kind != .file) return error.NotAFile;
-        try Io.Dir.cwd().deleteFile(s.io, abs);
+        try up.dir.deleteFile(s.io, name);
     }
 
-    /// Writes file `f` of a snapshot back under `root`: whole under another
-    /// name beside its place, then renamed into it. So its own name never
-    /// has half of it, and what stood there stays as it was when the write
-    /// fails (a full disk); the other file goes then. The file is a new
-    /// one. It has the permission bits the snapshot has for it, from its
-    /// first byte on, so it is never open to more than it was; where the
-    /// snapshot has none (an older one), those of the file it replaces with
-    /// the snapshot's executable bit. Nothing else of that file is kept (no
-    /// extended attributes, no ACL of its own, no second name). The folders
-    /// made on its way get their modes from `back`. Nothing there is touched
-    /// before the copy is whole; `begun`: something was, and the file did
-    /// not get there.
-    fn writeBack(s: *Store, arena: std.mem.Allocator, root: []const u8, f: File, begun: *bool, back: *Back) !void {
+    /// Writes file `f` of a snapshot back into the kept folder open as
+    /// `top`: whole under another name beside its place, then renamed into
+    /// it. So its own name never has half of it, and what stood there stays
+    /// as it was when the write fails (a full disk); the other file goes
+    /// then. The file is a new one. It has the permission bits the snapshot
+    /// has for it, from its first byte on, so it is never open to more than
+    /// it was; where the snapshot has none (an older one), those of the file
+    /// it replaces with the snapshot's executable bit. Nothing else of that
+    /// file is kept (no extended attributes, no ACL of its own, no second
+    /// name). Its folder is reached from `top` through no symbolic link
+    /// (`openDown`), and the file is made, given its mode and renamed by
+    /// that folder's handle and its own, never by a path: what is swapped
+    /// for a link meanwhile is not gone through. The folders made on its way
+    /// get their modes from `made`. Nothing there is touched before the copy
+    /// is whole; `begun`: something was, and the file did not get there.
+    fn writeBack(s: *Store, arena: std.mem.Allocator, top: Io.Dir, f: File, begun: *bool, made: *Back) !void {
         var in = Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, f.sha), .{}) catch |e| return if (e == error.FileNotFound) error.NotKept else e;
         defer in.close(s.io);
-        try s.checkWay(arena, root, f.path, back);
-        const abs = try std.fs.path.join(arena, &.{ root, try native(arena, f.path) });
-        // a link where the file was is replaced by the file; a folder there
-        // only when no file is in it
-        const there: ?Io.File.Stat = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| if (e == error.FileNotFound) null else return e;
+        const up = try s.openDown(arena, top, std.fs.path.dirnamePosix(f.path) orelse "", made);
+        defer up.close(s.io);
+        const name = std.fs.path.basenamePosix(f.path);
+        // a link where the file was is replaced by the file, never followed;
+        // a folder there only when no file is in it
+        const there: ?Io.File.Stat = up.dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch |e| if (e == error.FileNotFound) null else return e;
         if (there) |st| switch (st.kind) {
             .file, .sym_link, .directory => {},
             else => return error.NotAFile,
@@ -1647,10 +1676,14 @@ pub const Store = struct {
         const had: ?Bits = if (there) |st| if (st.kind == .file) bitsOf(st) else null else null;
         var rnd: [8]u8 = undefined;
         s.io.random(&rnd);
-        const tmp = try std.fmt.allocPrint(arena, "{s}{c}" ++ beside_prefix ++ "{s}", .{ std.fs.path.dirname(abs).?, std.fs.path.sep, &std.fmt.bytesToHex(rnd, .lower) });
-        var out = try Io.Dir.cwd().createFile(s.io, tmp, .{ .exclusive = true, .permissions = if (has_exec) if (f.mode orelse had) |m| .fromMode(m) else .default_file else .default_file });
+        var beside: [beside_prefix.len + 16]u8 = undefined;
+        @memcpy(beside[0..beside_prefix.len], beside_prefix);
+        beside[beside_prefix.len..].* = std.fmt.bytesToHex(rnd, .lower);
+        const tmp: []const u8 = &beside;
+        // (a new file of that name alone: nothing that is there is opened)
+        var out = try up.dir.createFile(s.io, tmp, .{ .exclusive = true, .permissions = if (has_exec) if (f.mode orelse had) |m| .fromMode(m) else .default_file else .default_file });
         var whole = false;
-        defer if (!whole) Io.Dir.cwd().deleteFile(s.io, tmp) catch {};
+        defer if (!whole) up.dir.deleteFile(s.io, tmp) catch {};
         {
             defer out.close(s.io);
             var buf: [64 * 1024]u8 = undefined;
@@ -1671,76 +1704,162 @@ pub const Store = struct {
         }
         if (there) |st| switch (st.kind) {
             .directory => {
-                try s.deleteEmpty(arena, abs);
+                try s.deleteEmpty(arena, up.dir, name);
                 begun.* = true;
             },
             // (Windows renames no file onto a link to a folder)
             .sym_link => if (builtin.os.tag == .windows) {
-                try Io.Dir.cwd().deleteFile(s.io, abs);
+                try up.dir.deleteFile(s.io, name);
                 begun.* = true;
             },
             else => {},
         };
-        try Io.Dir.rename(Io.Dir.cwd(), tmp, Io.Dir.cwd(), abs, s.io);
+        try Io.Dir.rename(up.dir, tmp, up.dir, name, s.io);
         whole = true;
     }
 
     /// What goes back from one snapshot: its folders' modes (`Snap.modes`),
     /// for those that are made again, and of those the ones harness could
-    /// not write in with the mode they had: they get it when all is written
-    /// (`seal`).
+    /// not get into or write in with the mode they had: they get it when
+    /// all is written (`seal`).
     const Back = struct {
         modes: Modes = .empty,
-        /// (`path`: where it is)
-        late: std.ArrayList(Folder) = .empty,
+        late: std.ArrayList(Late) = .empty,
+
+        /// A folder that was made, by its path in the kept folder ("": that
+        /// folder itself), the mode it is to end with, and what the system
+        /// knows it by: only that very folder gets the mode.
+        const Late = struct { path: []const u8, mode: Bits, inode: Io.File.INode };
     };
 
-    /// Makes the folder `abs`, which is not there; with `mode`, the
-    /// permission bits it had, never open to more.
-    fn makeFolder(s: *Store, arena: std.mem.Allocator, back: *Back, abs: []const u8, mode: ?Bits) !void {
-        if (has_exec) if (mode) |m| {
-            // harness has to write in it: what it adds for that is its owner's
-            // alone, and goes again in `seal`
-            const open = m | 0o300;
-            try Io.Dir.cwd().createDir(s.io, abs, .fromMode(open));
-            // (the process's mask may have taken bits from it)
-            try Io.Dir.cwd().setFilePermissions(s.io, abs, .fromMode(open), .{});
-            if (open != m) try back.late.append(arena, .{ .path = abs, .mode = m });
-            return;
+    /// A folder's handle, and whether it is the holder's to close (the kept
+    /// folder's own stays open for all that goes back into it).
+    const Held = struct {
+        dir: Io.Dir,
+        own: bool = true,
+
+        fn close(h: Held, io: Io) void {
+            if (h.own) h.dir.close(io);
+        }
+    };
+
+    /// Whether `name` in the open folder `in` is a symbolic link.
+    fn linkAt(s: *Store, in: Io.Dir, name: []const u8) bool {
+        const st = in.statFile(s.io, name, .{ .follow_symlinks = false }) catch return false;
+        return st.kind == .sym_link;
+    }
+
+    /// Opens the folder `name` in the open folder `in` as what it is: a
+    /// symbolic link there is never followed (error.LinkOnTheWay), a file is
+    /// error.NotAFolder. `whole`: to read its entries or set its mode.
+    fn stepInto(s: *Store, in: Io.Dir, name: []const u8, whole: bool) !Io.Dir {
+        // Windows opens the link itself as a folder when told not to follow
+        // it, so there a look comes first, as it did before there were
+        // handles here: a link put there between the look and the opening
+        // is not told from a folder on Windows.
+        if (builtin.os.tag == .windows and s.linkAt(in, name)) return error.LinkOnTheWay;
+        return in.openDir(s.io, name, .{ .follow_symlinks = false, .iterate = whole }) catch |e| switch (e) {
+            // (macOS and Linux say it differently of a link: told from a file
+            // for the words alone)
+            error.SymLinkLoop, error.NotDir => if (s.linkAt(in, name)) error.LinkOnTheWay else error.NotAFolder,
+            else => e,
         };
-        try Io.Dir.cwd().createDir(s.io, abs, .default_dir);
+    }
+
+    /// Opens the folder `rel` (`/` between its parts; "": `top` itself)
+    /// under the open folder `top`, a part at a time and through no
+    /// symbolic link. With `made`, a part that is missing is made, with the
+    /// mode it has for it, and so are those under it.
+    fn openDown(s: *Store, arena: std.mem.Allocator, top: Io.Dir, rel: []const u8, made: ?*Back) !Held {
+        var at: Held = .{ .dir = top, .own = false };
+        errdefer at.close(s.io);
+        if (rel.len == 0) return at;
+        var from: usize = 0;
+        while (from <= rel.len) {
+            const end = std.mem.indexOfScalarPos(u8, rel, from, '/') orelse rel.len;
+            const next = s.stepInto(at.dir, rel[from..end], false) catch |e| switch (e) {
+                error.FileNotFound => try s.makeFolder(arena, made orelse return e, at.dir, rel[from..end], rel[0..end]),
+                else => return e,
+            };
+            at.close(s.io);
+            at = .{ .dir = next };
+            from = end + 1;
+        }
+        return at;
+    }
+
+    /// Makes the folder `name`, which is not there, in the open folder `in`
+    /// and opens it. Where `made` has a mode for `rel`, its path in the
+    /// snapshot, it gets those bits, never open to more: set on the handle
+    /// of the folder that was made, never by its path.
+    fn makeFolder(s: *Store, arena: std.mem.Allocator, made: *Back, in: Io.Dir, name: []const u8, rel: []const u8) !Io.Dir {
+        if (has_exec) if (made.modes.get(rel)) |m| {
+            // harness has to get in and write there: what it adds for that is
+            // its owner's alone, and goes again in `seal`
+            const open = m | 0o700;
+            try in.createDir(s.io, name, .fromMode(open));
+            var dir = try s.stepInto(in, name, true);
+            errdefer dir.close(s.io);
+            // (the process's mask may have taken bits from it)
+            try dir.setPermissions(s.io, .fromMode(open));
+            if (open != m) try made.late.append(arena, .{ .path = try arena.dupe(u8, rel), .mode = m, .inode = (try dir.stat(s.io)).inode });
+            return dir;
+        };
+        try in.createDir(s.io, name, .default_dir);
+        return s.stepInto(in, name, false);
     }
 
     /// The folders made with more than they had (`makeFolder`) get their
-    /// own mode, the innermost first.
-    fn seal(s: *Store, back: *Back) void {
+    /// own mode, the innermost first: each found again from `top` through
+    /// no symbolic link, and only when it is the folder that was made.
+    fn seal(s: *Store, arena: std.mem.Allocator, top: ?Io.Dir, made: *Back) void {
+        defer made.late.clearRetainingCapacity();
+        const dir = top orelse return;
         if (has_exec) {
-            var i = back.late.items.len;
-            while (i > 0) : (i -= 1) {
-                const d = back.late.items[i - 1];
-                Io.Dir.cwd().setFilePermissions(s.io, d.path, .fromMode(d.mode), .{}) catch {};
-            }
+            var i = made.late.items.len;
+            while (i > 0) : (i -= 1) s.sealOne(arena, dir, made.late.items[i - 1]) catch {};
         }
-        back.late.clearRetainingCapacity();
     }
 
-    /// Makes the folder `name`, at `root`, again where it is gone, with
-    /// those over it and the mode `back` has for it; never through a
-    /// symbolic link in the workspace.
-    fn makeRoot(s: *Store, arena: std.mem.Allocator, name: []const u8, root: []const u8, back: *Back) !void {
-        if (!isGone(s.io, root)) return;
-        // (the workspace itself, and an environment's home, are harness's)
-        if (depth(name) > 1 and !std.mem.startsWith(u8, name, "env:")) {
-            var top = root;
-            for (0..depth(name)) |_| top = std.fs.path.dirname(top) orelse return error.NotAFolder;
-            // (those over it are no folders of the snapshot's)
-            var over: Back = .{};
-            try s.checkWay(arena, top, name, &over);
-        } else if (std.fs.path.dirname(root)) |up| try Io.Dir.cwd().createDirPath(s.io, up);
-        try s.makeFolder(arena, back, root, back.modes.get(""));
+    fn sealOne(s: *Store, arena: std.mem.Allocator, top: Io.Dir, d: Back.Late) !void {
+        if (d.path.len == 0) {
+            if ((try top.stat(s.io)).inode != d.inode) return error.NotAFolder;
+            return top.setPermissions(s.io, .fromMode(d.mode));
+        }
+        const up = try s.openDown(arena, top, std.fs.path.dirnamePosix(d.path) orelse "", null);
+        defer up.close(s.io);
+        var dir = try s.stepInto(up.dir, std.fs.path.basenamePosix(d.path), true);
+        defer dir.close(s.io);
+        if ((try dir.stat(s.io)).inode != d.inode) return error.NotAFolder;
+        try dir.setPermissions(s.io, .fromMode(d.mode));
     }
 
-    /// What is said of a folder `makeRoot` couldn't make.
+    /// Opens the kept folder `name`, at `root`, as what it is: from the
+    /// workspace down a folder at a time and through no symbolic link (the
+    /// workspace itself and an environment's home, harness's own, from the
+    /// folder over them). With `made`, it is made again where it is gone,
+    /// with those over it and the mode `made` has for it. All that undo and
+    /// restore make, write, delete or change the mode of is reached from
+    /// this handle. The caller closes it.
+    fn openRoot(s: *Store, arena: std.mem.Allocator, name: []const u8, root: []const u8, made: ?*Back) !Io.Dir {
+        const below = if (std.mem.eql(u8, name, "/") or std.mem.startsWith(u8, name, "env:")) std.fs.path.basename(root) else name;
+        var over: []const u8 = root;
+        for (0..1 + std.mem.count(u8, below, "/")) |_| over = std.fs.path.dirname(over) orelse return error.NotAFolder;
+        if (made != null) try Io.Dir.cwd().createDirPath(s.io, over);
+        var from = try Io.Dir.cwd().openDir(s.io, over, .{});
+        defer from.close(s.io);
+        // (those over it are no folders of the snapshot's)
+        var plain: Back = .{};
+        const up = try s.openDown(arena, from, std.fs.path.dirnamePosix(below) orelse "", if (made != null) &plain else null);
+        defer up.close(s.io);
+        const last = std.fs.path.basenamePosix(below);
+        return s.stepInto(up.dir, last, true) catch |e| switch (e) {
+            error.FileNotFound => s.makeFolder(arena, made orelse return e, up.dir, last, ""),
+            else => e,
+        };
+    }
+
+    /// What is said of a folder `openRoot` couldn't make.
     fn cantMake(arena: std.mem.Allocator, e: anyerror) ![]const u8 {
         return std.fmt.allocPrint(arena, "the folder is gone and can't be made: {s}", .{switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -1750,30 +1869,15 @@ pub const Store = struct {
     }
 
     /// Every folder from `root` to `rel`'s must be a folder, never a
-    /// symbolic link; with `back`, those missing are made, each with the
-    /// mode it has for it.
-    fn checkWay(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8, back: ?*Back) !void {
+    /// symbolic link. For a look alone: what is changed goes by handles
+    /// (`openDown`).
+    fn checkWay(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8) !void {
         const parent = std.fs.path.dirnamePosix(rel) orelse return;
-        var from: usize = 0;
-        var missing = false;
-        while (from <= parent.len) {
-            const end = std.mem.indexOfScalarPos(u8, parent, from, '/') orelse parent.len;
-            const at = try std.fs.path.join(arena, &.{ root, try native(arena, parent[0..end]) });
-            from = end + 1;
-            // (the rest is not there either)
-            if (missing) {
-                try s.makeFolder(arena, back.?, at, back.?.modes.get(parent[0..end]));
-                continue;
-            }
-            const st = Io.Dir.cwd().statFile(s.io, at, .{ .follow_symlinks = false }) catch |e| switch (e) {
-                error.FileNotFound => {
-                    const b = back orelse return e;
-                    try s.makeFolder(arena, b, at, b.modes.get(parent[0..end]));
-                    missing = true;
-                    continue;
-                },
-                else => return e,
-            };
+        var at: []const u8 = root;
+        var parts = std.mem.splitScalar(u8, parent, '/');
+        while (parts.next()) |part| {
+            at = try std.fs.path.join(arena, &.{ at, part });
+            const st = try Io.Dir.cwd().statFile(s.io, at, .{ .follow_symlinks = false });
             if (st.kind == .sym_link) return error.LinkOnTheWay;
             if (st.kind != .directory) return error.NotAFolder;
         }
@@ -3264,6 +3368,114 @@ test "undo_and_restore_put_back_the_permission_bits_a_file_and_a_folder_had" {
     const w = try f.store.restore(a, f.source(), narrow.id, .{});
     try t.expectEqual(4, w.written.len);
     try t.expectEqual(0, Watched.seen);
+}
+
+/// Something else at work in the folder while a restore writes: at the
+/// first bytes written, `src/ro` is moved away and a link to `outside`
+/// (`link`), or another folder, stands in its place.
+const Swapped = struct {
+    var dir: ?Io.Dir = null;
+    var link = true;
+
+    fn write(io: Io, out: Io.File, bytes: []const u8) anyerror!void {
+        if (dir) |d| {
+            dir = null;
+            try Io.Dir.rename(d, "src/ro", d, "src/ro-moved", io);
+            if (link) try d.symLink(io, "../outside", "src/ro", .{ .is_directory = true }) else try d.createDir(io, "src/ro", .fromMode(0o755));
+        }
+        try out.writeStreamingAll(io, bytes);
+    }
+};
+
+test "a_folder_swapped_for_a_link_while_files_go_back_changes_nothing_outside" {
+    if (!posix) return;
+    for ([_]bool{ true, false }) |link| {
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        try f.put("ro/one.md", "1");
+        try f.put("ro/two.md", "2");
+        try setMode(&f, "ro", 0o500);
+        const before = try f.take("");
+        try setMode(&f, "ro", 0o700);
+        try f.tmp.dir.deleteTree(t.io, "src/ro");
+        try f.tmp.dir.createDirPath(t.io, "outside");
+        try f.tmp.dir.writeFile(t.io, .{ .sub_path = "outside/keep", .data = "kept" });
+        try f.tmp.dir.setFilePermissions(t.io, "outside", .fromMode(0o755), .{});
+        f.store.write_out = Swapped.write;
+        Swapped.dir = f.tmp.dir;
+        Swapped.link = link;
+        const r = try f.store.restore(a, f.source(), before.id, .{});
+        try t.expect(Swapped.dir == null);
+        // nothing outside has another mode, or a file more
+        try t.expectEqual(0o755, (try f.tmp.dir.statFile(t.io, "outside", .{})).permissions.toMode() & 0o777);
+        var out = try f.tmp.dir.openDir(t.io, "outside", .{ .iterate = true });
+        defer out.close(t.io);
+        var it = out.iterate();
+        while (try it.next(t.io)) |e| try t.expectEqualStrings("keep", e.name);
+        // the file that was being written is where its folder went
+        try t.expectEqualStrings("1", try f.get("ro-moved/one.md"));
+        if (link) {
+            // and the next one is not written through the link
+            try t.expectEqual(1, r.failed.len);
+            try t.expectEqualStrings("ro/two.md", r.failed[0].path);
+            try t.expectEqualStrings("a symbolic link on the way", r.failed[0].why);
+            try t.expectEqual(.sym_link, (try f.tmp.dir.statFile(t.io, "src/ro", .{ .follow_symlinks = false })).kind);
+        } else {
+            // another folder there is not the one that was made: it keeps its mode
+            try t.expectEqual(0, r.failed.len);
+            try t.expectEqualStrings("2", try f.get("ro/two.md"));
+            try t.expectEqual(0o755, try modeOf(&f, "ro"));
+        }
+        try setMode(&f, "ro-moved", 0o700);
+    }
+}
+
+test "a_link_where_a_folder_or_a_file_should_be_is_never_gone_through" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a/b/deep.md", "deep");
+    try f.put("a/made.md", "of before");
+    try f.put("key", "mine");
+    try setMode(&f, "key", 0o600);
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.tmp.dir.deleteFile(t.io, "src/a/b/deep.md");
+    try f.put("a/b/new.md", "the run's");
+    try f.tmp.dir.deleteFile(t.io, "src/key");
+    _ = try runSnap(&f, .after, 41, 0);
+    // since the run: a/b is a link to a folder outside that has the run's
+    // file too, and key a link to a file outside
+    try f.tmp.dir.createDirPath(t.io, "outside");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "outside/new.md", .data = "the run's" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "outside/theirs", .data = "theirs" });
+    try f.tmp.dir.setFilePermissions(t.io, "outside/theirs", .fromMode(0o644), .{});
+    try f.tmp.dir.deleteTree(t.io, "src/a/b");
+    try f.tmp.dir.symLink(t.io, "../../outside", "src/a/b", .{ .is_directory = true });
+    try f.tmp.dir.symLink(t.io, "../outside/theirs", "src/key", .{});
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    // nothing is made, deleted or changed in its mode out there
+    try t.expect(f.gone("outside/deep.md"));
+    try t.expectEqualStrings("the run's", try f.tmp.dir.readFileAlloc(t.io, "outside/new.md", a, .unlimited));
+    try t.expectEqualStrings("theirs", try f.tmp.dir.readFileAlloc(t.io, "outside/theirs", a, .unlimited));
+    try t.expectEqual(0o644, (try f.tmp.dir.statFile(t.io, "outside/theirs", .{})).permissions.toMode() & 0o777);
+    try t.expectEqual(0, u.undone.len);
+    // a restore replaces the link that is where a file was, by the file with
+    // its own mode, and leaves what the link led to
+    const r = try f.store.restore(a, f.source(), 1, .{});
+    try expectNames(&.{"key"}, r.written);
+    try t.expectEqual(1, r.failed.len);
+    try t.expectEqualStrings("a/b/deep.md", r.failed[0].path);
+    try t.expectEqualStrings("a symbolic link on the way", r.failed[0].why);
+    try t.expectEqual(.file, (try f.tmp.dir.statFile(t.io, "src/key", .{ .follow_symlinks = false })).kind);
+    try t.expectEqual(0o600, try modeOf(&f, "key"));
+    try t.expectEqualStrings("theirs", try f.tmp.dir.readFileAlloc(t.io, "outside/theirs", a, .unlimited));
+    try t.expectEqual(0o644, (try f.tmp.dir.statFile(t.io, "outside/theirs", .{})).permissions.toMode() & 0o777);
+    try t.expect(f.gone("outside/deep.md"));
+    try t.expectEqualStrings("the run's", try f.tmp.dir.readFileAlloc(t.io, "outside/new.md", a, .unlimited));
 }
 
 test "a_snapshot_of_before_modes_were_kept_puts_the_executable_bit_back_as_it_did" {

@@ -196,6 +196,11 @@ under `harness-vVERSION`.
   not while it is written. A run that only changes a file's bits has changed
   it, and Undo takes that back. Snapshots taken before this version know the
   executable bit alone, as before.
+- Undo and `/restore` reach every file and folder they write, delete or set
+  the mode of from the kept folder itself, one folder at a time, and follow no
+  symbolic link on the way (Linux, macOS). They looked first and then went by
+  the path, so a command still running in the workspace could put a link in a
+  folder's place in between.
 - Undo and `/restore` make a folder again that is gone, then put its files
   back. They put none back and said "Not put back: a.md (FileNotFound)." Where
   it can't be made: "the folder is gone and can't be made: not allowed".
