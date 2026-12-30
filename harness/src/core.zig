@@ -30880,10 +30880,16 @@ const Fix = struct {
         }
     }
 
-    /// The owner presses the last question's button that answers `which`.
+    /// The owner presses the last question's button that answers `which`,
+    /// once it is there: a question is known of before it is sent.
     fn press(f: *Fix, which: []const u8) !void {
-        const b = f.lastButtons();
-        f.core.handleCallback(42, b.msg, b.get(which) orelse return error.NoSuchButton);
+        var waited: u32 = 0;
+        while (waited < 8000) : (waited += 5) {
+            const b = f.lastButtons();
+            if (b.get(which)) |data| return f.core.handleCallback(42, b.msg, data);
+            t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        }
+        return error.NoSuchButton;
     }
 };
 
