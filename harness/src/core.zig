@@ -36437,15 +36437,44 @@ test "an_undo_or_a_restore_that_changed_nothing_offers_no_way_back" {
     const old = try std.fs.path.join(a, &.{ notes, "old.md" });
     try t.expectEqualStrings("the run's", try Io.Dir.cwd().readFileAlloc(t.io, old, a, .unlimited));
     if (builtin.os.tag == .windows) return;
-    // one that broke off in a file does: it is there and can't be read
+    // nor one whose kept copy is there and can't be read: the file is written
+    // beside its place first, so it stays as it is
     try Io.Dir.cwd().createDirPath(t.io, object);
     const said = try f.core.command(a, "/restore notes 1");
     try expectHas(said, "Restored notes to 1: nothing was written. Not put back: old.md (");
-    try expectHas(said, " undoes it.");
-    const way = said[std.mem.indexOf(u8, said, "/restore notes ") orelse return error.TestUnexpectedResult .. std.mem.indexOf(u8, said, " undoes it.").?];
-    try t.expectEqualStrings("", try Io.Dir.cwd().readFileAlloc(t.io, old, a, .unlimited));
-    try expectHas(try f.core.command(a, way), ": wrote old.md.");
+    try expectNot(said, " undoes it.");
     try t.expectEqualStrings("the run's", try Io.Dir.cwd().readFileAlloc(t.io, old, a, .unlimited));
+}
+
+/// A disk with no room left.
+fn fullDisk(_: Io, _: Io.File, _: []const u8) anyerror!void {
+    return error.NoSpaceLeft;
+}
+
+test "an_undo_on_a_full_disk_leaves_no_half_file_and_the_next_undo_puts_it_back" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try runInNotes(&f, notes, 41, &.{ .{ "old.md", null }, .{ "made.md", "the run's" } }); // 1, 2
+    const room = f.core.snaps.write_out;
+    f.core.snaps.write_out = fullDisk;
+    try t.expectEqualStrings("Undid run 41: removed notes/made.md.\nNot put back: notes/old.md (the disk is full).\n/restore notes 3 takes the undo back.", try f.core.command(a, "/undo 41"));
+    // nothing under its name, and nothing beside it
+    var dir = try Io.Dir.cwd().openDir(t.io, notes, .{ .iterate = true });
+    defer dir.close(t.io);
+    var it = dir.iterate();
+    while (try it.next(t.io)) |e| {
+        std.debug.print("left in notes: {s}\n", .{e.name});
+        return error.TestUnexpectedResult;
+    }
+    try t.expectEqualStrings("Nothing more of run 41 was undone.\nNot put back: notes/old.md (the disk is full).", try f.core.command(a, "/undo 41"));
+    // with room again
+    f.core.snaps.write_out = room;
+    try t.expectEqualStrings("Undid run 41: put back notes/old.md.\n/restore notes 5 takes the undo back.", try f.core.command(a, "/undo 41"));
+    try t.expectEqualStrings("old", try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ notes, "old.md" }), a, .unlimited));
+    try t.expectEqualStrings("Run 41's changes are undone already.", try f.core.command(a, "/undo 41"));
 }
 
 test "a_folder_that_is_a_link_to_nothing_is_not_said_to_be_outside" {

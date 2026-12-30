@@ -184,6 +184,11 @@ under `harness-vVERSION`.
   goes back with its `-wal` file, or both stay.
 - `/undo`, `/restore` and `/snapshot` say "the disk is full", no longer
   "NoSpaceLeft".
+- Undo and `/restore` write a file whole beside its place and then move it
+  there. On a full disk they left half of it under its name ("Not put back:
+  big2 (the disk is full)." beside a big2 cut off), and the next `/undo` took
+  that half for a change of yours and left it. Now the file stays as it was,
+  and the next `/undo RUN` puts it back once there is room.
 - Undo and `/restore` make a folder again that is gone, then put its files
   back. They put none back and said "Not put back: a.md (FileNotFound)." Where
   it can't be made: "the folder is gone and can't be made: not allowed".

@@ -100,13 +100,17 @@ started it, files, changes, label). `/changes FOLDER ID` says which files
 were added, changed and removed since the snapshot before. `/restore
 FOLDER ID` puts the folder back (the last word is the id, so a folder's
 name may have spaces: `/restore my notes 3`): refused while a run is going, it takes a
-snapshot first, writes back each file that differs (in place, never
+snapshot first, writes back each file that differs (whole beside its
+place, then moved into it; never
 through a symbolic link), deletes files the snapshot doesn't have (those
 it had left out stay, also what lies in a folder `skip` named then and
 doesn't now: "2 files the snapshot had left out stay."), and says what it wrote and deleted and the id that
 undoes it (one that changed nothing names none). A folder that is gone is made
 again; where that can't be, nothing is written: "Not restored: the folder is
-gone and can't be made: not allowed." A file that the snapshot taken first leaves out (a `skip` line
+gone and can't be made: not allowed." A file that can't be written whole (a full
+disk) stays as it was, or stays away, and is named with why: "Not put back:
+big.bin (the disk is full)."; the same `/restore`, or `/undo RUN`, puts it back
+once there is room. A file that the snapshot taken first leaves out (a `skip` line
 added since, a file grown over 100 MiB, one that can't be read) is not written
 over, since no snapshot has what it holds now: "Left as they are: big.bin
 (over 100 MiB now), cache/ (left out by skip now)." One of those that isn't

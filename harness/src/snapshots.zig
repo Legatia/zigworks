@@ -22,6 +22,9 @@ const Io = std.Io;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 const fold = builtin.os.tag == .macos or builtin.os.tag == .windows;
+/// How the name begins that a file has while it is written back, beside
+/// its place (`Store.writeBack`), followed by 16 hex digits.
+const beside_prefix = ".harness-tmp-";
 const has_exec = Io.File.Permissions.has_executable_bit;
 
 /// Makes `dst`, a new file, share `src`'s blocks where the file system can
@@ -341,6 +344,9 @@ pub const Store = struct {
     /// Stored secrets, masked in labels before they are written.
     masks: ?*masks_mod.List = null,
     clone: ?CloneFn = platform_clone,
+    /// Writes the next bytes of a file that is put back (a test's own
+    /// stands in for a full disk).
+    write_out: *const fn (Io, Io.File, []const u8) anyerror!void = writeOut,
     /// `[limits] snapshot_mb`: the objects all snapshots name, at most.
     total_mb: u32 = 5120,
     /// A folder with more files, or more bytes, gets no snapshot.
@@ -1553,9 +1559,14 @@ pub const Store = struct {
         try Io.Dir.cwd().deleteFile(s.io, abs);
     }
 
-    /// Writes file `f` of a snapshot back under `root`. Nothing there is
-    /// touched before the kept copy is open; `begun`: something was, whether
-    /// all of it came to its end or not.
+    /// Writes file `f` of a snapshot back under `root`: whole under another
+    /// name beside its place, then renamed into it. So its own name never
+    /// has half of it, and what stood there stays as it was when the write
+    /// fails (a full disk); the other file goes then. The file is a new
+    /// one: it has the mode of the one it replaces, with the snapshot's
+    /// executable bit, and nothing else of it (no extended attributes, no
+    /// ACL of its own, no second name). Nothing there is touched before the
+    /// copy is whole; `begun`: something was, and the file did not get there.
     fn writeBack(s: *Store, arena: std.mem.Allocator, root: []const u8, f: File, begun: *bool) !void {
         var in = Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, f.sha), .{}) catch |e| return if (e == error.FileNotFound) error.NotKept else e;
         defer in.close(s.io);
@@ -1563,38 +1574,47 @@ pub const Store = struct {
         const abs = try std.fs.path.join(arena, &.{ root, try native(arena, f.path) });
         // a link where the file was is replaced by the file; a folder there
         // only when no file is in it
-        if (Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false })) |st| switch (st.kind) {
-            .file => {},
-            .sym_link => {
-                try Io.Dir.cwd().deleteFile(s.io, abs);
-                begun.* = true;
-            },
+        const there: ?Io.File.Stat = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| if (e == error.FileNotFound) null else return e;
+        if (there) |st| switch (st.kind) {
+            .file, .sym_link, .directory => {},
+            else => return error.NotAFile,
+        };
+        const had: ?std.posix.mode_t = if (has_exec) if (there) |st| if (st.kind == .file) st.permissions.toMode() & 0o777 else null else null else null;
+        var rnd: [8]u8 = undefined;
+        s.io.random(&rnd);
+        const tmp = try std.fmt.allocPrint(arena, "{s}{c}" ++ beside_prefix ++ "{s}", .{ std.fs.path.dirname(abs).?, std.fs.path.sep, &std.fmt.bytesToHex(rnd, .lower) });
+        var out = try Io.Dir.cwd().createFile(s.io, tmp, .{ .exclusive = true, .permissions = if (has_exec) if (had) |m| .fromMode(m) else .default_file else .default_file });
+        var whole = false;
+        defer if (!whole) Io.Dir.cwd().deleteFile(s.io, tmp) catch {};
+        {
+            defer out.close(s.io);
+            var buf: [64 * 1024]u8 = undefined;
+            while (true) {
+                const got = try readSome(in, s.io, &buf);
+                if (got == 0) break;
+                try s.write_out(s.io, out, buf[0..got]);
+            }
+            if (has_exec) {
+                const mode = (try out.stat(s.io)).permissions.toMode() & 0o777;
+                const base = had orelse mode;
+                const want = if (f.exec) base | ((base & 0o444) >> 2) else base & ~@as(std.posix.mode_t, 0o111);
+                if (want != mode) try out.setPermissions(s.io, .fromMode(want));
+            }
+        }
+        if (there) |st| switch (st.kind) {
             .directory => {
                 try s.deleteEmpty(arena, abs);
                 begun.* = true;
             },
-            else => return error.NotAFile,
-        } else |e| if (e != error.FileNotFound) return e;
-        // in place where it exists, so it keeps what it was given
-        var out = Io.Dir.cwd().createFile(s.io, abs, .{ .exclusive = true, .read = true }) catch |e| switch (e) {
-            error.PathAlreadyExists => try Io.Dir.cwd().openFile(s.io, abs, .{ .mode = .read_write, .follow_symlinks = false, .allow_directory = false }),
-            else => return e,
+            // (Windows renames no file onto a link to a folder)
+            .sym_link => if (builtin.os.tag == .windows) {
+                try Io.Dir.cwd().deleteFile(s.io, abs);
+                begun.* = true;
+            },
+            else => {},
         };
-        defer out.close(s.io);
-        if ((try out.stat(s.io)).kind != .file) return error.NotAFile;
-        begun.* = true;
-        try out.setLength(s.io, 0);
-        var buf: [64 * 1024]u8 = undefined;
-        while (true) {
-            const got = try readSome(in, s.io, &buf);
-            if (got == 0) break;
-            try out.writeStreamingAll(s.io, buf[0..got]);
-        }
-        if (has_exec) {
-            const mode = (try out.stat(s.io)).permissions.toMode();
-            const want = if (f.exec) mode | ((mode & 0o444) >> 2) else mode & ~@as(std.posix.mode_t, 0o111);
-            if (want != mode) try out.setPermissions(s.io, .fromMode(want));
-        }
+        try Io.Dir.rename(Io.Dir.cwd(), tmp, Io.Dir.cwd(), abs, s.io);
+        whole = true;
     }
 
     /// Makes the folder `name`, at `root`, again where it is gone, with
@@ -2062,6 +2082,10 @@ fn readSome(f: Io.File, io: Io, buf: []u8) !usize {
         error.EndOfStream => 0,
         else => e,
     };
+}
+
+fn writeOut(io: Io, out: Io.File, bytes: []const u8) anyerror!void {
+    try out.writeStreamingAll(io, bytes);
 }
 
 const Hashed = struct { sha: [64]u8, size: u64 };
@@ -2890,19 +2914,21 @@ test "a_file_whose_kept_copy_is_gone_costs_nothing_that_stands_in_its_place" {
         try t.expect(!r.begun);
         const st = try f.tmp.dir.statFile(t.io, "src/e.md", .{ .follow_symlinks = false });
         try t.expectEqual(@as(Io.File.Kind, if (link) .sym_link else .directory), st.kind);
-        // one that is there and can't be read: what stood there is gone by
-        // then, so there is a way back
+        // one that is there and can't be read: the same, for nothing there
+        // is touched before the file is whole beside it
         if (!posix) continue;
         try Io.Dir.cwd().createDirPath(t.io, object);
         const half = try f.store.restore(a, f.source(), before.id, .{});
         try t.expectEqual(1, half.failed.len);
         try t.expectEqual(0, half.written.len + half.deleted.len);
-        try t.expect(half.begun);
-        try t.expectEqualStrings("", try f.get("e.md"));
+        try t.expect(!half.begun);
+        const still = try f.tmp.dir.statFile(t.io, "src/e.md", .{ .follow_symlinks = false });
+        try t.expectEqual(@as(Io.File.Kind, if (link) .sym_link else .directory), still.kind);
+        try expectNames(&.{ "e.md", "g.md" }, try namesInSrc(&f));
     }
 }
 
-test "an_undo_that_broke_off_in_a_file_has_a_way_back_and_one_that_wrote_nothing_has_none" {
+test "an_undo_that_wrote_nothing_has_no_way_back_and_a_copy_that_can_t_be_read_costs_nothing" {
     var f: Fx = undefined;
     try f.init();
     defer f.deinit();
@@ -2919,15 +2945,87 @@ test "an_undo_that_broke_off_in_a_file_has_a_way_back_and_one_that_wrote_nothing
     try t.expectEqual(0, none.snapshot);
     try t.expectEqualStrings("the run's", try f.get("a.md"));
     if (!posix) return;
-    // it is there and can't be read: the file is empty by then
+    // it is there and can't be read: the file stays as the run left it
     try Io.Dir.cwd().createDirPath(t.io, object);
     const half = (try f.store.undo(a, 41, f.root, null)).folders[0];
     try t.expectEqual(1, half.failed.len);
     try t.expectEqual(0, half.undone.len);
-    try t.expectEqualStrings("", try f.get("a.md"));
-    try t.expect(half.snapshot > 0);
-    _ = try f.store.restore(a, f.source(), half.snapshot, .{});
+    try t.expectEqual(0, half.snapshot);
     try t.expectEqualStrings("the run's", try f.get("a.md"));
+    try expectNames(&.{"a.md"}, try namesInSrc(&f));
+}
+
+/// A disk that takes `room` bytes more and then is full.
+const SmallDisk = struct {
+    var room: usize = 0;
+
+    fn write(io: Io, out: Io.File, bytes: []const u8) anyerror!void {
+        const fits = @min(room, bytes.len);
+        try out.writeStreamingAll(io, bytes[0..fits]);
+        room -= fits;
+        if (fits < bytes.len) return error.NoSpaceLeft;
+    }
+};
+
+/// The names in `src`, sorted.
+fn namesInSrc(f: *Fx) ![]const []const u8 {
+    const a = f.arena.allocator();
+    var dir = try f.tmp.dir.openDir(t.io, "src", .{ .iterate = true });
+    defer dir.close(t.io);
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (try it.next(t.io)) |e| try out.append(a, try a.dupe(u8, e.name));
+    return sorted(a, out.items);
+}
+
+test "a_file_that_can_t_be_written_whole_stays_as_it_was_and_the_next_undo_puts_it_back" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const one: []const u8 = &@as([900]u8, @splat('1'));
+    const two: []const u8 = &@as([900]u8, @splat('2'));
+    try f.put("big1", one);
+    try f.put("big2", two);
+    try f.put("plan.md", "the plan, as it was before the run");
+    const before = try runSnap(&f, .before, 41, 0);
+    try f.tmp.dir.deleteFile(t.io, "src/big1");
+    try f.tmp.dir.deleteFile(t.io, "src/big2");
+    try f.put("plan.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    // the disk takes plan.md, big1 and half of big2
+    f.store.write_out = SmallDisk.write;
+    SmallDisk.room = "the plan, as it was before the run".len + 900 + 450;
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{ "src/big1", "src/plan.md" }, u.undone);
+    try t.expectEqual(1, u.failed.len);
+    try t.expectEqualStrings("src/big2", u.failed[0].path);
+    try t.expectEqualStrings("the disk is full", u.failed[0].why);
+    // no half of big2, under its name or another
+    try expectNames(&.{ "big1", "plan.md" }, try namesInSrc(&f));
+    try t.expectEqualStrings(one, try f.get("big1"));
+    // with room again the same undo puts it back
+    f.store.write_out = writeOut;
+    const more = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/big2"}, more.undone);
+    try t.expectEqual(0, more.failed.len + more.left.len);
+    try t.expectEqualStrings(two, try f.get("big2"));
+    // a restore the same, and a file that is there stays as it is
+    try f.tmp.dir.deleteFile(t.io, "src/big2");
+    try f.put("plan.md", "mine now");
+    f.store.write_out = SmallDisk.write;
+    SmallDisk.room = 10;
+    const r = try f.store.restore(a, f.source(), before.id, .{});
+    try t.expectEqual(2, r.failed.len);
+    try t.expectEqual(0, r.written.len);
+    try t.expect(!r.begun);
+    try expectNames(&.{ "big1", "plan.md" }, try namesInSrc(&f));
+    try t.expectEqualStrings("mine now", try f.get("plan.md"));
+    f.store.write_out = writeOut;
+    const again = try f.store.restore(a, f.source(), before.id, .{});
+    try expectNames(&.{ "big2", "plan.md" }, again.written);
+    try t.expectEqualStrings(two, try f.get("big2"));
+    try t.expectEqualStrings("the plan, as it was before the run", try f.get("plan.md"));
 }
 
 /// Where the store keeps the text `data`.
