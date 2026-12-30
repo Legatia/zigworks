@@ -89,7 +89,8 @@ folders that keep snapshots."; the folder's newest snapshot stays, whatever
 it is). So a run that changed files can be undone until 50 newer versions
 of that folder are there, however many runs only looked: the snapshot taken
 before it is kept with the one taken after it. Of runs that were cut off, with
-no snapshot after them, the folder keeps no more than that number either. You take one with `/snapshot FOLDER
+no snapshot after them, the folder keeps no more than that number either, and
+an undo or a restore that changed nothing (a full disk) pushes no version out. You take one with `/snapshot FOLDER
 [LABEL]`, and the agent with its `snapshot` tool, of any workspace
 folder. A folder's name may have spaces: `/snapshot my notes before the
 trip` takes the most words that name a folder there is ("my notes"), and

@@ -122,6 +122,8 @@ pub const Take = struct {
     /// A folder that isn't there is an error (by hand, the tool), not an
     /// empty snapshot (before and after a run).
     must_exist: bool = false,
+    /// An undo or a restore takes it for itself (`Header.own`).
+    own: bool = false,
 };
 
 pub const Taken = struct {
@@ -374,6 +376,9 @@ const Header = struct {
     place: ?Place = null,
     /// The folder's own permission bits; null: not known, or it wasn't there.
     mode: ?Bits = null,
+    /// An undo or a restore took it for itself, and has changed nothing (or
+    /// was cut off): no version (`Store.surplus`, `Store.isWayBack`).
+    own: bool = false,
 };
 const Snap = struct {
     header: Header,
@@ -574,7 +579,7 @@ pub const Store = struct {
         const short = util.cut(opts.label, 200);
         const label = if (s.masks) |m| m.scrubAlloc(arena, short) catch short else short;
         var out: std.ArrayList(u8) = .empty;
-        try writeHeader(&out, arena, .{ .folder = src.name, .time = time, .label = label, .rid = opts.by.rid, .run = opts.by.run, .agent = opts.by.agent, .by = opts.by.by, .conversation = opts.by.conversation, .parent = opts.by.parent, .when = opts.when, .files = files.items.len, .changed = changed, .bytes = bytes, .place = if (found.missing) .missing else s.place_of(s.io, src.path, depth(src.name)), .mode = found.mode });
+        try writeHeader(&out, arena, .{ .folder = src.name, .time = time, .label = label, .rid = opts.by.rid, .run = opts.by.run, .agent = opts.by.agent, .by = opts.by.by, .conversation = opts.by.conversation, .parent = opts.by.parent, .when = opts.when, .files = files.items.len, .changed = changed, .bytes = bytes, .place = if (found.missing) .missing else s.place_of(s.io, src.path, depth(src.name)), .mode = found.mode, .own = opts.own });
         for (files.items) |nf| {
             try out.print(arena, "{s}\t{d}\t{s}\t{d}\t", .{ &nf.sha, nf.size, if (nf.exec) "x" else "-", nf.mtime });
             try util.escapeField(&out, arena, nf.path);
@@ -1018,7 +1023,7 @@ pub const Store = struct {
         const n_left = left.items.len;
         // snapshotted first, so a restore of it takes the undo back
         const src: Source = .{ .name = name, .path = root, .base = base, .skip = if (f) |fs| try skipsFor(fs.*, arena, base) else &.{} };
-        const first = s.takeLocked(arena, src, .{ .when = .hand, .label = try std.fmt.allocPrint(arena, "before undoing run {d}", .{rid}) }) catch |e| {
+        const first = s.takeLocked(arena, src, .{ .when = .hand, .label = try std.fmt.allocPrint(arena, "before undoing run {d}", .{rid}), .own = true }) catch |e| {
             res.refused = whyNot(e);
             return res;
         };
@@ -1102,7 +1107,10 @@ pub const Store = struct {
         res.undone = sorted(arena, undone.items) catch undone.items;
         res.removed = sorted(arena, removed.items) catch removed.items;
         res.failed = failed.items;
-        if (undone.items.len > 0 or begun) res.snapshot = first.id;
+        if (undone.items.len > 0 or begun) {
+            res.snapshot = first.id;
+            s.isWayBack(arena, fdir, first.id) catch {};
+        }
         return res;
     }
 
@@ -1525,7 +1533,7 @@ pub const Store = struct {
         // a drive's: made, the folder would lie where it is mounted
         if (gone and target.header.place == .mounted) return .{ .before_id = 0, .written = &.{}, .deleted = &.{}, .failed = &.{}, .refused = "it is not mounted now" };
         // (takeLocked refuses a folder that is a symbolic link)
-        const first = try s.takeLocked(arena, src, .{ .when = .hand, .label = try std.fmt.allocPrint(arena, "before restoring {d}", .{id}), .by = by });
+        const first = try s.takeLocked(arena, src, .{ .when = .hand, .label = try std.fmt.allocPrint(arena, "before restoring {d}", .{id}), .by = by, .own = true });
         if (first.refused != null) return error.CannotUndo;
         // (always made anew, so what it left out is as the folder is now)
         const now = try s.load(arena, fdir, first.id);
@@ -1633,6 +1641,7 @@ pub const Store = struct {
         s.seal(arena, top, &made);
         made.looseTo(arena, "", &failed);
         const stays = keptList(arena, &kept) catch kept.values();
+        if (written.items.len + deleted.items.len > 0 or begun) s.isWayBack(arena, fdir, first.id) catch {};
         s.logLine(.{ .event = "restore", .folder = src.name, .id = id, .before_id = first.id, .written = written.items.len, .deleted = deleted.items.len, .left = keptFiles(stays), .going = if (going.len > 0) going else null });
         return .{ .before_id = first.id, .written = sorted(arena, written.items) catch written.items, .deleted = sorted(arena, deleted.items) catch deleted.items, .failed = failed.items, .begun = begun, .left_out = left_out, .kept = stays };
     }
@@ -1776,11 +1785,13 @@ pub const Store = struct {
     /// or by the tool, and one that found something changed. With them stay
     /// all that are newer than the oldest of those, and the "before" of each
     /// "after" that stays, so that a run with changes can be undone until
-    /// `n` newer versions are there. A "before" with no "after" (a run that
-    /// is going, or was cut off) that found nothing changed is no version,
-    /// but is not kept for ever either: it goes once `n` are newer of
-    /// versions and of others like it, which push out no version. The
-    /// newest of all always stays: the next one's number goes on from it.
+    /// `n` newer versions are there. No version is a "before" with no
+    /// "after" (a run that is going, or was cut off) that found nothing
+    /// changed, nor one that an undo or a restore took for itself and then
+    /// changed nothing (a full disk).
+    /// They push out no version, but are not kept for ever either: each goes
+    /// once `n` are newer of versions and of others like it. The newest of
+    /// all always stays: the next one's number goes on from it.
     fn surplus(s: *Store, arena: std.mem.Allocator, fdir: []const u8, known: []const u64, n: usize) ![]const bool {
         const heads = try arena.alloc(?Header, known.len);
         for (known, heads) |id, *h| h.* = s.header(arena, fdir, id) catch null;
@@ -1829,11 +1840,13 @@ pub const Store = struct {
         while (i > 0) : (i -= 1) {
             if (goes[i - 1]) continue;
             // (one whose first line can't be read counts, as each did)
-            if (heads[i - 1]) |h| if (h.rid > 0 and h.changed == 0 and (h.when == .before or h.when == .after)) {
-                if (h.when == .after or paired[i - 1]) continue;
-                if (counted + alone >= n) goes[i - 1] = true else alone += 1;
-                continue;
-            };
+            if (heads[i - 1]) |h| {
+                if (h.own or h.rid > 0 and h.changed == 0 and (h.when == .before or h.when == .after)) {
+                    if (h.when == .after or paired[i - 1]) continue;
+                    if (counted + alone >= n) goes[i - 1] = true else alone += 1;
+                    continue;
+                }
+            }
             counted += 1;
             if (counted < n) continue;
             cut = i - 1;
@@ -1970,6 +1983,16 @@ pub const Store = struct {
             try files.append(arena, .{ .path = path, .sha = first[0..64].*, .size = size, .exec = exec, .mtime = mtime, .mode = mode });
         }
         return .{ .header = head, .files = files.items, .skipped = skipped.items, .folders = dirs.items };
+    }
+
+    /// Snapshot `id`, which an undo or a restore took first, is what brings
+    /// back what that one changed: a version like any other from now on.
+    /// (Where it can't be written so, it pushes out none.)
+    fn isWayBack(s: *Store, arena: std.mem.Allocator, fdir: []const u8, id: u64) !void {
+        const path = try snapPath(arena, fdir, id);
+        const text = try Io.Dir.cwd().readFileAlloc(s.io, path, arena, .limited(256 << 20));
+        const at = std.mem.indexOf(u8, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse return], own_mark ++ "}") orelse return;
+        try util.writeReplace(s.io, path, try std.mem.concat(arena, u8, &.{ text[0..at], text[at + own_mark.len ..] }));
     }
 
     /// Whether it is gone now.
@@ -2864,6 +2887,8 @@ fn skippedBy(arena: std.mem.Allocator, src: Source, rel: []const u8, name: []con
     return false;
 }
 
+const own_mark = ",\"own\":true";
+
 fn writeHeader(out: *std.ArrayList(u8), arena: std.mem.Allocator, h: Header) !void {
     try out.appendSlice(arena, "{\"folder\":");
     try util.jsonString(out, arena, h.folder);
@@ -2883,6 +2908,7 @@ fn writeHeader(out: *std.ArrayList(u8), arena: std.mem.Allocator, h: Header) !vo
     try out.print(arena, ",\"when\":\"{s}\",\"files\":{d},\"changed\":{d},\"bytes\":{d}", .{ @tagName(h.when), h.files, h.changed, h.bytes });
     if (h.place) |x| try out.print(arena, ",\"place\":\"{s}\"", .{@tagName(x)});
     if (h.mode) |m| try out.print(arena, ",\"mode\":\"{o}\"", .{m});
+    if (h.own) try out.appendSlice(arena, own_mark);
     try out.appendSlice(arena, "}\n");
 }
 
@@ -2910,6 +2936,7 @@ fn parseHeader(arena: std.mem.Allocator, line: []const u8) !Header {
         .bytes = num(jv.get(v, "bytes")),
         .place = std.meta.stringToEnum(Place, jv.str(jv.get(v, "place")) orelse ""),
         .mode = if (jv.str(jv.get(v, "mode"))) |m| if (std.fmt.parseInt(Bits, m, 8)) |x| x & 0o777 else |_| null else null,
+        .own = jv.boolean(jv.get(v, "own")) orelse false,
     };
 }
 
@@ -3443,6 +3470,46 @@ test "a_run_that_changed_nothing_takes_no_place_among_the_snapshots_kept" {
     const u = try f.store.undo(a, 80, f.root, &fs);
     try t.expect(u.found);
     try t.expectEqual(0, u.folders.len + u.cut.len + u.pruned.len);
+}
+
+test "undos_that_change_nothing_push_out_no_version" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const fs = try folders.parse(a, "[src]\nsnapshots = 2\n");
+    try f.put("a.md", "as it was before the run");
+    const before = try runSnap(&f, .before, 41, 0);
+    try f.put("a.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    // a full disk, and ten tries: each takes a snapshot first, and then
+    // nothing goes back
+    f.store.write_out = SmallDisk.write;
+    SmallDisk.room = 0;
+    for (0..10) |i| {
+        if (i % 2 == 0) {
+            const u = (try f.store.undo(a, 41, f.root, &fs)).folders[0];
+            try t.expectEqualStrings("the disk is full", u.failed[0].why);
+        } else try t.expectEqual(1, (try f.store.restore(a, f.source(), before.id, .{})).failed.len);
+        _ = try f.store.prune(a, &fs);
+    }
+    // they push out each other, and the run can still be undone
+    try t.expectEqual(2 + 2, (try f.store.list(a, "src")).len);
+    f.store.write_out = writeOut;
+    try expectNames(&.{"src/a.md"}, (try f.store.undo(a, 41, f.root, &fs)).folders[0].undone);
+    try t.expectEqualStrings("as it was before the run", try f.get("a.md"));
+    // one after which something changed is a version, as ever: the way back
+    const back = (try f.store.list(a, "src"));
+    const first = back[back.len - 1].id;
+    for (0..2) |i| {
+        try f.put("a.md", try std.fmt.allocPrint(a, "mine {d}", .{i}));
+        _ = try f.take("");
+        _ = try f.store.prune(a, &fs);
+        const has = for (try f.store.list(a, "src")) |x| {
+            if (x.id == first) break true;
+        } else false;
+        try t.expectEqual(i == 0, has);
+    }
 }
 
 test "runs_cut_off_in_a_folder_nobody_changes_keep_no_more_than_the_limit" {
