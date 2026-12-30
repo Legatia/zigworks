@@ -116,6 +116,14 @@ pub fn modelFailed(a: std.mem.Allocator, at: []const u8, name: []const u8, more:
     return std.fmt.allocPrint(a, model_failed ++ "{s}{s} (error name: {s})", .{ at, in, name });
 }
 
+/// "Something went wrong: the file is not there.", in `buf`: what the
+/// owner is told of a turn that ended in the error called `name`.
+pub fn wentWrong(buf: *[160]u8, name: []const u8) []const u8 {
+    const plain = "Something went wrong.";
+    if (of(name)) |w| return std.fmt.bufPrint(buf, "Something went wrong: {s}.", .{w}) catch plain;
+    return std.fmt.bufPrint(buf, "Something went wrong (error name: {s}).", .{name}) catch plain;
+}
+
 const t = std.testing;
 
 test "an_error_is_said_in_words_and_one_without_any_is_marked" {
@@ -137,6 +145,10 @@ test "an_error_is_said_in_words_and_one_without_any_is_marked" {
         .{ "Model call failed: NoSuchThing x y", "Model call failed (x y) (error name: NoSuchThing)" },
         .{ "Model call failed at local: local has no model named x (404).", "Model call failed at local: local has no model named x (404)." },
     }) |x| try t.expectEqualStrings(x[1], try say(a, x[0]));
+    var buf: [160]u8 = undefined;
+    try t.expectEqualStrings("Something went wrong: the file is not there.", wentWrong(&buf, "FileNotFound"));
+    try t.expectEqualStrings("Something went wrong (error name: NoSuchThing).", wentWrong(&buf, "NoSuchThing"));
+    for (table) |x| try t.expect(wentWrong(&buf, x[0]).len > "Something went wrong.".len);
 }
 
 test "the_log_s_page_has_the_same_words" {

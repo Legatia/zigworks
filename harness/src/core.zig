@@ -4892,11 +4892,12 @@ pub const Core = struct {
             return;
         }
         var buf: [agents_name_max]u8 = undefined;
-        var def = c.definitionFor(a, conv, c.convAgent(&buf, conv)) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
+        var wrong: [160]u8 = undefined;
+        var def = c.definitionFor(a, conv, c.convAgent(&buf, conv)) catch |e| return c.memberSay(conv, errwords.wentWrong(&wrong, @errorName(e)));
         def.body = household.instructions;
         // members' contexts are their own: never one an owner's run had or has
         const key = std.fmt.allocPrint(a, "member:{s}", .{def.name}) catch return;
-        const x = c.contextFor(conv, key) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
+        const x = c.contextFor(conv, key) catch |e| return c.memberSay(conv, errwords.wentWrong(&wrong, @errorName(e)));
         defer c.releaseContext(x);
         if (x.reset.swap(false, .acq_rel)) c.freshContext(x);
         var flag: std.atomic.Value(bool) = .init(false);
@@ -4905,11 +4906,11 @@ pub const Core = struct {
         c.helper_pool.takeAlways(c.io, def.name);
         defer c.helper_pool.give(c.io, def.name);
         var def_client: ?model.Client = null;
-        if (def.model.len > 0) def_client = c.modelClient(def.model, c.cfg.model.max_tokens) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
+        if (def.model.len > 0) def_client = c.modelClient(def.model, c.cfg.model.max_tokens) catch |e| return c.memberSay(conv, errwords.wentWrong(&wrong, @errorName(e)));
         defer if (def_client) |*dc| dc.deinit();
         const by = std.fmt.allocPrint(a, "member:{s}", .{name}) catch return;
         var own_client: ?model.Client = null;
-        const usual = if (def_client == null) c.takeClient(&own_client) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.") else &c.chat_client;
+        const usual = if (def_client == null) c.takeClient(&own_client) catch |e| return c.memberSay(conv, errwords.wentWrong(&wrong, @errorName(e))) else &c.chat_client;
         defer if (def_client == null) c.giveClient(usual, &own_client);
         var run = c.runIn(if (def_client) |*dc| dc else usual, "chat", .{ .agent = def.name, .by = by }, conv, &flag);
         run.private = run.private or said_private;
@@ -4922,7 +4923,7 @@ pub const Core = struct {
         // nothing of the owner's: no history, no summaries, and memory
         // their own (state/member-memory/NAME), never the owner's
         const mem_dir = std.fs.path.join(a, &.{ c.paths.state, "member-memory", name }) catch return;
-        var own = memory.Store.load(c.gpa, c.io, mem_dir) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
+        var own = memory.Store.load(c.gpa, c.io, mem_dir) catch |e| return c.memberSay(conv, errwords.wentWrong(&wrong, @errorName(e)));
         defer own.deinit();
         own.secrets = c.mem.secrets;
         run.mem = &own;
@@ -4942,7 +4943,7 @@ pub const Core = struct {
         var out: RunOut = .{ .core = c, .agent = def.name, .run = &run };
         var mo: MemberOut = .{ .out = &out, .conv = conv };
         run.outbox = mo.outbox();
-        const res = agent.turn(&run, &x.conv, text) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
+        const res = agent.turn(&run, &x.conv, text) catch |e| return c.memberSay(conv, errwords.wentWrong(&wrong, @errorName(e)));
         defer agent.freeResult(&run, res);
         if (res.stopped or res.replied) return;
         // a limit: the model's last text with harness's line after it
@@ -11759,8 +11760,8 @@ pub const Core = struct {
     /// of its own). `run` null: it never began, and the line it waited by
     /// (`queued`; 0: none) is named.
     fn turnFailed(c: *Core, conv: []const u8, run: ?*agent.Run, queued: u64, e: anyerror) void {
-        var buf: [128]u8 = undefined;
-        c.sayIn(conv, std.fmt.bufPrint(&buf, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
+        var wrong: [160]u8 = undefined;
+        c.sayIn(conv, errwords.wentWrong(&wrong, @errorName(e)));
         if (run) |r| if (r.rid != 0) return;
         if (queued != 0) c.log.write(.chat, false, .{ .event = "turn failed", .conversation = conv, .queued = queued, .why = @errorName(e) }) catch {};
     }
@@ -19576,8 +19577,8 @@ pub const Core = struct {
         defer if (def_client) |*dc| dc.deinit();
         var own_client: ?model.Client = null;
         const usual = if (def_client == null) c.takeClient(&own_client) catch |e| {
-            var buf: [128]u8 = undefined;
-            c.sayIn(conv, std.fmt.bufPrint(&buf, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
+            var wrong: [160]u8 = undefined;
+            c.sayIn(conv, errwords.wentWrong(&wrong, @errorName(e)));
             return;
         } else &c.chat_client;
         defer if (def_client == null) c.giveClient(usual, &own_client);
@@ -19607,7 +19608,8 @@ pub const Core = struct {
             c.mail_mutex.unlock(c.io);
         }
         const res = agent.turn(&run, &x.conv, item.text) catch |e| {
-            c.sayIn(conv, std.fmt.allocPrint(a, "Something went wrong: {s}", .{@errorName(e)}) catch "Something went wrong.");
+            var wrong: [160]u8 = undefined;
+            c.sayIn(conv, errwords.wentWrong(&wrong, @errorName(e)));
             return;
         };
         defer agent.freeResult(&run, res);
@@ -26165,7 +26167,8 @@ pub const Core = struct {
         fn wrong(u: *Unanswered, v: std.json.Value) []const u8 {
             const plain = "Something went wrong.";
             const why = jv.str(jv.get(v, "why")) orelse return plain;
-            return std.fmt.allocPrint(u.a, "Something went wrong: {s}", .{why}) catch plain;
+            const buf = u.a.create([160]u8) catch return plain;
+            return errwords.wentWrong(buf, why);
         }
 
         /// Harness answered message `i` itself, with `text`.
@@ -61815,19 +61818,19 @@ test "desk_alone_a_turn_that_ended_in_an_error_is_answered_by_it" {
     // its run began, and ends in an error of harness's own
     @constCast(f.core.providers.find("local").?).url = "ftp://x";
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
-    _ = try waitDesk(&f, "history", "conv=main", "Something went wrong: BadUrl");
+    _ = try waitDesk(&f, "history", "conv=main", "Something went wrong: its address is not valid.");
     try waitLog(&f, "\"event\":\"failed\",\"why\":\"BadUrl\"");
     const all = try session.runs(a, try logText(&f));
     try t.expectEqual(1, all.len);
-    try t.expectEqualStrings("BadUrl", all[0].end);
+    try t.expectEqualStrings("its address is not valid", all[0].end);
     // one that waited, whose turn could not begin
     const seq = try f.core.log.writeSeq(.chat, false, .{ .event = "queued", .conversation = "main", .text = "M2" });
     f.core.turnFailed("main", null, seq, error.BadUrl);
-    _ = try waitDesk(&f, "history", "conv=main", "\"text\":\"Something went wrong: BadUrl\"");
+    _ = try waitDesk(&f, "history", "conv=main", "\"text\":\"Something went wrong: its address is not valid.\"");
     try expectHas(try session.lastLines(a, try logText(&f), 100), "\"text\":\"M2\"");
     try reopenAlone(&f, null);
     // as it stood there before
-    try t.expectEqualStrings("you: M1\nharness: Something went wrong: BadUrl\nyou: M2\nharness: Something went wrong: BadUrl\n", try deskSays(&f, "main"));
+    try t.expectEqualStrings("you: M1\nharness: Something went wrong: its address is not valid.\nyou: M2\nharness: Something went wrong: its address is not valid.\n", try deskSays(&f, "main"));
 }
 
 test "desk_alone_what_harness_answered_itself_is_there_after_a_restart" {

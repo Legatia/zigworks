@@ -287,7 +287,8 @@ under `harness-vVERSION`.
   it is. The log's lines of a message that did not get through are written in
   words now, and so is what the agent is told of it.
 - A failed model call is told in words: "Model call failed: the provider
-  answers with an error (...)", not "Model call failed: Upstream ...".
+  answers with an error (...)", not "Model call failed: Upstream ...". So is a
+  turn that ended in an error: "Something went wrong: the disk is full."
 - The line under an answer its channel didn't take says when harness sends
   it again: "The answer is not delivered to Telegram yet; harness sends it
   again at 14:07." It said "yet." and no more, also for the two hours
