@@ -36,6 +36,7 @@ const mac_lists = builtin.os.tag == .macos;
 /// octal follows.
 const folder_why = "dir ";
 const has_exec = Io.File.Permissions.has_executable_bit;
+const untouchedSince = fileattrs.untouchedSince;
 
 /// Makes `dst`, a new file, share the blocks of `src`, a file open for
 /// reading, where the file system can (`fclonefileat` on APFS, `FICLONE`
@@ -328,15 +329,6 @@ const Modes = std.StringHashMapUnmanaged(Bits);
 
 fn bitsOf(st: Io.File.Stat) ?Bits {
     return if (has_exec) @intCast(st.permissions.toMode() & 0o777) else null;
-}
-
-/// Since when nothing was done to a file. Its own time says so only of a
-/// write: one moved or copied here with its time (`mv`, `cp -p`, `tar`) has
-/// an old one. The system's time of the last change does say it, and nobody
-/// sets that; but what can't be read is told by its own time alone.
-fn untouchedSince(st: Io.File.Stat) i128 {
-    const shut = if (bitsOf(st)) |m| m & 0o400 == 0 else false;
-    return if (shut) st.mtime.nanoseconds else @max(st.mtime.nanoseconds, st.ctime.nanoseconds);
 }
 
 fn execOf(st: Io.File.Stat) bool {
@@ -2283,14 +2275,12 @@ pub const Store = struct {
     /// Once more, right before what stood at `name` in the open folder `dir`
     /// (`there`; null: nothing) is deleted or another file takes its place:
     /// what was typed into it, or moved there, since that look is in no
-    /// snapshot. (Between this look and the next call nothing can tell, but
-    /// on Windows, where `fileattrs.replace` and `fileattrs.remove` look again
-    /// with the file closed to writers.)
+    /// snapshot. (Between this look and the next call nothing can tell. On
+    /// Windows `fileattrs.replace` and `fileattrs.remove` look again, with the
+    /// file closed to writers.)
     fn stillThere(s: *Store, dir: Io.Dir, name: []const u8, there: ?Io.File.Stat) !void {
         const now = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch |e| return if (there == null and e == error.FileNotFound) {} else error.ChangedMeanwhile;
-        const seen = there orelse return error.ChangedMeanwhile;
-        if (now.kind != seen.kind or now.inode != seen.inode or now.size != seen.size) return error.ChangedMeanwhile;
-        if (now.mtime.nanoseconds != seen.mtime.nanoseconds or untouchedSince(now) != untouchedSince(seen)) return error.ChangedMeanwhile;
+        if (there == null or !fileattrs.same(now, there.?)) return error.ChangedMeanwhile;
     }
 
     /// Writes file `f` of a snapshot back into the kept folder open as

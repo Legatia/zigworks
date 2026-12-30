@@ -11,6 +11,21 @@ const linux = std.os.linux;
 const windows = std.os.windows;
 const mac = builtin.os.tag == .macos;
 
+/// Since when nothing was done to a file. Its own time says so only of a
+/// write: one moved or copied here with its time (`mv`, `cp -p`, `tar`) has
+/// an old one. The system's time of the last change does say it, and nobody
+/// sets that; but what can't be read is told by its own time alone.
+pub fn untouchedSince(st: Io.File.Stat) i128 {
+    const shut = if (Io.File.Permissions.has_executable_bit) st.permissions.toMode() & 0o400 == 0 else false;
+    return if (shut) st.mtime.nanoseconds else @max(st.mtime.nanoseconds, st.ctime.nanoseconds);
+}
+
+/// Whether `now` is the file seen as `seen`, with nothing done to it since.
+pub fn same(now: Io.File.Stat, seen: Io.File.Stat) bool {
+    return now.kind == seen.kind and now.inode == seen.inode and now.size == seen.size and
+        now.mtime.nanoseconds == seen.mtime.nanoseconds and untouchedSince(now) == untouchedSince(seen);
+}
+
 /// The signature of `carry`.
 pub const Fn = *const fn (gpa: std.mem.Allocator, io: Io, from: Io.File, to: Io.File) anyerror!bool;
 
@@ -79,11 +94,11 @@ fn windowsReplace(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, na
     const new = win.open(dir.handle, wtmp, change | win.WRITE_OWNER, all, .OPEN) catch try win.open(dir.handle, wtmp, change, all, .OPEN);
     defer windows.CloseHandle(new);
     try windowsCarry(a, old.?, new);
-    if (try win.rename(io, new, dir.handle, wide, .RenameEx)) return;
+    if (try win.rename(io, new, dir.handle, wide, .RenameEx, was)) return;
     // (a file system without it replaces no file that is open)
     windows.CloseHandle(old.?);
     old = null;
-    if (!try win.rename(io, new, dir.handle, wide, .Rename)) return error.NotReplaced;
+    if (!try win.rename(io, new, dir.handle, wide, .Rename, was)) return error.NotReplaced;
 }
 
 /// The signature of `remove`.
@@ -237,17 +252,28 @@ const win = struct {
     /// Whether the open file `f` is still the one seen as `was`.
     fn still(io: Io, f: windows.HANDLE, was: Io.File.Stat) !void {
         const st = try (Io.File{ .handle = f, .flags = .{ .nonblocking = false } }).stat(io);
-        if (st.kind != .file or st.inode != was.inode or st.size != was.size) return error.ChangedMeanwhile;
-        if (st.mtime.nanoseconds != was.mtime.nanoseconds or st.ctime.nanoseconds != was.ctime.nanoseconds) return error.ChangedMeanwhile;
+        if (!same(st, was)) return error.ChangedMeanwhile;
+    }
+
+    /// Whether the name `name` in the open folder `dir` is still that file's.
+    fn stillNamed(io: Io, dir: windows.HANDLE, name: []const u16, was: Io.File.Stat) !void {
+        const all: windows.FILE.SHARE = .{ .READ = true, .WRITE = true, .DELETE = true };
+        const f = open(dir, name, look, all, .OPEN) catch |e| return if (e == error.FileNotFound or e == error.IsDir) error.ChangedMeanwhile else e;
+        defer windows.CloseHandle(f);
+        try still(io, f, was);
     }
 
     /// Renames the open file `f` to `name` in the open folder `dir`, over
-    /// the file there. False: this file system has no such rename.
-    fn rename(io: Io, f: windows.HANDLE, dir: windows.HANDLE, name: []const u16, class: windows.FILE.INFORMATION_CLASS) !bool {
+    /// the file there, seen as `was`. False: this file system has no such
+    /// rename.
+    fn rename(io: Io, f: windows.HANDLE, dir: windows.HANDLE, name: []const u16, class: windows.FILE.INFORMATION_CLASS, was: Io.File.Stat) !bool {
         var to: windows.FILE.RENAME_INFORMATION = .init(.{ .Flags = .{ .REPLACE_IF_EXISTS = true, .POSIX_SEMANTICS = class == .RenameEx }, .RootDirectory = dir, .FileName = name });
         const buf = to.toBuffer();
         var tries: u6 = 0;
         while (true) : (tries += 1) {
+            // (whoever holds the old file keeps it from being written, not
+            // its name: an editor may have moved a new one there by now)
+            try stillNamed(io, dir, name, was);
             var iosb: windows.IO_STATUS_BLOCK = undefined;
             const rc = windows.ntdll.NtSetInformationFile(f, &iosb, buf.ptr, @intCast(buf.len), class);
             switch (rc) {
@@ -554,4 +580,51 @@ test "a_file_that_changed_since_it_was_seen_is_neither_replaced_nor_removed_on_w
     try t.expectEqualStrings("type", try tmp.dir.readFileAlloc(t.io, "x", a, .unlimited));
     try remove.?(a, t.io, tmp.dir, "x", is);
     try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "x", .{}));
+}
+
+/// Reads the file `x` for a while so that nobody can delete it (a viewer, a
+/// copy). Right after that the owner's editor saves: beside it, and moved
+/// over it.
+const Saver = struct {
+    dir: Io.Dir,
+    ms: i64,
+    reads: std.atomic.Value(bool) = .init(false),
+    saved: bool = false,
+
+    fn run(s: *Saver) void {
+        const f = win.open(s.dir.handle, &.{'x'}, win.read, .{ .READ = true, .WRITE = true }, .OPEN);
+        s.reads.store(true, .release);
+        Io.sleep(t.io, .fromMilliseconds(s.ms), .awake) catch {};
+        windows.CloseHandle(f catch return);
+        s.dir.rename("saving", s.dir, "x", t.io) catch return;
+        s.saved = true;
+    }
+};
+
+test "what_an_editor_saves_while_the_rename_is_tried_again_is_not_replaced_on_windows" {
+    const put = replace orelse return;
+    var lost: usize = 0;
+    var saved: usize = 0;
+    for (0..40) |n| {
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "x", .data = "the run's" });
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "new", .data = "as it was before" });
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "saving", .data = "saved just now" });
+        const was = try tmp.dir.statFile(t.io, "x", .{});
+        var saver: Saver = .{ .dir = tmp.dir, .ms = @intCast(n + 1) };
+        const thread = try std.Thread.spawn(.{}, Saver.run, .{&saver});
+        while (!saver.reads.load(.acquire)) {}
+        const got = put(arena.allocator(), t.io, tmp.dir, "new", "x", was);
+        thread.join();
+        if (got) |_| {} else |e| if (e != error.ChangedMeanwhile and e != error.AccessDenied) return e;
+        if (!saver.saved) continue;
+        saved += 1;
+        if (!std.mem.eql(u8, "saved just now", try tmp.dir.readFileAlloc(t.io, "x", arena.allocator(), .unlimited))) lost += 1;
+    }
+    try t.expect(saved > 0);
+    // (a save right between the last look and the rename is one call's width)
+    try t.expect(lost <= 1);
 }

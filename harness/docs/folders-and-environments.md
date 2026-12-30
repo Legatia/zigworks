@@ -143,7 +143,8 @@ left as it is", or "changed meanwhile; left as it is" of one that was to be
 deleted; harness looks right before it puts the old file in its place and right
 before it deletes one, and
 what changes within that one moment is not seen; on Windows, with NTFS, no
-program can open the file for writing within it), and a kept
+program can open the file for writing within it, but one can still move another
+into its place), and a kept
 copy that is damaged is not put back ("its kept copy is damaged"). A folder whose
 permission bits could not be set back is named with a `/` at its end. In a folder that takes no new file (read-only), a file that
 stands there is put back all the same, and so is a file of a folder that was
