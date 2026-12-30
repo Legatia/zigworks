@@ -196,7 +196,8 @@ under `harness-vVERSION`.
   there. On a full disk they left half of it under its name ("Not put back:
   big2 (the disk is full)." beside a big2 cut off), and the next `/undo` took
   that half for a change of yours and left it. Now the file stays as it was,
-  and the next `/undo RUN` puts it back once there is room.
+  and the next `/undo RUN` puts it back once there is room. A file in a
+  read-only folder is still put back, as before.
 - Undo and `/restore` put a file back with the permission bits it had (Linux,
   macOS): a key that only you could read (600) came back readable by everyone
   on the machine (644), a read-only file writable. A folder that is made

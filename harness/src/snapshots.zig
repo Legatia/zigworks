@@ -32,6 +32,9 @@ const beside_prefix = ".harness-tmp-";
 /// How the reason of a folder's line in a snapshot begins; its mode in
 /// octal follows.
 const folder_why = "dir ";
+/// The file in a folder's place in the store that names the files a write
+/// in place left half done (`Store.noteBegun`).
+const begun_name = "begun";
 const has_exec = Io.File.Permissions.has_executable_bit;
 
 /// Makes `dst`, a new file, share the blocks of `src`, a file open for
@@ -417,6 +420,9 @@ pub const Store = struct {
     /// Writes the next bytes of a file that is put back (a test's own
     /// stands in for a full disk).
     write_out: *const fn (Io, Io.File, []const u8) anyerror!void = writeOut,
+    /// (a test's own: the folders are not harness's to open up, as when
+    /// another account owns them)
+    no_lift: bool = false,
     /// Called while a snapshot is taken, with a folder's path before it is
     /// gone into and a file's before it is read (a test's own stands in for
     /// something else at work in the folder meanwhile).
@@ -833,6 +839,7 @@ pub const Store = struct {
         var links: std.ArrayList(Linked) = .empty;
         var theirs: std.ArrayList(Theirs) = .empty;
         const fdir = try s.folderDir(arena, name);
+        var marks = try s.begunIn(arena, fdir);
         const out_after = try mapsOf(arena, &.{}, af.skipped);
         for (keys.keys()) |key| {
             var members: std.ArrayList([]const u8) = .empty;
@@ -870,6 +877,15 @@ pub const Store = struct {
                     try theirs.append(arena, .{ .path = try shownPath(arena, base, key), .run = from.run, .made = from.file == null });
                     continue;
                 }
+            }
+            // a half that a write in place left there is harness's own
+            if (!as_left and marks.count() > 0) {
+                as_left = for (members.items) |m| {
+                    if (try s.standsAs(arena, &cur, root, m, &is)) continue;
+                    const mark = marks.get(m) orelse break false;
+                    const now = try s.nowCached(arena, &cur, root, m);
+                    if (now != .file or !std.mem.eql(u8, &now.file.sha, &mark)) break false;
+                } else true;
             }
             if (!as_left) {
                 const link = for (members.items) |m| {
@@ -935,7 +951,7 @@ pub const Store = struct {
         if (n == 0) return res;
         // the folder itself, open: all that is taken away, made or written
         // is reached from it (with the folder gone it is made again)
-        var made: Back = .{ .modes = try b.modes(arena) };
+        var made: Back = .{ .modes = try b.modes(arena), .stood = &safe.files, .fdir = fdir };
         const gone = isGone(s.io, root);
         var top = s.openRoot(arena, name, root, &made) catch |e| {
             // (the errors it can end in differ by system)
@@ -956,6 +972,7 @@ pub const Store = struct {
                 try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = whyNot(e), .remove = true });
                 continue;
             };
+            s.clearBegun(arena, fdir, &marks, w.path);
             const shown = try shownPath(arena, base, w.path);
             try undone.append(arena, shown);
             try removed.append(arena, shown);
@@ -970,9 +987,10 @@ pub const Store = struct {
                 continue;
             }
             s.writeBack(arena, top, file, &begun, &made) catch |e| {
-                try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = whyNot(e) });
+                try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = try whyNotWhole(arena, e, &made) });
                 continue;
             };
+            s.clearBegun(arena, fdir, &marks, w.path);
             try undone.append(arena, try shownPath(arena, base, w.path));
         };
         if (left.items.len > n_left) res.left = try sorted(arena, left.items);
@@ -1450,7 +1468,8 @@ pub const Store = struct {
         }
         // the folder itself, open: all that is deleted, made or written is
         // reached from it (gone, it is made again for what goes back)
-        var made: Back = .{ .modes = try target.modes(arena) };
+        var made: Back = .{ .modes = try target.modes(arena), .stood = &cur.files, .fdir = fdir };
+        var marks = try s.begunIn(arena, fdir);
         var top: ?Io.Dir = null;
         defer if (top) |d| d.close(s.io);
         defer s.seal(arena, top, &made);
@@ -1469,6 +1488,7 @@ pub const Store = struct {
                 try failed.append(arena, .{ .path = p, .why = whyNot(e), .remove = true });
                 continue;
             };
+            s.clearBegun(arena, fdir, &marks, p);
             try deleted.append(arena, p);
         }
         var back: std.ArrayList([]const u8) = .empty;
@@ -1486,9 +1506,10 @@ pub const Store = struct {
                 },
             };
             s.writeBack(arena, top.?, f, &begun, &made) catch |e| {
-                try failed.append(arena, .{ .path = f.path, .why = whyNot(e) });
+                try failed.append(arena, .{ .path = f.path, .why = try whyNotWhole(arena, e, &made) });
                 continue;
             };
+            s.clearBegun(arena, fdir, &marks, f.path);
             try written.append(arena, f.path);
         }
         const stays = try keptList(arena, &kept);
@@ -1909,23 +1930,31 @@ pub const Store = struct {
 
     /// Writes file `f` of a snapshot back into the kept folder open as
     /// `top`: whole under another name beside its place, then renamed into
-    /// it. So its own name never has half of it, and what stood there stays
-    /// as it was when the write fails (a full disk); the other file goes
-    /// then. The file is a new one. It has the permission bits the snapshot
-    /// has for it, from its first byte on, so it is never open to more than
-    /// it was; where the snapshot has none (an older one), those of the file
-    /// it replaces with the snapshot's executable bit. Nothing else of that
-    /// file is kept (no extended attributes, no ACL of its own, no second
-    /// name). Its folder is reached from `top` through no symbolic link
-    /// (`openDown`), and the file is made, given its mode and renamed by
-    /// that folder's handle and its own, never by a path: what is swapped
-    /// for a link meanwhile is not gone through. The folders made on its way
-    /// get their modes from `made`. Nothing there is touched before the copy
-    /// is whole; `begun`: something was, and the file did not get there.
+    /// it (`writeBeside`). So its own name never has half of it, and what
+    /// stood there stays as it was when the write fails (a full disk); the
+    /// other file goes then. Its folder is reached from `top` through no
+    /// symbolic link (`openDown`), and the file is made, given its mode and
+    /// renamed by that folder's handle and its own, never by a path: what is
+    /// swapped for a link meanwhile is not gone through. The folders made on
+    /// its way get their modes from `made`. Nothing there is touched before
+    /// the copy is whole; `begun`: something was, and the file did not get
+    /// there.
+    ///
+    /// A folder that takes no new file: where a plain file stands in the
+    /// place (it could always be written over), or the folder is read-only
+    /// as the snapshot has it (a file of it is missing), harness lets its
+    /// owner write in it for that moment, on the folder's own handle, and
+    /// takes that back on every way out; nothing for its group or others.
+    /// Where the folder isn't harness's to change, a file that stands there
+    /// is written in place (`writeInPlace`).
     fn writeBack(s: *Store, arena: std.mem.Allocator, top: Io.Dir, f: File, begun: *bool, made: *Back) !void {
-        var in = Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, f.sha), .{}) catch |e| return if (e == error.FileNotFound) error.NotKept else e;
-        defer in.close(s.io);
-        const up = try s.openDown(arena, top, std.fs.path.dirnamePosix(f.path) orelse "", made);
+        // (its kept copy first: without it nothing is made or touched)
+        {
+            var in = Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, f.sha), .{}) catch |e| return if (e == error.FileNotFound) error.NotKept else e;
+            in.close(s.io);
+        }
+        const in_dir = std.fs.path.dirnamePosix(f.path) orelse "";
+        const up = try s.openDown(arena, top, in_dir, made);
         defer up.close(s.io);
         const name = std.fs.path.basenamePosix(f.path);
         // a link where the file was is replaced by the file, never followed;
@@ -1935,6 +1964,34 @@ pub const Store = struct {
             .file, .sym_link, .directory => {},
             else => return error.NotAFile,
         };
+        const plain = if (there) |st| st.kind == .file else false;
+        s.writeBeside(arena, up.dir, name, f, there, begun) catch |e| {
+            const err: anyerror = e;
+            if (err != error.AccessDenied and err != error.PermissionDenied) return e;
+            if (has_exec and !s.no_lift) lift: {
+                var own = s.stepInto(up.dir, ".", true) catch break :lift;
+                defer own.close(s.io);
+                const now = bitsOf(own.stat(s.io) catch break :lift).?;
+                // (it can be written in: the refusal is of something else)
+                if (now & 0o300 == 0o300) break :lift;
+                const as_kept = if (made.modes.get(in_dir)) |m| m == now else false;
+                if (!plain and !as_kept) break :lift;
+                own.setPermissions(s.io, .fromMode(now | 0o300)) catch break :lift;
+                defer own.setPermissions(s.io, .fromMode(now)) catch {};
+                return s.writeBeside(arena, up.dir, name, f, there, begun);
+            }
+            if (plain) return s.writeInPlace(arena, up.dir, name, f, bitsOf(there.?), begun, made);
+            return e;
+        };
+    }
+
+    /// `writeBack`'s usual way: the file whole under another name in its
+    /// folder `dir`, then renamed to `name`. The file is a new one. It has
+    /// the permission bits the snapshot has for it, from its first byte on,
+    /// so it is never open to more than it was; where the snapshot has none
+    /// (an older one), those of the file it replaces with the snapshot's
+    /// executable bit.
+    fn writeBeside(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, name: []const u8, f: File, there: ?Io.File.Stat, begun: *bool) !void {
         const had: ?Bits = if (there) |st| if (st.kind == .file) bitsOf(st) else null else null;
         var rnd: [8]u8 = undefined;
         s.io.random(&rnd);
@@ -1943,17 +2000,12 @@ pub const Store = struct {
         beside[beside_prefix.len..].* = std.fmt.bytesToHex(rnd, .lower);
         const tmp: []const u8 = &beside;
         // (a new file of that name alone: nothing that is there is opened)
-        var out = try up.dir.createFile(s.io, tmp, .{ .exclusive = true, .permissions = if (has_exec) if (f.mode orelse had) |m| .fromMode(m) else .default_file else .default_file });
+        var out = try dir.createFile(s.io, tmp, .{ .exclusive = true, .permissions = if (has_exec) if (f.mode orelse had) |m| .fromMode(m) else .default_file else .default_file });
         var whole = false;
-        defer if (!whole) up.dir.deleteFile(s.io, tmp) catch {};
+        defer if (!whole) dir.deleteFile(s.io, tmp) catch {};
         {
             defer out.close(s.io);
-            var buf: [64 * 1024]u8 = undefined;
-            while (true) {
-                const got = try readSome(in, s.io, &buf);
-                if (got == 0) break;
-                try s.write_out(s.io, out, buf[0..got]);
-            }
+            try s.fill(arena, out, f.sha);
             if (has_exec) {
                 // (the process's mask may have taken bits from it)
                 const mode = bitsOf(try out.stat(s.io)).?;
@@ -1966,18 +2018,127 @@ pub const Store = struct {
         }
         if (there) |st| switch (st.kind) {
             .directory => {
-                try s.deleteEmpty(arena, up.dir, name);
+                try s.deleteEmpty(arena, dir, name);
                 begun.* = true;
             },
             // (Windows renames no file onto a link to a folder)
             .sym_link => if (builtin.os.tag == .windows) {
-                try up.dir.deleteFile(s.io, name);
+                try dir.deleteFile(s.io, name);
                 begun.* = true;
             },
             else => {},
         };
-        try Io.Dir.rename(up.dir, tmp, up.dir, name, s.io);
+        try Io.Dir.rename(dir, tmp, dir, name, s.io);
         whole = true;
+    }
+
+    /// Writes the kept copy `sha` into the open file `out`, from where it
+    /// stands.
+    fn fill(s: *Store, arena: std.mem.Allocator, out: Io.File, sha: [64]u8) !void {
+        var in = Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, sha), .{}) catch |e| return if (e == error.FileNotFound) error.NotKept else e;
+        defer in.close(s.io);
+        var buf: [64 * 1024]u8 = undefined;
+        while (true) {
+            const got = try readSome(in, s.io, &buf);
+            if (got == 0) break;
+            try s.write_out(s.io, out, buf[0..got]);
+        }
+    }
+
+    /// The plain file `name` in the open folder `dir`, cut to nothing and
+    /// filled with the kept copy `sha`; with `mode`, given those bits after.
+    fn refill(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, name: []const u8, sha: [64]u8, mode: ?Bits) !void {
+        var out = try dir.openFile(s.io, name, .{ .mode = .read_write, .follow_symlinks = false, .allow_directory = false });
+        defer out.close(s.io);
+        if ((try out.stat(s.io)).kind != .file) return error.NotAFile;
+        try out.setLength(s.io, 0);
+        try s.fill(arena, out, sha);
+        if (has_exec) if (mode) |m| if (bitsOf(try out.stat(s.io)).? != m) try out.setPermissions(s.io, .fromMode(m));
+    }
+
+    /// Writes file `f` over the plain file `name` in `dir`, in place: where
+    /// no file can be made beside it and the folder isn't harness's to open
+    /// up. The file keeps all that it was given but its content and bits.
+    /// It is never open to more than the snapshot's bits: narrowed first.
+    /// A write that breaks off leaves half a file, so what stood there (as
+    /// the snapshot taken first has it, `made.stood`) is written back then.
+    /// Where that fails too, the half is noted in the store (`noteBegun`):
+    /// the next undo knows it for harness's own and writes over it, the
+    /// answer says that only a part was written (`made.part`), and `begun`
+    /// names the way back.
+    fn writeInPlace(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, name: []const u8, f: File, had: ?Bits, begun: *bool, made: *Back) !void {
+        if (has_exec) if (f.mode) |m| if (had) |h| if (h & ~m != 0) {
+            var out = try dir.openFile(s.io, name, .{ .mode = .read_write, .follow_symlinks = false, .allow_directory = false });
+            defer out.close(s.io);
+            if ((try out.stat(s.io)).kind != .file) return error.NotAFile;
+            try out.setPermissions(s.io, .fromMode(h & m));
+        };
+        const want: ?Bits = f.mode orelse if (had) |h| (if (f.exec) h | ((h & 0o444) >> 2) else h & ~@as(Bits, 0o111)) else null;
+        s.refill(arena, dir, name, f.sha, want) catch |e| {
+            const old: ?File = if (made.stood) |st| st.get(f.path) else null;
+            const back: anyerror!void = if (old) |o| s.refill(arena, dir, name, o.sha, had) else error.NotKept;
+            if (back) |_| {} else |_| {
+                begun.* = true;
+                made.part = true;
+                s.noteBegun(arena, made.fdir, f.path, dir, name) catch {};
+            }
+            return e;
+        };
+    }
+
+    /// Notes that what stands at `rel` (the file `name` in `dir`) is the
+    /// part harness wrote when a write in place broke off: `fdir`/begun has
+    /// a line of it, its SHA-256 and its path.
+    fn noteBegun(s: *Store, arena: std.mem.Allocator, fdir: []const u8, rel: []const u8, dir: Io.Dir, name: []const u8) !void {
+        if (fdir.len == 0) return;
+        var in = try dir.openFile(s.io, name, .{ .follow_symlinks = false, .allow_directory = false });
+        defer in.close(s.io);
+        var h = Sha256.init(.{});
+        var buf: [64 * 1024]u8 = undefined;
+        while (true) {
+            const got = try readSome(in, s.io, &buf);
+            if (got == 0) break;
+            h.update(buf[0..got]);
+        }
+        var marks = try s.begunIn(arena, fdir);
+        try marks.put(arena, rel, std.fmt.bytesToHex(h.finalResult(), .lower));
+        try s.writeBegun(arena, fdir, &marks);
+    }
+
+    /// The files of a folder that a write in place left half done, by path:
+    /// what stands there when it is still harness's half (its SHA-256).
+    const Begun = std.StringArrayHashMapUnmanaged([64]u8);
+
+    fn begunIn(s: *Store, arena: std.mem.Allocator, fdir: []const u8) !Begun {
+        var out: Begun = .empty;
+        const text = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(arena, &.{ fdir, begun_name }), arena, .limited(16 << 20)) catch return out;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            if (line.len < 66 or line[64] != '\t') continue;
+            try out.put(arena, try util.unescapeField(arena, line[65..]), line[0..64].*);
+        }
+        return out;
+    }
+
+    fn writeBegun(s: *Store, arena: std.mem.Allocator, fdir: []const u8, marks: *const Begun) !void {
+        const path = try std.fs.path.join(arena, &.{ fdir, begun_name });
+        if (marks.count() == 0) return Io.Dir.cwd().deleteFile(s.io, path) catch {};
+        var out: std.ArrayList(u8) = .empty;
+        for (marks.keys(), marks.values()) |rel, sha| {
+            try out.print(arena, "{s}\t", .{&sha});
+            try util.escapeField(&out, arena, rel);
+            try out.append(arena, '\n');
+        }
+        try Io.Dir.cwd().createDirPath(s.io, fdir);
+        const tmp = try std.fmt.allocPrint(arena, "{s}.tmp", .{path});
+        try Io.Dir.cwd().writeFile(s.io, .{ .sub_path = tmp, .data = out.items, .flags = .{ .permissions = util.private_file } });
+        try Io.Dir.rename(Io.Dir.cwd(), tmp, Io.Dir.cwd(), path, s.io);
+    }
+
+    /// `rel` is whole again, or gone: no half of it is noted any more.
+    fn clearBegun(s: *Store, arena: std.mem.Allocator, fdir: []const u8, marks: *Begun, rel: []const u8) void {
+        if (!marks.swapRemove(rel)) return;
+        s.writeBegun(arena, fdir, marks) catch {};
     }
 
     /// What goes back from one snapshot: its folders' modes (`Snap.modes`),
@@ -1987,6 +2148,13 @@ pub const Store = struct {
     const Back = struct {
         modes: Modes = .empty,
         late: std.ArrayList(Late) = .empty,
+        /// The files as the snapshot taken first has them: what stood there.
+        stood: ?*const std.StringHashMapUnmanaged(File) = null,
+        /// The folder's own place in the store (`begun` is kept there).
+        fdir: []const u8 = "",
+        /// The last file written in place broke off, and what stood there
+        /// could not be written back: a part of it is there.
+        part: bool = false,
 
         /// A folder that was made, by its path in the kept folder ("": that
         /// folder itself), the mode it is to end with, and what the system
@@ -2119,6 +2287,14 @@ pub const Store = struct {
             error.FileNotFound => s.makeFolder(arena, made orelse return e, up.dir, last, ""),
             else => e,
         };
+    }
+
+    /// Why a file was not put back; with what `made.part` adds, once: only
+    /// a part of it was written, in place.
+    fn whyNotWhole(arena: std.mem.Allocator, e: anyerror, made: *Back) ![]const u8 {
+        if (!made.part) return whyNot(e);
+        made.part = false;
+        return std.fmt.allocPrint(arena, "{s}; only a part of it was written", .{whyNot(e)});
     }
 
     /// What is said of a folder `openRoot` couldn't make.
@@ -4004,6 +4180,140 @@ test "a_link_where_a_folder_or_a_file_should_be_is_never_gone_through" {
     try t.expectEqual(0o644, (try f.tmp.dir.statFile(t.io, "outside/theirs", .{})).permissions.toMode() & 0o777);
     try t.expect(f.gone("outside/deep.md"));
     try t.expectEqualStrings("the run's", try f.tmp.dir.readFileAlloc(t.io, "outside/new.md", a, .unlimited));
+}
+
+test "a_changed_file_in_a_folder_that_takes_no_new_file_is_put_back_all_the_same" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("d/a.md", "1");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("d/a.md", "2");
+    _ = try runSnap(&f, .after, 41, 0);
+    // the owner made the folder read-only since: the file itself can be written
+    try setMode(&f, "d", 0o555);
+    defer setMode(&f, "d", 0o755) catch {};
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/d/a.md"}, u.undone);
+    try t.expectEqual(0, u.failed.len);
+    try t.expectEqualStrings("1", try f.get("d/a.md"));
+    // the folder is as the owner made it, and has no other file
+    try t.expectEqual(0o555, try modeOf(&f, "d"));
+    var dir = try f.tmp.dir.openDir(t.io, "src/d", .{ .iterate = true });
+    defer dir.close(t.io);
+    var it = dir.iterate();
+    while (try it.next(t.io)) |e| try t.expectEqualStrings("a.md", e.name);
+    // a file that is to be removed there, or made, is still refused: the
+    // folder was not so when the snapshot was taken
+    _ = try runSnap(&f, .before, 42, 0);
+    try setMode(&f, "d", 0o755);
+    try f.put("d/made.md", "the run's");
+    try f.tmp.dir.deleteFile(t.io, "src/d/a.md");
+    _ = try runSnap(&f, .after, 42, 0);
+    try setMode(&f, "d", 0o500);
+    const v = (try f.store.undo(a, 42, f.root, null)).folders[0];
+    try t.expectEqual(0, v.undone.len);
+    try t.expectEqual(2, v.failed.len);
+    for (v.failed) |x| try t.expectEqualStrings("in use or not allowed", x.why);
+    try t.expectEqual(0o500, try modeOf(&f, "d"));
+}
+
+/// A disk that is full for the next `fails` writes: each takes half of
+/// what it is given.
+const FullAtFirst = struct {
+    var fails: usize = 0;
+
+    fn write(io: Io, out: Io.File, bytes: []const u8) anyerror!void {
+        if (fails == 0) return out.writeStreamingAll(io, bytes);
+        fails -= 1;
+        try out.writeStreamingAll(io, bytes[0 .. bytes.len / 2]);
+        return error.NoSpaceLeft;
+    }
+};
+
+test "a_file_written_in_place_that_breaks_off_is_as_it_was_or_known_for_harness_s_half" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("d/a.md", "as it was before the run");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("d/a.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    // the folder takes no new file, and is not harness's to open up
+    try setMode(&f, "d", 0o555);
+    defer setMode(&f, "d", 0o755) catch {};
+    f.store.no_lift = true;
+    f.store.write_out = FullAtFirst.write;
+    // the write breaks off; what stood there is written back
+    FullAtFirst.fails = 1;
+    const one = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(0, one.undone.len);
+    try t.expectEqualStrings("the disk is full", one.failed[0].why);
+    try t.expectEqual(0, one.snapshot);
+    try t.expectEqualStrings("the run's", try f.get("d/a.md"));
+    // that fails too: a part of it stands there, the answer says so, and
+    // there is a way back
+    FullAtFirst.fails = 2;
+    const two = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(0, two.undone.len);
+    try t.expectEqualStrings("the disk is full; only a part of it was written", two.failed[0].why);
+    try t.expect(two.snapshot > 0);
+    const half = try f.get("d/a.md");
+    try t.expect(!std.mem.eql(u8, half, "the run's") and !std.mem.eql(u8, half, "as it was before the run"));
+    try expectHas(try f.tmp.dir.readFileAlloc(t.io, try std.fmt.allocPrint(a, "store/folders/{s}/begun", .{&folderKey("src")}), a, .unlimited), "\td/a.md\n");
+    // the next undo knows the half for its own: not "changed since"
+    const three = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/d/a.md"}, three.undone);
+    try t.expectEqual(0, three.left.len + three.failed.len);
+    try t.expectEqualStrings("as it was before the run", try f.get("d/a.md"));
+    try t.expect(f.gone(try std.fmt.allocPrint(a, "store/folders/{s}/begun", .{&folderKey("src")})));
+    try t.expectEqual(0o555, try modeOf(&f, "d"));
+    // a half the owner has changed since is the owner's
+    try setMode(&f, "d", 0o755);
+    try f.put("d/a.md", "the run's");
+    try setMode(&f, "d", 0o555);
+    FullAtFirst.fails = 2;
+    _ = try f.store.undo(a, 41, f.root, null);
+    try setMode(&f, "d", 0o755);
+    try f.put("d/a.md", "mine now");
+    const four = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/d/a.md"}, four.left);
+    try t.expectEqualStrings("mine now", try f.get("d/a.md"));
+}
+
+test "a_read_only_folder_that_was_made_again_takes_the_rest_at_the_next_try" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("ro/one.md", "1");
+    try f.put("ro/two.md", "22");
+    try setMode(&f, "ro", 0o555);
+    const before = try f.take("");
+    try setMode(&f, "ro", 0o755);
+    try f.tmp.dir.deleteTree(t.io, "src/ro");
+    defer setMode(&f, "ro", 0o755) catch {};
+    // the disk takes one of the two
+    f.store.write_out = SmallDisk.write;
+    SmallDisk.room = 1;
+    const first = try f.store.restore(a, f.source(), before.id, .{});
+    try expectNames(&.{"ro/one.md"}, first.written);
+    try t.expectEqual(1, first.failed.len);
+    try t.expectEqualStrings("the disk is full", first.failed[0].why);
+    try t.expectEqual(0o555, try modeOf(&f, "ro"));
+    // with room again the same restore puts the other back, and the folder
+    // is read-only as it was
+    f.store.write_out = writeOut;
+    const again = try f.store.restore(a, f.source(), before.id, .{});
+    try expectNames(&.{"ro/two.md"}, again.written);
+    try t.expectEqual(0, again.failed.len);
+    try t.expectEqualStrings("22", try f.get("ro/two.md"));
+    try t.expectEqual(0o555, try modeOf(&f, "ro"));
 }
 
 test "a_snapshot_of_before_modes_were_kept_puts_the_executable_bit_back_as_it_did" {

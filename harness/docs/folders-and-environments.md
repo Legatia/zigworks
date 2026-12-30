@@ -125,7 +125,13 @@ again; where that can't be, nothing is written: "Not restored: the folder is
 gone and can't be made: not allowed." A file that can't be written whole (a full
 disk) stays as it was, or stays away, and is named with why: "Not put back:
 big.bin (the disk is full)."; the same `/restore`, or `/undo RUN`, puts it back
-once there is room. One that was to be deleted and couldn't be is "Not removed:
+once there is room. In a folder that takes no new file (read-only), a file that
+stands there is put back all the same, and so is a file of a folder that was
+read-only when the snapshot was taken: harness lets the folder's owner write in
+it for that moment and takes that back; where the folder isn't yours to change,
+it writes the file in place, and should that break off, puts back what stood
+there, or says "only a part of it was written" and overwrites that part at the
+next try. One that was to be deleted and couldn't be is "Not removed:
 sub/made (in use or not allowed)." A file that the snapshot taken first leaves out (a `skip` line
 added since, a file grown over 100 MiB, one that can't be read) is not written
 over, since no snapshot has what it holds now: "Left as they are: big.bin
