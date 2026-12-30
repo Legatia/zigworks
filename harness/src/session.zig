@@ -500,8 +500,11 @@ fn undoSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, v: jv.Value) !void {
     if (kept > 0) try out.print(a, "; {d} left as {s} is kept", .{ kept, if (kept == 1) "it is: no copy of it" else "they are: no copy of them" });
     const links = jv.int(jv.get(v, "links")) orelse 0;
     if (links > 0) try out.print(a, "; {d} {s} now, not undone", .{ links, if (links == 1) "is a link" else "are links" });
-    const failed = jv.int(jv.get(v, "failed")) orelse 0;
+    // (`unremoved`: those of `failed` that were to be removed)
+    const unremoved = @min(jv.int(jv.get(v, "unremoved")) orelse 0, jv.int(jv.get(v, "failed")) orelse 0);
+    const failed = (jv.int(jv.get(v, "failed")) orelse 0) - unremoved;
     if (failed > 0) try out.print(a, "; {d} could not be put back", .{failed});
+    if (unremoved > 0) try out.print(a, "; {d} could not be removed", .{unremoved});
     const already = jv.int(jv.get(v, "already")) orelse 0;
     if (already > 0) try out.print(a, "; {d} undone already", .{already});
     const theirs = jv.int(jv.get(v, "theirs")) orelse 0;
@@ -809,6 +812,8 @@ test "an_undos_line_says_what_was_put_back_and_what_was_not" {
         // and why, where the line has it
         .{ "\"folders\":\"notes\",\"undone\":0,\"left\":0,\"already\":2,\"failed\":0,\"why\":\"\"", "Undo: nothing put back in notes; 2 undone already" },
         .{ "\"folders\":\"notes\",\"theirs\":1", "Undo: nothing put back in notes; 1 of a run undone before, left as it is" },
+        .{ "\"folders\":\"notes\",\"undone\":1,\"failed\":3,\"unremoved\":1", "Undone: 1 file in notes; 2 could not be put back; 1 could not be removed" },
+        .{ "\"folders\":\"notes\",\"failed\":1,\"unremoved\":1", "Undo: nothing put back in notes; 1 could not be removed" },
         .{ "\"folders\":\"notes\",\"undone\":1,\"already\":1,\"theirs\":2", "Undone: 1 file in notes; 1 undone already; 2 of a run undone before, left as they are" },
         .{ "\"folders\":\"notes\",\"undone\":2,\"left\":0,\"already\":0,\"failed\":1,\"why\":\"\"", "Undone: 2 files in notes; 1 could not be put back" },
         .{ "\"folders\":\"notes, site\",\"undone\":0,\"left\":0,\"already\":0,\"failed\":0,\"why\":\"notes: a symbolic link; site: its snapshots were pruned\"", "Undo: nothing put back in notes, site; notes: a symbolic link; site: its snapshots were pruned" },

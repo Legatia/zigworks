@@ -220,6 +220,10 @@ under `harness-vVERSION`.
   and `/snapshots` listed 50 rows "0 changed". A run that changed nothing
   in a folder now keeps none there, and the snapshot before a run stays as
   long as the one after it.
+- A file that undo or `/restore` was to delete and couldn't is "Not removed:
+  notes/sub/made (in use or not allowed)." It was called "Not put back",
+  as if a file of yours hadn't come back. The Log says "1 could not be
+  removed".
 - "Nothing more of run 41 was undone." says "more" only where some of it was
   undone before.
 - Undo says "notes/e is a link now; not undone." of a file a run put a symbolic

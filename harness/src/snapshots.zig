@@ -142,7 +142,9 @@ pub const Changes = struct {
     removed: []const []const u8,
 };
 
-pub const Failed = struct { path: []const u8, why: []const u8 };
+/// `remove`: it was to be deleted (a file the run made, or one the
+/// snapshot doesn't have), not put back.
+pub const Failed = struct { path: []const u8, why: []const u8, remove: bool = false };
 
 /// What a restore or an undo leaves as it is: there now, and not in the
 /// snapshot it takes first (`skip`, too big, not readable), so nothing
@@ -637,6 +639,7 @@ pub const Store = struct {
         var theirs: usize = 0;
         var kept: usize = 0;
         var failed: usize = 0;
+        var unremoved: usize = 0;
         var refused: usize = 0;
         var why: std.ArrayList(u8) = .empty;
         for (pairs) |p| {
@@ -677,6 +680,7 @@ pub const Store = struct {
             if (uf.links.len > 0) try notUndone(&why, arena, p.name, if (uf.links.len == 1) "1 is a link now" else try std.fmt.allocPrint(arena, "{d} are links now", .{uf.links.len}));
             kept += keptFiles(uf.kept);
             failed += uf.failed.len;
+            for (uf.failed) |x| unremoved += @intFromBool(x.remove);
             if (uf.refused) |w| {
                 refused += 1;
                 try notUndone(&why, arena, p.name, w);
@@ -692,7 +696,7 @@ pub const Store = struct {
         for (cut.items) |x| try notUndone(&why, arena, x.name, "no snapshot was taken after the run");
         const where = if (into.items.len > 0) into.items else seen.items;
         if (where.len > 0) line.folders = try std.mem.join(arena, ", ", where);
-        for ([_]*?usize{ &line.undone, &line.left, &line.links, &line.kept, &line.already, &line.theirs, &line.failed, &line.refused }, [_]usize{ undone, left, links, kept, out.already, theirs, failed, refused }) |to, n| {
+        for ([_]*?usize{ &line.undone, &line.left, &line.links, &line.kept, &line.already, &line.theirs, &line.failed, &line.unremoved, &line.refused }, [_]usize{ undone, left, links, kept, out.already, theirs, failed, unremoved, refused }) |to, n| {
             if (n > 0) to.* = n;
         }
         if (why.items.len > 0) line.why = why.items;
@@ -720,6 +724,8 @@ pub const Store = struct {
         /// what this run found (`UndoFolder.theirs`).
         theirs: ?usize = null,
         failed: ?usize = null,
+        /// Those of `failed` that were to be removed, not put back.
+        unremoved: ?usize = null,
         /// The folders harness undid nothing in though it could be tried
         /// again (`UndoFolder.refused`).
         refused: ?usize = null,
@@ -896,7 +902,7 @@ pub const Store = struct {
         // what the run made goes first, so a file can become a folder
         for (writes.items) |w| if (w.from == null) {
             s.deleteBack(arena, &cur, root, top, w.path, &was) catch |e| {
-                try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = whyNot(e) });
+                try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = whyNot(e), .remove = true });
                 continue;
             };
             const shown = try shownPath(arena, base, w.path);
@@ -1405,7 +1411,7 @@ pub const Store = struct {
         var looks: Looks = .{};
         for (deletes.items) |p| {
             s.deleteBack(arena, &looks, src.path, top.?, p, &was.files) catch |e| {
-                try failed.append(arena, .{ .path = p, .why = whyNot(e) });
+                try failed.append(arena, .{ .path = p, .why = whyNot(e), .remove = true });
                 continue;
             };
             try deleted.append(arena, p);

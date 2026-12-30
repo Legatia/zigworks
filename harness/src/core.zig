@@ -23244,10 +23244,8 @@ pub const Core = struct {
         }
         try out.append(a, '.');
         if (r.failed.len > 0) {
-            try out.appendSlice(a, " Not put back: ");
-            for (r.failed[0..@min(r.failed.len, 20)], 0..) |fl, i| try out.print(a, "{s}{s} ({s})", .{ if (i > 0) ", " else "", fl.path, fl.why });
-            if (r.failed.len > 20) try out.print(a, " and {d} more", .{r.failed.len - 20});
-            try out.append(a, '.');
+            try out.append(a, ' ');
+            try undo_mod.notDone(&out, a, r.failed, " ");
         }
         if (r.kept.len > 0) {
             try out.append(a, ' ');
@@ -36635,6 +36633,34 @@ test "undo_and_restore_put_a_key_back_with_the_permission_bits_it_had" {
     _ = try f.core.snaps.take(a, src, .{ .when = .after, .by = .{ .rid = 42, .conversation = "main" } });
     try expectHas(try f.core.command(a, "/undo 42"), "Undid run 42: put back notes/key.pem.");
     try t.expectEqual(0o600, try bits.of(key));
+}
+
+test "a_file_that_could_not_be_removed_is_not_removed_not_not_put_back" {
+    if (builtin.os.tag == .windows) return;
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const sub = try std.fs.path.join(a, &.{ notes, "sub" });
+    try Io.Dir.cwd().createDirPath(t.io, sub);
+    try runInNotes(&f, notes, 41, &.{ .{ "sub/made", "the run's" }, .{ "old.md", null } }); // 1, 2
+    // the folder the run's file is in takes no change
+    try Io.Dir.cwd().setFilePermissions(t.io, sub, .fromMode(0o555), .{});
+    defer Io.Dir.cwd().setFilePermissions(t.io, sub, .fromMode(0o755), .{}) catch {};
+    try t.expectEqualStrings("Undid run 41: put back notes/old.md.\nNot removed: notes/sub/made (in use or not allowed).\n/restore notes 3 takes the undo back.", try f.core.command(a, "/undo 41"));
+    try t.expectEqualStrings("Nothing more of run 41 was undone.\nNot removed: notes/sub/made (in use or not allowed).", try f.core.command(a, "/undo 41"));
+    try expectHas(try logText(&f), "\"event\":\"undo\",\"run\":41,\"folders\":\"notes\",\"already\":1,\"failed\":1,\"unremoved\":1,");
+    try t.expectEqualStrings("Restored notes to 1: nothing was written. Not removed: sub/made (in use or not allowed).", try f.core.command(a, "/restore notes 1"));
+    // both kinds in one answer
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ notes, "old.md" }));
+    const room = f.core.snaps.write_out;
+    f.core.snaps.write_out = fullDisk;
+    try t.expectEqualStrings("Restored notes to 1: nothing was written. Not put back: old.md (the disk is full). Not removed: sub/made (in use or not allowed).", try f.core.command(a, "/restore notes 1"));
+    f.core.snaps.write_out = room;
+    // once the folder can be changed, the same undo takes it away
+    try Io.Dir.cwd().setFilePermissions(t.io, sub, .fromMode(0o755), .{});
+    try expectHas(try f.core.command(a, "/undo 41"), "Undid run 41: put back notes/old.md; removed notes/sub/made.");
 }
 
 /// A disk with no room left.

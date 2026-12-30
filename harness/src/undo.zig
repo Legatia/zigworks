@@ -100,7 +100,7 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
     var put_back: std.ArrayList([]const u8) = .empty;
     var removed: std.ArrayList([]const u8) = .empty;
     var left: std.ArrayList([]const u8) = .empty;
-    var failed: std.ArrayList(u8) = .empty;
+    var failed: std.ArrayList(snapshots.Failed) = .empty;
     var restores: std.ArrayList([]const u8) = .empty;
     var touched: std.ArrayList([]const u8) = .empty;
     var kept: std.ArrayList(snapshots.Stays) = .empty;
@@ -117,7 +117,7 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
         try kept.appendSlice(a, uf.kept);
         n_failed += uf.failed.len;
         if (uf.undone.len > 0) try touched.append(a, uf.name);
-        for (uf.failed) |fl| try failed.print(a, "{s}{s} ({s})", .{ if (failed.items.len > 0) ", " else "", fl.path, fl.why });
+        try failed.appendSlice(a, uf.failed);
         if (uf.snapshot > 0) try restores.append(a, try std.fmt.allocPrint(a, "/restore {s} {d}", .{ uf.name, uf.snapshot }));
     }
     if (put_back.items.len + removed.items.len > 0) {
@@ -174,8 +174,14 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
         try asItIs(&out, a, kept.items);
     }
     if (n_failed > 0 and shared) {
-        try out.print(a, "\n{d} file{s} not put back.", .{ n_failed, plural(n_failed) });
-    } else if (failed.items.len > 0) try out.print(a, "\nNot put back: {s}.", .{failed.items});
+        var n_remove: usize = 0;
+        for (failed.items) |fl| n_remove += @intFromBool(fl.remove);
+        if (n_failed > n_remove) try out.print(a, "\n{d} file{s} not put back.", .{ n_failed - n_remove, plural(n_failed - n_remove) });
+        if (n_remove > 0) try out.print(a, "\n{d} file{s} not removed.", .{ n_remove, plural(n_remove) });
+    } else if (failed.items.len > 0) {
+        try out.append(a, '\n');
+        try notDone(&out, a, failed.items, "\n");
+    }
     for (res.folders) |uf| if (uf.refused) |why| try out.print(a, "\n{s}: not undone, {s}.", .{ shown(uf.name), why });
     for (res.pruned) |p| try out.print(a, "\n{s}: too old to undo, its snapshots were pruned.", .{shown(p)});
     for (res.cut) |x| {
@@ -192,6 +198,27 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
         try out.appendSlice(a, if (restores.items.len == 1) " takes the undo back." else " take the undo back.");
     }
     return out.items;
+}
+
+/// "Not put back: a.md (the disk is full)." for the files of `failed` that
+/// were to be written, "Not removed: b.md (in use or not allowed)." for
+/// those that were to be deleted, `between` them; the first 20 of each.
+pub fn notDone(out: *std.ArrayList(u8), a: std.mem.Allocator, failed: []const snapshots.Failed, between: []const u8) !void {
+    var said = false;
+    for ([_]bool{ false, true }) |remove| {
+        var n: usize = 0;
+        for (failed) |fl| {
+            if (fl.remove != remove) continue;
+            n += 1;
+            if (n > 20) continue;
+            if (n == 1) try out.print(a, "{s}{s}", .{ if (said) between else "", if (remove) "Not removed: " else "Not put back: " });
+            try out.print(a, "{s}{s} ({s})", .{ if (n > 1) ", " else "", fl.path, fl.why });
+        }
+        if (n == 0) continue;
+        if (n > 20) try out.print(a, " and {d} more", .{n - 20});
+        try out.append(a, '.');
+        said = true;
+    }
 }
 
 /// Whether an undo put anything back: now; or not, as all of it was as
@@ -449,13 +476,14 @@ test "a_shared_conversation_hears_counts_not_file_names" {
     const all: snapshots.Undone = .{ .found = true, .folders = &.{.{ .name = "notes", .snapshot = 7, .undone = &.{ "notes/a.md", "notes/b.md", "notes/c.md" }, .removed = &.{"notes/c.md"} }} };
     try t.expectEqualStrings("Undid run 41: put back 2 files and removed 1 in notes/.\n/restore notes 7 takes the undo back.", try outcomeFor(x, 41, all, true, true));
     const some: snapshots.Undone = .{ .found = true, .pruned = &.{"site"}, .folders = &.{
-        .{ .name = "notes", .snapshot = 7, .undone = &.{"notes/c.md"}, .removed = &.{"notes/c.md"}, .left = &.{ "notes/a.md", "notes/b.md" }, .failed = &.{.{ .path = "notes/d.md", .why = "in use or not allowed" }} },
+        .{ .name = "notes", .snapshot = 7, .undone = &.{"notes/c.md"}, .removed = &.{"notes/c.md"}, .left = &.{ "notes/a.md", "notes/b.md" }, .failed = &.{ .{ .path = "notes/d.md", .why = "in use or not allowed" }, .{ .path = "notes/sub/made", .why = "in use or not allowed", .remove = true } } },
         .{ .name = "/", .snapshot = 3, .undone = &.{"x.txt"} },
     } };
     try t.expectEqualStrings(
         \\Undid run 41: put back 1 file and removed 1 in notes/ and the workspace.
         \\2 files changed since; left as they are.
         \\1 file not put back.
+        \\1 file not removed.
         \\site: too old to undo, its snapshots were pruned.
         \\/restore notes 7 and /restore / 3 take the undo back.
     , try outcomeFor(x, 41, some, false, true));
@@ -494,13 +522,14 @@ test "what_an_undo_says" {
     const all: snapshots.Undone = .{ .found = true, .folders = &.{.{ .name = "notes", .snapshot = 7, .undone = &.{ "notes/a.md", "notes/b.md", "notes/c.md" }, .removed = &.{"notes/c.md"} }} };
     try t.expectEqualStrings("Undid run 41: put back notes/a.md and notes/b.md; removed notes/c.md.\n/restore notes 7 takes the undo back.", try outcome(x, 41, all, true));
     const some: snapshots.Undone = .{ .found = true, .pruned = &.{"site"}, .folders = &.{
-        .{ .name = "notes", .snapshot = 7, .undone = &.{"notes/c.md"}, .removed = &.{"notes/c.md"}, .left = &.{ "notes/a.md", "notes/b.md" }, .failed = &.{.{ .path = "notes/d.md", .why = "in use or not allowed" }} },
+        .{ .name = "notes", .snapshot = 7, .undone = &.{"notes/c.md"}, .removed = &.{"notes/c.md"}, .left = &.{ "notes/a.md", "notes/b.md" }, .failed = &.{ .{ .path = "notes/d.md", .why = "in use or not allowed" }, .{ .path = "notes/sub/made", .why = "in use or not allowed", .remove = true } } },
         .{ .name = "/", .snapshot = 3, .undone = &.{"x.txt"} },
     } };
     try t.expectEqualStrings(
         \\Undid run 41: put back x.txt; removed notes/c.md.
         \\notes/a.md and notes/b.md changed since; left as they are.
         \\Not put back: notes/d.md (in use or not allowed).
+        \\Not removed: notes/sub/made (in use or not allowed).
         \\site: too old to undo, its snapshots were pruned.
         \\/restore notes 7 and /restore / 3 take the undo back.
     , try outcome(x, 41, some, false));

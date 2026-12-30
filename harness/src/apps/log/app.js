@@ -441,7 +441,9 @@
       l.left > 0 ? l.left + " changed since, left as " + (l.left === 1 ? "it is" : "they are") : "",
       l.kept > 0 ? uncopied(l.kept) : "",
       l.links > 0 ? l.links + (l.links === 1 ? " is a link now, not undone" : " are links now, not undone") : "",
-      l.failed > 0 ? l.failed + " could not be put back" : "",
+      // (`unremoved`: those of `failed` that were to be removed)
+      l.failed - (l.unremoved || 0) > 0 ? l.failed - (l.unremoved || 0) + " could not be put back" : "",
+      l.unremoved > 0 ? l.unremoved + " could not be removed" : "",
       l.already > 0 ? l.already + " undone already" : "",
       l.theirs > 0 ? l.theirs + " of a run undone before, left as " + (l.theirs === 1 ? "it is" : "they are") : "",
       text(l.why),
