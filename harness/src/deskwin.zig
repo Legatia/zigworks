@@ -287,7 +287,7 @@ pub const Note = struct {
     /// delivered to Telegram.", and what the owner can do while it waits in
     /// the inbox. "": nothing to say.
     pub fn words(n: Note, a: std.mem.Allocator) ![]const u8 {
-        if (n.state != .none and n.still != .none) return n.still.words(a, n.to, n.part);
+        if (n.state != .none and n.still != .none) return n.still.words(a, n.to, n.part, n.again);
         const to = if (n.to.len > 0) try std.fmt.allocPrint(a, " to {s}", .{n.to}) else "";
         const at = if (n.again) |*clock| try std.fmt.allocPrint(a, "; harness sends {s} again at {s}", .{ if (n.part) "the rest" else "it", clock }) else "";
         // (on its own card the answers stand under it)
@@ -1055,6 +1055,10 @@ test "a_note_says_what_of_a_message_arrived" {
         .{ .{ .state = .lost, .to = "WhatsApp", .part = true }, "Only the first part was delivered to WhatsApp." },
         .{ .{ .state = .lost, .part = true }, "Only the first part was delivered." },
         .{ .{ .state = .yet, .to = "Telegram", .answer = true, .still = .answers }, "Still not delivered to Telegram: it answers with an error." },
+        // and when harness tries again by itself all the same
+        .{ .{ .state = .yet, .to = "Telegram", .answer = true, .still = .answers, .again = "14:07".*, .kept = 7 }, "Still not delivered to Telegram: it answers with an error; harness sends it again at 14:07." },
+        .{ .{ .state = .yet, .to = "Telegram", .part = true, .still = .wait, .again = "14:07".*, .kept = 7 }, "The rest is still not delivered to Telegram: it asked to wait; harness sends it again at 14:07." },
+        .{ .{ .state = .yet, .still = .no_channel, .again = "14:07".* }, "Still not delivered: nothing to send it through; harness sends it again at 14:07." },
         .{ .{ .state = .lost, .to = "WhatsApp", .still = .unreached }, "Still not delivered to WhatsApp: it can't be reached." },
         .{ .{ .state = .lost, .to = "Telegram", .still = .unsent }, "Still not delivered to Telegram: it was not sent." },
         .{ .{ .state = .lost, .to = "Telegram", .part = true, .still = .wait }, "The rest is still not delivered to Telegram: it asked to wait." },

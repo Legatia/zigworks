@@ -8447,6 +8447,7 @@ pub const Core = struct {
         c.sendKept(id, p) catch |e| {
             const still = stillNot(e);
             var part = false;
+            var again: ?[5]u8 = null;
             {
                 c.inbox.mutex.lockUncancelable(c.io);
                 defer c.inbox.mutex.unlock(c.io);
@@ -8458,6 +8459,7 @@ pub const Core = struct {
                         q.still = still;
                         part = q.rest.len > 0;
                     }
+                    again = c.triesAt(it);
                 }
                 c.saveInbox();
             }
@@ -8465,7 +8467,7 @@ pub const Core = struct {
             switch (via) {
                 .bar, .terminal => {},
                 else => {
-                    const said = still.words(a, c.channelName(p.conversation), part) catch return false;
+                    const said = still.words(a, c.channelName(p.conversation), part, again) catch return false;
                     _ = c.sendTextDrawn("main", said, null, false, 0) catch {};
                 },
             }
@@ -9424,7 +9426,7 @@ pub const Core = struct {
             .buttons_only => std.fmt.allocPrint(a, "Item {d} takes the buttons only.", .{id}) catch "It takes the buttons only.",
             .not_offered => std.fmt.allocPrint(a, "Item {d} does not take that answer.", .{id}) catch "It does not take that answer.",
             .failed => {
-                if (it.post) |p| if (p.still != .none) return p.still.words(a, c.channelName(p.conversation), p.rest.len > 0) catch "Still not delivered.";
+                if (it.post) |p| if (p.still != .none) return p.still.words(a, c.channelName(p.conversation), p.rest.len > 0, c.triesAt(it)) catch "Still not delivered.";
                 return std.fmt.allocPrint(a, "Item {d} is still open.", .{id}) catch "It is still open.";
             },
             .sending => std.fmt.allocPrint(a, "Item {d} is being sent again.", .{id}) catch "It is being sent again.",
@@ -13124,6 +13126,13 @@ pub const Core = struct {
         var out: [5]u8 = undefined;
         _ = std.fmt.bufPrint(&out, "{d:0>2}:{d:0>2}", .{ (m / 60) % 24, m % 60 }) catch unreachable;
         return out;
+    }
+
+    /// When harness sends the post of item `it` again by itself, on the
+    /// owner's clock; null: it doesn't.
+    fn triesAt(c: *const Core, it: *const inbox_mod.Item) ?[5]u8 {
+        const p = it.post orelse return null;
+        return if (p.next != 0) c.clockOf(p.next) else null;
     }
 
     /// A moment as the owner's clock shows it: "07:05".
@@ -27081,7 +27090,7 @@ pub const Core = struct {
                 // a post that did not get through: to which channel, and
                 // whether it is tried again
                 if (it.post) |p| if (std.mem.eql(u8, it.kind, "delivery")) {
-                    const note: deskwin.Note = .{ .state = if (p.next != 0) .yet else .lost, .to = c.channelName(p.conversation), .answer = std.mem.eql(u8, it.run orelse "", "chat"), .part = p.rest.len > 0, .still = p.still, .again = if (p.next != 0) c.clockOf(p.next) else null };
+                    const note: deskwin.Note = .{ .state = if (p.next != 0) .yet else .lost, .to = c.channelName(p.conversation), .answer = std.mem.eql(u8, it.run orelse "", "chat"), .part = p.rest.len > 0, .still = p.still, .again = c.triesAt(it) };
                     items.items.len -= 1;
                     try items.appendSlice(a, ",\"note\":");
                     try util.jsonString(&items, a, try note.words(a));
@@ -63698,12 +63707,18 @@ fn sentAgainInVain(pressed: bool) !void {
             _ = deskCall(&f, .POST, "answer", "", again);
             outDone(&f);
         } else f.core.resendItem(1);
-        // one line, under the answer and on its card; none of its own
+        // one line, under the answer and on its card; none of its own. When
+        // harness sends it again by itself stays said in it
         const says = try std.fmt.allocPrint(a, "Still not delivered to Telegram: {s}", .{why});
+        if (why.len > 0) {
+            const whole = try std.fmt.allocPrint(a, "\"note\":\"{s}{s}.\"", .{ says[0 .. says.len - 1], try againAt(&f, 1) });
+            try expectHas(deskCall(&f, .GET, "state", "", "").body, whole);
+            try expectHas(try deskHistory(&f, "main"), whole);
+        }
         const notes = try deskNotes(&f, "main");
         const state = deskCall(&f, .GET, "state", "", "").body;
         try t.expectEqualStrings(if (why.len == 0) "you: M1\nharness: The tide is out.\n" else try std.fmt.allocPrint(a, "you: M1\nharness: The tide is out. [{s}]\n", .{says}), notes);
-        if (why.len == 0) try expectHas(state, "\"items\":[]") else try expectHas(state, try std.fmt.allocPrint(a, "\"note\":\"{s}\"", .{says}));
+        if (why.len == 0) try expectHas(state, "\"items\":[]");
     }
     try t.expectEqual(1, f.rec.count("The tide is out."));
 }

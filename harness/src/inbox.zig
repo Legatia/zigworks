@@ -73,22 +73,24 @@ pub const Still = union(enum) {
     /// Nothing to send it through.
     no_channel,
 
-    /// "Still not delivered to Telegram: it answers with an error."; `to`:
-    /// its channel's name, "" for none; `part`: its first messages arrived.
-    /// "": nothing to say.
-    pub fn words(s: Still, a: std.mem.Allocator, to: []const u8, part: bool) ![]const u8 {
+    /// "Still not delivered to Telegram: it answers with an error; harness
+    /// sends it again at 14:07."; `to`: its channel's name, "" for none;
+    /// `part`: its first messages arrived; `again`: when harness tries again
+    /// by itself, null when it doesn't. "": nothing to say.
+    pub fn words(s: Still, a: std.mem.Allocator, to: []const u8, part: bool, again: ?[5]u8) ![]const u8 {
         const head = if (part) "The rest is still not delivered" else "Still not delivered";
         const it = if (to.len > 0) to else "it";
         const at = if (to.len > 0) try std.fmt.allocPrint(a, " to {s}", .{to}) else "";
+        const next = if (again) |*at_clock| try std.fmt.allocPrint(a, "; harness sends it again at {s}", .{at_clock}) else "";
         return switch (s) {
             .none => "",
-            .answers => std.fmt.allocPrint(a, "{s}{s}: it answers with an error.", .{ head, at }),
-            .unreached => std.fmt.allocPrint(a, "{s}{s}: it can't be reached.", .{ head, at }),
-            .unsent => std.fmt.allocPrint(a, "{s}{s}: it was not sent.", .{ head, at }),
-            .wait => std.fmt.allocPrint(a, "{s}{s}: it asked to wait.", .{ head, at }),
-            .off => std.fmt.allocPrint(a, "{s}: {s} is off.", .{ head, it }),
-            .unpaired => std.fmt.allocPrint(a, "{s}: {s} is not paired yet.", .{ head, it }),
-            .no_channel => std.fmt.allocPrint(a, "{s}: nothing to send it through.", .{head}),
+            .answers => std.fmt.allocPrint(a, "{s}{s}: it answers with an error{s}.", .{ head, at, next }),
+            .unreached => std.fmt.allocPrint(a, "{s}{s}: it can't be reached{s}.", .{ head, at, next }),
+            .unsent => std.fmt.allocPrint(a, "{s}{s}: it was not sent{s}.", .{ head, at, next }),
+            .wait => std.fmt.allocPrint(a, "{s}{s}: it asked to wait{s}.", .{ head, at, next }),
+            .off => std.fmt.allocPrint(a, "{s}: {s} is off{s}.", .{ head, it, next }),
+            .unpaired => std.fmt.allocPrint(a, "{s}: {s} is not paired yet{s}.", .{ head, it, next }),
+            .no_channel => std.fmt.allocPrint(a, "{s}: nothing to send it through{s}.", .{ head, next }),
         };
     }
 };
