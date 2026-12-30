@@ -36985,7 +36985,7 @@ test "a_file_that_could_not_be_removed_is_not_removed_not_not_put_back" {
 }
 
 /// A disk with no room left.
-fn fullDisk(_: Io, _: Io.File, _: []const u8) anyerror!void {
+fn fullDisk(_: Io, _: Io.File, _: []const u8, _: u64) anyerror!void {
     return error.NoSpaceLeft;
 }
 
