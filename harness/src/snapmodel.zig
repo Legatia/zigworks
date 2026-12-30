@@ -884,6 +884,14 @@ const Model = struct {
             const p = try w.low(if (std.mem.startsWith(u8, x.path, "src/")) x.path[4..] else x.path);
             if (std.mem.indexOf(u8, x.why, "bits could not be set back") != null) try told.loose.append(w.al(), try w.low(x.path));
             if (!alone) continue;
+            // (one of a database stays with another that can't go)
+            if (std.mem.endsWith(u8, x.why, "database can't go back; left as it is")) {
+                for (failed) |y| {
+                    const q = try w.low(if (std.mem.startsWith(u8, y.path, "src/")) y.path[4..] else y.path);
+                    if (!std.mem.startsWith(u8, y.why, "another file") and std.mem.eql(u8, groupOf(q), groupOf(p))) break;
+                } else return bad("refuses-changed", "{s}: '{s}', and no other of it failed", .{ p, x.why });
+                continue;
+            }
             // nobody else is there
             for ([_][]const u8{ "changed", "another file" }) |no| if (std.mem.startsWith(u8, x.why, no)) return bad("refuses-changed", "{s}: '{s}', and nobody was there", .{ p, x.why });
             // (one that can't be read is not looked at, and stays)
