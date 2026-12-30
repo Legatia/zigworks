@@ -13129,8 +13129,15 @@ pub const Core = struct {
     /// When harness sends the post of item `it` again by itself, on the
     /// owner's clock; null: it doesn't.
     fn triesAt(c: *const Core, it: *const inbox_mod.Item) ?[5]u8 {
-        const p = it.post orelse return null;
-        return if (p.next != 0) c.clockOf(p.next) else null;
+        const next = c.nextTry(it);
+        return if (next != 0) c.clockOf(next) else null;
+    }
+
+    /// When that is (0: it doesn't): not after the item has closed, over
+    /// its time (it does at the next tick then).
+    fn nextTry(c: *const Core, it: *const inbox_mod.Item) i64 {
+        const p = it.post orelse return 0;
+        return if (it.expires != 0 and @max(p.next, c.now()) >= it.expires) 0 else p.next;
     }
 
     /// A moment as the owner's clock shows it: "07:05".
@@ -13757,10 +13764,10 @@ pub const Core = struct {
                     if (it.post) |*q| {
                         q.tries += 1;
                         q.next = if (stop) 0 else c.now() + retryWait(q.tries);
-                        next = q.next;
                         says = q.still != .none;
                         if (says) q.still = still;
                     }
+                    next = c.nextTry(it);
                 }
                 c.saveInbox();
             }
@@ -26259,9 +26266,8 @@ pub const Core = struct {
             const it = u.c.inbox.find(@intCast(item)) orelse return .{};
             if (it.status != .open) return .{};
             const post = it.post orelse return lost;
-            // (over its time it closes at the next tick)
-            const again = post.next != 0 and (it.expires == 0 or u.c.now() < it.expires);
-            return .{ .state = if (again) .yet else .lost, .to = lost.to, .answer = answer, .part = part or post.rest.len > 0, .kept = @intCast(item), .again = if (again) u.c.clockOf(post.next) else null };
+            const at = u.c.triesAt(it);
+            return .{ .state = if (at != null) .yet else .lost, .to = lost.to, .answer = answer, .part = part or post.rest.len > 0, .kept = @intCast(item), .again = at };
         }
 
         /// A post: the run's last one is its answer, once it got through,
@@ -27131,7 +27137,7 @@ pub const Core = struct {
                 // a post that did not get through: to which channel, and
                 // whether it is tried again
                 if (it.post) |p| if (std.mem.eql(u8, it.kind, "delivery")) {
-                    const note: deskwin.Note = .{ .state = if (p.next != 0) .yet else .lost, .to = c.channelName(p.conversation), .answer = std.mem.eql(u8, it.run orelse "", "chat"), .part = p.rest.len > 0, .still = p.still, .again = c.triesAt(it) };
+                    const note: deskwin.Note = .{ .state = if (c.nextTry(it) != 0) .yet else .lost, .to = c.channelName(p.conversation), .answer = std.mem.eql(u8, it.run orelse "", "chat"), .part = p.rest.len > 0, .still = p.still, .again = c.triesAt(it) };
                     items.items.len -= 1;
                     try items.appendSlice(a, ",\"note\":");
                     try util.jsonString(&items, a, try note.words(a));
@@ -64006,6 +64012,27 @@ test "an_answer_that_is_sent_again_says_when_and_one_that_is_not_says_what_to_do
     // dropped: that it was not delivered, and no more
     try t.expectEqual(Core.Took.taken, f.core.answerItem(1, "drop", null, .bar));
     try expectHas(try deskHistory(&f, "main"), "\"note\":\"" ++ lost ++ "\"");
+}
+
+test "a_message_that_closes_before_its_next_try_names_no_time_for_it" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try f.e.script(1, model.textReply("One."));
+    f.rec.setFail(error.TelegramRefused);
+    f.core.chatTurn("M1");
+    const first = f.core.inbox.find(1).?.post.?.next;
+    // it is kept until a minute after that try, and the next is in ten
+    f.core.inbox.find(1).?.expires = first + 60;
+    f.core.fixed_now = first + 1;
+    f.core.resendItem(1);
+    const lost = "The answer was not delivered to Telegram.";
+    try expectHas(try deskHistory(&f, "main"), "\"note\":\"" ++ lost ++ " Send again under Needs you sends it.\"");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"note\":\"" ++ lost ++ "\"");
+    // pressed in vain: why, and no time either
+    try t.expectEqual(.failed, f.core.answerItem(1, "again", null, .terminal));
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"note\":\"Still not delivered to Telegram: it answers with an error.\"");
+    try expectHas(try deskHistory(&f, "main"), "\"note\":\"Still not delivered to Telegram: it answers with an error.\"");
 }
 
 test "an_answer_telegram_did_not_take_stands_on_the_desk_and_says_so" {
