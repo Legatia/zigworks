@@ -120,9 +120,9 @@ asked for a file or a folder inside one that keeps the snapshots, the three
 commands say which folder that is ("notes/one has no snapshots of its own.
 It is in notes, which keeps them, and only the whole folder goes back:
 /restore notes 121."). They name only a snapshot that has the file, since one
-without it would delete it: "Snapshot 1 of notes has no new.md. The newest that
-has it is 4, and only the whole folder goes back: /restore notes 4.", or "No
-snapshot of notes has new.md." A path that is neither there nor in a snapshot is
+without it would delete it: "Snapshot 1 of notes has no new.md: it was made
+later. The newest that has it is 4, and only the whole folder goes back:
+/restore notes 4.", or "No snapshot of notes has cache/x: left out by skip." A path that is neither there nor in a snapshot is
 told so ("There is no notse in the workspace, and no snapshot has it."). `/restore` is refused while a run is going or an app does something, it takes a
 snapshot first, writes back each file that differs (whole beside its
 place, then put in it; never

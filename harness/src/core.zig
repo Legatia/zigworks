@@ -23378,7 +23378,7 @@ pub const Core = struct {
         if (with.len == 0) {
             if (!there) return try std.fmt.allocPrint(a, "There is no {s} in the workspace, and no snapshot has it.", .{name});
             if (infos.len == 0) return null;
-            if (asked != .changes) return try std.fmt.allocPrint(a, "No snapshot of {s} has {s}.", .{ of, rel });
+            if (asked != .changes) return try std.fmt.allocPrint(a, "No snapshot of {s} has {s}{s}.", .{ of, rel, try c.whyLacking(a, src, holder, infos[infos.len - 1].id, rel, false) });
         }
         const own = try std.fmt.allocPrint(a, "{s} has no snapshots of its own. It is in {s}, which keeps them", .{ name, of });
         return switch (asked) {
@@ -23392,12 +23392,20 @@ pub const Core = struct {
                 try std.fmt.allocPrint(a, "{s}, and only the whole folder goes back: /restore {s} {d}.", .{ own, holder, id.? })
             else
                 try std.fmt.allocPrint(a, "{s} The newest that has it is {d}, and only the whole folder goes back: /restore {s} {d}.", .{
-                    if (known) try std.fmt.allocPrint(a, "Snapshot {d} of {s} has no {s}.", .{ id.?, of, rel }) else try std.fmt.allocPrint(a, "There is no snapshot {d} of {s}.", .{ id.?, of }),
+                    if (known) try std.fmt.allocPrint(a, "Snapshot {d} of {s} has no {s}{s}.", .{ id.?, of, rel, try c.whyLacking(a, src, holder, id.?, rel, with[with.len - 1] > id.?) }) else try std.fmt.allocPrint(a, "There is no snapshot {d} of {s}.", .{ id.?, of }),
                     with[with.len - 1],
                     holder,
                     with[with.len - 1],
                 }),
         };
+    }
+
+    /// ": " and why snapshot `id` of `holder`, the folder `src` is in at
+    /// `rel`, doesn't have it (`Store.whyLacks`); "": not known.
+    fn whyLacking(c: *Core, a: std.mem.Allocator, src: snapshots_mod.Source, holder: []const u8, id: u64, rel: []const u8, newer: bool) ![]const u8 {
+        const root = src.path[0 .. src.path.len - rel.len - 1];
+        const why = try c.snaps.whyLacks(a, .{ .name = holder, .path = root }, id, rel, newer);
+        return if (why.len > 0) std.mem.concat(a, u8, &.{ ": ", why }) else "";
     }
 
     /// `/snapshots [FOLDER]`: a folder's snapshots, or the folders that
@@ -36762,17 +36770,17 @@ test "no_answer_names_a_restore_that_would_delete_the_file_it_is_about" {
     try put(notes, a, "new.md");
     try put(notes, a, "sub/new.md");
     for ([_][]const u8{ "new.md", "sub/new.md", "sub", "cache/x", "cache" }) |name| {
-        const says = try std.fmt.allocPrint(a, "No snapshot of notes has {s}.", .{name});
+        const says = try std.fmt.allocPrint(a, "No snapshot of notes has {s}: {s}.", .{ name, if (name[0] == 'c') "left out by skip" else "it was made later" });
         for ([_][2][]const u8{ .{ "/restore", " 1" }, .{ "/restore", " 7" }, .{ "/snapshots", "" } }) |x|
             try t.expectEqualStrings(says, try f.core.command(a, try std.fmt.allocPrint(a, "{s} notes/{s}{s}", .{ x[0], name, x[1] })));
     }
     // a later one has it: that one is named, whatever was asked for
     try expectHas(try f.core.command(a, "/snapshot notes"), "Snapshot 2 of notes: ");
     const newest = " The newest that has it is 2, and only the whole folder goes back: /restore notes 2.";
-    try t.expectEqualStrings("Snapshot 1 of notes has no new.md." ++ newest, try f.core.command(a, "/restore notes/new.md 1"));
+    try t.expectEqualStrings("Snapshot 1 of notes has no new.md: it was made later." ++ newest, try f.core.command(a, "/restore notes/new.md 1"));
     // and when it is gone since the same
     try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ notes, "new.md" }));
-    try t.expectEqualStrings("Snapshot 1 of notes has no new.md." ++ newest, try f.core.command(a, "/restore notes/new.md 1"));
+    try t.expectEqualStrings("Snapshot 1 of notes has no new.md: it was made later." ++ newest, try f.core.command(a, "/restore notes/new.md 1"));
     try put(notes, a, "new.md");
     // done as each answer says, the file asked for is there afterwards
     for ([_][]const u8{ "/restore notes/new.md 1", "/restore notes/new.md 2", "/restore notes/new.md 9", "/snapshots notes/new.md" }) |line| {
@@ -36783,6 +36791,33 @@ test "no_answer_names_a_restore_that_would_delete_the_file_it_is_about" {
         try expectHas(try f.core.command(a, says[at..][0 .. "/restore notes ".len + end]), "Restored notes to ");
         try t.expect(isIn(&f, notes, "new.md"));
     }
+}
+
+test "why_a_snapshot_doesn_t_have_a_path_is_said" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "");
+    f.core.snaps.max_file = 7;
+    var dir = try Io.Dir.cwd().openDir(t.io, notes, .{});
+    defer dir.close(t.io);
+    try dir.writeFile(t.io, .{ .sub_path = "went.md", .data = "1" });
+    try dir.writeFile(t.io, .{ .sub_path = "grew.md", .data = "1" });
+    try expectHas(try f.core.command(a, "/snapshot notes"), "Snapshot 1 of notes: ");
+    try dir.deleteFile(t.io, "went.md");
+    try dir.writeFile(t.io, .{ .sub_path = "grew.md", .data = "12345678" });
+    try dir.createDirPath(t.io, "empty");
+    try expectHas(try f.core.command(a, "/snapshot notes"), "Snapshot 2 of notes: ");
+    const way = " The newest that has it is 1, and only the whole folder goes back: /restore notes 1.";
+    try t.expectEqualStrings("Snapshot 2 of notes has no went.md: it was not there then." ++ way, try f.core.command(a, "/restore notes/went.md 2"));
+    try t.expectEqualStrings("Snapshot 2 of notes has no grew.md: over 7 bytes." ++ way, try f.core.command(a, "/restore notes/grew.md 2"));
+    try t.expectEqualStrings("No snapshot of notes has empty: it had no file to keep.", try f.core.command(a, "/restore notes/empty 2"));
+    if (@import("builtin").os.tag == .windows) return;
+    try dir.symLink(t.io, "grew.md", "went.md", .{});
+    try expectHas(try f.core.command(a, "/snapshot notes"), "Snapshot 3 of notes: ");
+    try dir.deleteFile(t.io, "went.md");
+    try t.expectEqualStrings("Snapshot 3 of notes has no went.md: a symbolic link." ++ way, try f.core.command(a, "/restore notes/went.md 3"));
 }
 
 test "restore_says_how_many_files_the_snapshot_had_left_out" {

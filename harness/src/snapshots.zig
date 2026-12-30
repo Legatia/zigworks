@@ -703,6 +703,26 @@ pub const Store = struct {
         return out.items;
     }
 
+    /// Why snapshot `id` of `src` has nothing at `rel`, in words; "": that
+    /// isn't known. `later`: a newer one has it.
+    pub fn whyLacks(s: *Store, arena: std.mem.Allocator, src: Source, id: u64, rel: []const u8, later: bool) ![]const u8 {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const snap = s.load(arena, try s.folderDir(arena, src.name), id) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else "";
+        const m = try mapsOf(arena, &.{}, snap.skipped);
+        if (m.out(rel)) |at| return s.whyOut(arena, m.skipped.get(at).?, "");
+        const abs = try std.fs.path.join(arena, &.{ src.path, try native(arena, rel) });
+        const st: ?Io.File.Stat = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch null;
+        // (which folders were there isn't kept on Windows)
+        const empty = if (has_exec) (try snap.modes(arena)).contains(rel) else if (st) |x| x.kind == .directory else false;
+        if (empty) return "it had no file to keep";
+        if (later) return "it was made later";
+        if (st == null) return "it was not there then";
+        // (found by another spelling than its own: it may well have it)
+        var looks: Looks = .{};
+        return if (try s.spelled(arena, &looks, src.path, rel)) "it was made later" else "";
+    }
+
     /// Takes back run `rid`'s changes file by file, from its "before" and
     /// "after" snapshot of each folder (a helper's "before" names the run
     /// as its `parent`). A file now as the run left it gets its old
@@ -1673,19 +1693,19 @@ pub const Store = struct {
     /// doesn't have its file `m`: by the folder it left out, else by `key`.
     fn keepAsIs(s: *Store, arena: std.mem.Allocator, kept: *KeptNames, base: []const u8, key: []const u8, m: []const u8, cur: *const Maps) !void {
         const by = cur.out(m);
-        const why = if (by) |b| try s.whyOut(arena, cur.skipped.get(b).?) else "not in the snapshot taken first";
+        const why = if (by) |b| try s.whyOut(arena, cur.skipped.get(b).?, " now") else "not in the snapshot taken first";
         if (by) |b| if (b.len < m.len) return keptAdd(arena, kept, try std.fmt.allocPrint(arena, "{s}/", .{try shownPath(arena, base, b)}), why);
         const shown = try shownPath(arena, base, key);
         if (std.mem.eql(u8, m, key)) return keptAdd(arena, kept, shown, why);
         try keptAdd(arena, kept, shown, try std.fmt.allocPrint(arena, "its {s} is {s}", .{ std.fs.path.basenamePosix(m), why }));
     }
 
-    /// Why a snapshot taken now left something out, in words for the owner.
-    fn whyOut(s: *Store, arena: std.mem.Allocator, why: []const u8) ![]const u8 {
-        if (std.mem.eql(u8, why, "skip")) return "left out by skip now";
-        if (std.mem.eql(u8, why, "unreadable")) return "not readable now";
-        if (!std.mem.eql(u8, why, "big")) return "not in the snapshot taken first";
-        return if (s.max_file % (1 << 20) == 0) std.fmt.allocPrint(arena, "over {d} MiB now", .{s.max_file >> 20}) else std.fmt.allocPrint(arena, "over {d} bytes now", .{s.max_file});
+    /// Why a snapshot left something out, in words for the owner; `now`:
+    /// " now" of one just taken.
+    fn whyOut(s: *Store, arena: std.mem.Allocator, why: []const u8, now: []const u8) ![]const u8 {
+        if (std.mem.eql(u8, why, "big")) return if (s.max_file % (1 << 20) == 0) std.fmt.allocPrint(arena, "over {d} MiB{s}", .{ s.max_file >> 20, now }) else std.fmt.allocPrint(arena, "over {d} bytes{s}", .{ s.max_file, now });
+        const says = if (std.mem.eql(u8, why, "skip")) "left out by skip" else if (std.mem.eql(u8, why, "unreadable")) "not readable" else if (std.mem.eql(u8, why, "link")) "a symbolic link" else "left out";
+        return std.mem.concat(arena, u8, &.{ says, now });
     }
 
     /// Keeps each folder's newest snapshots (its section's `snapshots`,
