@@ -134,7 +134,9 @@ read-only when the snapshot was taken: harness lets the folder's owner write in
 it for that moment and takes that back; where the folder isn't yours to change,
 it writes the file in place, and should that break off, puts back what stood
 there, or says "only a part of it was written" and overwrites that part at the
-next try. One that was to be deleted and couldn't be is "Not removed:
+next try. A file with a second name (a hard link) is never written in place,
+since the other name would get the content too: "Not put back: d/a.md (it is
+also linked from elsewhere)." One that was to be deleted and couldn't be is "Not removed:
 sub/made (in use or not allowed)." A file that the snapshot taken first leaves out (a `skip` line
 added since, a file grown over 100 MiB, one that can't be read) is not written
 over, since no snapshot has what it holds now: "Left as they are: big.bin

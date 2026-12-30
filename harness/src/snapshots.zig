@@ -2002,7 +2002,7 @@ pub const Store = struct {
                 defer own.setPermissions(s.io, .fromMode(now)) catch {};
                 return s.writeBeside(arena, up.dir, name, f, there, begun);
             }
-            if (plain) return s.writeInPlace(arena, up.dir, name, f, bitsOf(there.?), begun, made);
+            if (plain) return s.writeInPlace(arena, up.dir, name, f, there.?, begun, made);
             return e;
         };
     }
@@ -2067,12 +2067,26 @@ pub const Store = struct {
         }
     }
 
+    /// Opens the plain file `name` in the open folder `dir` to write in it:
+    /// the file `seen` there before (the same one, by what the system knows
+    /// it by), and one that has no other name. A file with a second name (a
+    /// hard link) may be linked from outside the kept folder; written in
+    /// place, that other file would be written too. Nothing is changed
+    /// before this has looked.
+    fn openPlain(s: *Store, dir: Io.Dir, name: []const u8, seen: Io.File.Stat) !Io.File {
+        var out = try dir.openFile(s.io, name, .{ .mode = .read_write, .follow_symlinks = false, .allow_directory = false });
+        errdefer out.close(s.io);
+        const st = try out.stat(s.io);
+        if (st.kind != .file or st.inode != seen.inode) return error.NotTheSame;
+        if (st.nlink > 1) return error.LinkedElsewhere;
+        return out;
+    }
+
     /// The plain file `name` in the open folder `dir`, cut to nothing and
     /// filled with the kept copy `sha`; with `mode`, given those bits after.
-    fn refill(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, name: []const u8, sha: [64]u8, mode: ?Bits) !void {
-        var out = try dir.openFile(s.io, name, .{ .mode = .read_write, .follow_symlinks = false, .allow_directory = false });
+    fn refill(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, name: []const u8, seen: Io.File.Stat, sha: [64]u8, mode: ?Bits) !void {
+        var out = try s.openPlain(dir, name, seen);
         defer out.close(s.io);
-        if ((try out.stat(s.io)).kind != .file) return error.NotAFile;
         try out.setLength(s.io, 0);
         try s.fill(arena, out, sha);
         if (has_exec) if (mode) |m| if (bitsOf(try out.stat(s.io)).? != m) try out.setPermissions(s.io, .fromMode(m));
@@ -2080,7 +2094,13 @@ pub const Store = struct {
 
     /// Writes file `f` over the plain file `name` in `dir`, in place: where
     /// no file can be made beside it and the folder isn't harness's to open
-    /// up. The file keeps all that it was given but its content and bits.
+    /// up. This is the exception. The usual way (`writeBeside`) makes a new
+    /// file and renames it, so it can write through nothing: not through a
+    /// link, not through a second name of the file, and it leaves no half.
+    /// In place all three are possible, so the file must be the plain one
+    /// that was seen there (`there`), with no other name (`openPlain`: else
+    /// "it is also linked from elsewhere", and nothing is written).
+    /// The file keeps all that it was given but its content and bits.
     /// It is never open to more than the snapshot's bits: narrowed first.
     /// A write that breaks off leaves half a file, so what stood there (as
     /// the snapshot taken first has it, `made.stood`) is written back then.
@@ -2088,17 +2108,17 @@ pub const Store = struct {
     /// the next undo knows it for harness's own and writes over it, the
     /// answer says that only a part was written (`made.part`), and `begun`
     /// names the way back.
-    fn writeInPlace(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, name: []const u8, f: File, had: ?Bits, begun: *bool, made: *Back) !void {
-        if (has_exec) if (f.mode) |m| if (had) |h| if (h & ~m != 0) {
-            var out = try dir.openFile(s.io, name, .{ .mode = .read_write, .follow_symlinks = false, .allow_directory = false });
+    fn writeInPlace(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, name: []const u8, f: File, there: Io.File.Stat, begun: *bool, made: *Back) !void {
+        const had = bitsOf(there);
+        {
+            var out = try s.openPlain(dir, name, there);
             defer out.close(s.io);
-            if ((try out.stat(s.io)).kind != .file) return error.NotAFile;
-            try out.setPermissions(s.io, .fromMode(h & m));
-        };
+            if (has_exec) if (f.mode) |m| if (had) |h| if (h & ~m != 0) try out.setPermissions(s.io, .fromMode(h & m));
+        }
         const want: ?Bits = f.mode orelse if (had) |h| (if (f.exec) h | ((h & 0o444) >> 2) else h & ~@as(Bits, 0o111)) else null;
-        s.refill(arena, dir, name, f.sha, want) catch |e| {
+        s.refill(arena, dir, name, there, f.sha, want) catch |e| {
             const old: ?File = if (made.stood) |st| st.get(f.path) else null;
-            const back: anyerror!void = if (old) |o| s.refill(arena, dir, name, o.sha, had) else error.NotKept;
+            const back: anyerror!void = if (old) |o| s.refill(arena, dir, name, there, o.sha, had) else error.NotKept;
             if (back) |_| {} else |_| {
                 begun.* = true;
                 made.part = true;
@@ -2783,6 +2803,8 @@ pub fn whyNot(e: anyerror) []const u8 {
         error.FolderInTheWay, error.IsDir => "a folder is in the way",
         error.NewDrive => "on a drive the snapshot has no files of",
         error.NotAFile => "not a file",
+        error.LinkedElsewhere => "it is also linked from elsewhere",
+        error.NotTheSame => "another file stands there now",
         error.AccessDenied, error.PermissionDenied, error.FileBusy => "in use or not allowed",
         error.NoSpaceLeft, error.DiskQuota => "the disk is full",
         error.CantBeRead => "it can't be read",
@@ -4424,6 +4446,48 @@ test "a_file_written_in_place_that_breaks_off_is_as_it_was_or_known_for_harness_
     const four = (try f.store.undo(a, 41, f.root, null)).folders[0];
     try expectNames(&.{"src/d/a.md"}, four.left);
     try t.expectEqualStrings("mine now", try f.get("d/a.md"));
+}
+
+test "a_file_that_has_another_name_outside_is_never_written_in_place" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("d/a.md", "as it was before the run");
+    const before = try runSnap(&f, .before, 41, 0);
+    try f.put("d/a.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    // the file has a second name, in a folder outside
+    try f.tmp.dir.createDirPath(t.io, "outside");
+    const inside = try std.posix.toPosixPath(try std.fs.path.join(a, &.{ f.src, "d", "a.md" }));
+    const also = try std.posix.toPosixPath(try std.fs.path.join(a, &.{ f.root, "outside", "also" }));
+    try t.expectEqual(@as(c_int, 0), std.c.link(&inside, &also));
+    // the folder takes no new file, and is not harness's to open up: the
+    // one way left would write through to the other name
+    try setMode(&f, "d", 0o555);
+    defer setMode(&f, "d", 0o755) catch {};
+    f.store.no_lift = true;
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(0, u.undone.len);
+    try t.expectEqual(1, u.failed.len);
+    try t.expectEqualStrings("it is also linked from elsewhere", u.failed[0].why);
+    try t.expectEqual(0, u.snapshot);
+    const r = try f.store.restore(a, f.source(), before.id, .{});
+    try t.expectEqual(0, r.written.len);
+    try t.expectEqualStrings("it is also linked from elsewhere", r.failed[0].why);
+    try t.expect(!r.begun);
+    // byte for byte as before, under both names, and no half noted
+    try t.expectEqualStrings("the run's", try f.tmp.dir.readFileAlloc(t.io, "outside/also", a, .unlimited));
+    try t.expectEqualStrings("the run's", try f.get("d/a.md"));
+    try t.expect(f.gone(try std.fmt.allocPrint(a, "store/folders/{s}/begun", .{&folderKey("src")})));
+    // where a file can be made beside it, the name gets the old file and the
+    // other name keeps its own
+    f.store.no_lift = false;
+    const v = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/d/a.md"}, v.undone);
+    try t.expectEqualStrings("as it was before the run", try f.get("d/a.md"));
+    try t.expectEqualStrings("the run's", try f.tmp.dir.readFileAlloc(t.io, "outside/also", a, .unlimited));
 }
 
 test "a_read_only_folder_that_was_made_again_takes_the_rest_at_the_next_try" {
