@@ -504,6 +504,8 @@ fn undoSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, v: jv.Value) !void {
     if (failed > 0) try out.print(a, "; {d} could not be put back", .{failed});
     const already = jv.int(jv.get(v, "already")) orelse 0;
     if (already > 0) try out.print(a, "; {d} undone already", .{already});
+    const theirs = jv.int(jv.get(v, "theirs")) orelse 0;
+    if (theirs > 0) try out.print(a, "; {d} of a run undone before, left as {s}", .{ theirs, if (theirs == 1) "it is" else "they are" });
     const why = field(a, v, "why");
     if (why.len > 0) try out.print(a, "; {s}", .{why});
 }
@@ -806,6 +808,8 @@ test "an_undos_line_says_what_was_put_back_and_what_was_not" {
         .{ "\"folders\":\"\",\"undone\":0,\"left\":0", "Undo: no changes to put back" },
         // and why, where the line has it
         .{ "\"folders\":\"notes\",\"undone\":0,\"left\":0,\"already\":2,\"failed\":0,\"why\":\"\"", "Undo: nothing put back in notes; 2 undone already" },
+        .{ "\"folders\":\"notes\",\"theirs\":1", "Undo: nothing put back in notes; 1 of a run undone before, left as it is" },
+        .{ "\"folders\":\"notes\",\"undone\":1,\"already\":1,\"theirs\":2", "Undone: 1 file in notes; 1 undone already; 2 of a run undone before, left as they are" },
         .{ "\"folders\":\"notes\",\"undone\":2,\"left\":0,\"already\":0,\"failed\":1,\"why\":\"\"", "Undone: 2 files in notes; 1 could not be put back" },
         .{ "\"folders\":\"notes, site\",\"undone\":0,\"left\":0,\"already\":0,\"failed\":0,\"why\":\"notes: a symbolic link; site: its snapshots were pruned\"", "Undo: nothing put back in notes, site; notes: a symbolic link; site: its snapshots were pruned" },
         // what nobody changed, but harness keeps no copy of; a number that is

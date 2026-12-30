@@ -118,7 +118,8 @@ and the run's rid; both have the run's `conversation`, and a helper's the
 deleted, and in `going` the runs of a killed harness that had a command
 going there), `undo` (the `run`, its `folders`, and how many files were put back:
 `undone`; were changed since: `left`; have content no snapshot keeps: `kept`;
-were as before the run `already`; could not be put back: `failed`; `why` names
+were as before the run `already`; were what a run undone before had made of
+them, and left: `theirs`; could not be put back: `failed`; `why` names
 the folders nothing was undone in, each with the reason, and `refused` counts
 them; what is 0 isn't there), `cut off` (one line at the next start for each
 run that harness's stop left without a last line of its own, a helper's run

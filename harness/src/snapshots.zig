@@ -196,6 +196,9 @@ pub const UndoFolder = struct {
     links: []const Linked = &.{},
     /// The run's "before", that a restore puts those files back from.
     before: u64 = 0,
+    /// The files that are, without this run's change, what a run undone
+    /// before had made of them (`Theirs`): as before that run now, and left so.
+    theirs: []const Theirs = &.{},
     /// The files that could not be put back, and why.
     failed: []const Failed = &.{},
     kept: []const Stays = &.{},
@@ -206,6 +209,10 @@ pub const UndoFolder = struct {
 
 /// A symbolic link where the run found a file (`file`), or a folder.
 pub const Linked = struct { path: []const u8, file: bool };
+
+/// A file a run changed or removed that an earlier run, `run`, undone
+/// since, had made (`made`) or changed: it is as before that run.
+pub const Theirs = struct { path: []const u8, run: u64, made: bool };
 
 /// A folder a run wrote in with no "after" snapshot of it, or not even a
 /// "before".
@@ -601,16 +608,22 @@ pub const Store = struct {
     /// symbolic link. `workspace` holds the folders; `f` gives their skip
     /// patterns for that snapshot.
     pub fn undo(s: *Store, arena: std.mem.Allocator, rid: u64, workspace: []const u8, f: ?*const folders.Folders) !Undone {
-        return s.undoIn(arena, rid, workspace, f, null);
+        return s.undoIn(arena, rid, workspace, f, null, &.{});
     }
 
     /// `undo`, of a run undone whole before when `only` is given: in these
     /// folders, which a restore put back to what the run left; in all others
     /// it is undone (`already`), whatever other undos did with its files.
-    pub fn undoIn(s: *Store, arena: std.mem.Allocator, rid: u64, workspace: []const u8, f: ?*const folders.Folders, only: ?[]const []const u8) !Undone {
+    /// `undone_runs`: the runs taken back before, whose changes no restore
+    /// brought again (the log knows them). What one of them had made of a
+    /// file is no part of this run's "before": such a file goes back to what
+    /// it was before that run, or is left when it is so already
+    /// (`UndoFolder.theirs`).
+    pub fn undoIn(s: *Store, arena: std.mem.Allocator, rid: u64, workspace: []const u8, f: ?*const folders.Folders, only: ?[]const []const u8, undone_runs: []const u64) !Undone {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
-        const pairs = try s.pairsLocked(arena, rid);
+        const table = try s.headsLocked(arena);
+        const pairs = try pairsIn(arena, table, rid);
         var out: Undone = .{ .found = pairs.len > 0 };
         var done: std.ArrayList(UndoFolder) = .empty;
         var pruned: std.ArrayList([]const u8) = .empty;
@@ -621,6 +634,7 @@ pub const Store = struct {
         var undone: usize = 0;
         var left: usize = 0;
         var links: usize = 0;
+        var theirs: usize = 0;
         var kept: usize = 0;
         var failed: usize = 0;
         var refused: usize = 0;
@@ -641,9 +655,22 @@ pub const Store = struct {
                 try seen.append(arena, p.name);
                 continue;
             }
-            var uf = (try s.undoFolder(arena, rid, workspace, f, p.name, b.?, af.?, &out.already)) orelse continue;
+            // the runs undone before that ended in this folder before this one began
+            var earlier: std.ArrayList(Earlier) = .empty;
+            for (undone_runs) |u| if (u != rid) for (try pairsIn(arena, table, u)) |q| {
+                if (!std.mem.eql(u8, q.name, p.name)) continue;
+                const q_after = q.after orelse continue;
+                if (q_after <= p.before.?) try earlier.append(arena, .{ .run = u, .before = q.before orelse continue, .after = q_after });
+            };
+            std.mem.sort(Earlier, earlier.items, {}, struct {
+                fn lt(_: void, x: Earlier, y: Earlier) bool {
+                    return x.after > y.after;
+                }
+            }.lt);
+            var uf = (try s.undoFolder(arena, rid, workspace, f, p.name, b.?, af.?, &out.already, earlier.items)) orelse continue;
             uf.before = p.before.?;
             undone += uf.undone.len;
+            theirs += uf.theirs.len;
             if (uf.undone.len > 0) try into.append(arena, p.name);
             left += uf.left.len;
             links += uf.links.len;
@@ -665,7 +692,7 @@ pub const Store = struct {
         for (cut.items) |x| try notUndone(&why, arena, x.name, "no snapshot was taken after the run");
         const where = if (into.items.len > 0) into.items else seen.items;
         if (where.len > 0) line.folders = try std.mem.join(arena, ", ", where);
-        for ([_]*?usize{ &line.undone, &line.left, &line.links, &line.kept, &line.already, &line.failed, &line.refused }, [_]usize{ undone, left, links, kept, out.already, failed, refused }) |to, n| {
+        for ([_]*?usize{ &line.undone, &line.left, &line.links, &line.kept, &line.already, &line.theirs, &line.failed, &line.refused }, [_]usize{ undone, left, links, kept, out.already, theirs, failed, refused }) |to, n| {
             if (n > 0) to.* = n;
         }
         if (why.items.len > 0) line.why = why.items;
@@ -689,6 +716,9 @@ pub const Store = struct {
         links: ?usize = null,
         kept: ?usize = null,
         already: ?usize = null,
+        /// Those left as they are because a run undone before had made them
+        /// what this run found (`UndoFolder.theirs`).
+        theirs: ?usize = null,
         failed: ?usize = null,
         /// The folders harness undid nothing in though it could be tried
         /// again (`UndoFolder.refused`).
@@ -711,7 +741,7 @@ pub const Store = struct {
 
     /// The undo of one folder the run snapshotted; null when the run
     /// changed no file in it.
-    fn undoFolder(s: *Store, arena: std.mem.Allocator, rid: u64, workspace: []const u8, f: ?*const folders.Folders, name: []const u8, b: Snap, af: Snap, already: *usize) !?UndoFolder {
+    fn undoFolder(s: *Store, arena: std.mem.Allocator, rid: u64, workspace: []const u8, f: ?*const folders.Folders, name: []const u8, b: Snap, af: Snap, already: *usize, earlier: []Earlier) !?UndoFolder {
         const ch = try changesBetween(arena, null, b.files, af.files);
         if (ch.added.len + ch.changed.len + ch.removed.len == 0) return null;
         const base = if (std.mem.eql(u8, name, "/")) "" else name;
@@ -744,6 +774,8 @@ pub const Store = struct {
         var writes: std.ArrayList(Write) = .empty;
         var left: std.ArrayList([]const u8) = .empty;
         var links: std.ArrayList(Linked) = .empty;
+        var theirs: std.ArrayList(Theirs) = .empty;
+        const fdir = try s.folderDir(arena, name);
         const out_after = try mapsOf(arena, &.{}, af.skipped);
         for (keys.keys()) |key| {
             var members: std.ArrayList([]const u8) = .empty;
@@ -763,6 +795,25 @@ pub const Store = struct {
                 already.* += 1;
                 continue;
             }
+            // without what runs undone before had made of it: what it goes
+            // back to, and when it is that already it stays
+            var based: std.StringHashMapUnmanaged(File) = .empty;
+            var by: ?Based = null;
+            for (members.items) |m| {
+                const from = try s.baseOf(arena, fdir, earlier, m, was.get(m));
+                if (by == null) by = from;
+                if (if (from) |x| x.file else was.get(m)) |file| try based.put(arena, m, file);
+            }
+            if (by) |from| {
+                var as_based = true;
+                for (members.items) |m| {
+                    if (!try s.standsAs(arena, &cur, root, m, &based)) as_based = false;
+                }
+                if (as_based) {
+                    try theirs.append(arena, .{ .path = try shownPath(arena, base, key), .run = from.run, .made = from.file == null });
+                    continue;
+                }
+            }
             if (!as_left) {
                 const link = for (members.items) |m| {
                     if (was.contains(m) and !is.contains(m)) if (s.linkFor(arena, root, m, &out_after)) |x| break x;
@@ -776,9 +827,15 @@ pub const Store = struct {
                 } else try left.append(arena, try shownPath(arena, base, key));
                 continue;
             }
-            for (members.items) |m| if (!sameFile(was.get(m), is.get(m))) try writes.append(arena, .{ .key = key, .path = m, .from = was.get(m) });
+            for (members.items) |m| if (!sameFile(based.get(m), is.get(m))) try writes.append(arena, .{ .key = key, .path = m, .from = based.get(m) });
         }
         res.left = try sorted(arena, left.items);
+        std.mem.sort(Theirs, theirs.items, {}, struct {
+            fn lt(_: void, x: Theirs, y: Theirs) bool {
+                return std.mem.lessThan(u8, x.path, y.path);
+            }
+        }.lt);
+        res.theirs = theirs.items;
         std.mem.sort(Linked, links.items, {}, struct {
             fn lt(_: void, x: Linked, y: Linked) bool {
                 return std.mem.lessThan(u8, x.path, y.path);
@@ -867,6 +924,49 @@ pub const Store = struct {
         res.failed = failed.items;
         if (undone.items.len > 0 or begun) res.snapshot = first.id;
         return res;
+    }
+
+    /// A run undone before, in one folder: its "before" and "after" there,
+    /// each read when first asked for (`bad`: one can't be).
+    const Earlier = struct {
+        run: u64,
+        before: u64,
+        after: u64,
+        read: enum { no, yes, bad } = .no,
+        was: std.StringHashMapUnmanaged(File) = .empty,
+        is: std.StringHashMapUnmanaged(File) = .empty,
+    };
+
+    /// What a file goes back to (null: nothing was there), and the run
+    /// undone before that made of it what was found.
+    const Based = struct { run: u64, file: ?File };
+
+    /// What `state`, a path's file in a run's "before" (null: none), goes
+    /// back to once the doings of the runs undone before (`earlier`, the
+    /// newest first, all ended before that "before") are taken off it: the
+    /// run that left it so had it otherwise before, and so on from there.
+    /// Null: none of them made it what it was.
+    fn baseOf(s: *Store, arena: std.mem.Allocator, fdir: []const u8, earlier: []Earlier, path: []const u8, state: ?File) !?Based {
+        var out: ?Based = null;
+        var now = state;
+        var bound: u64 = std.math.maxInt(u64);
+        for (earlier) |*e| {
+            if (e.after > bound) continue;
+            if (e.read == .no) {
+                e.read = .bad;
+                const b = s.load(arena, fdir, e.before) catch continue;
+                const af = s.load(arena, fdir, e.after) catch continue;
+                for (b.files) |x| try e.was.put(arena, x.path, x);
+                for (af.files) |x| try e.is.put(arena, x.path, x);
+                e.read = .yes;
+            }
+            if (e.read != .yes) continue;
+            if (!sameFile(e.is.get(path), now) or sameFile(e.was.get(path), e.is.get(path))) continue;
+            now = e.was.get(path);
+            bound = e.before;
+            out = .{ .run = e.run, .file = now };
+        }
+        return out;
     }
 
     /// A folder's "before" and "after" of a run, and how many files its
@@ -3002,6 +3102,62 @@ test "undo_takes_back_only_that_runs_changes" {
     try t.expectEqual(infos.len, (try f.store.list(a, "src")).len);
     // a helper's own number finds nothing: its changes are its run's
     try t.expect(!(try f.store.undo(a, 44, f.root, null)).found);
+}
+
+test "what_a_run_undone_before_had_made_is_no_part_of_a_later_run_s_before" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("list.md", "old");
+    // run 41 makes the draft and changes the list; run 42 removes the draft
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("draft.md", "a draft");
+    try f.put("list.md", "new");
+    _ = try runSnap(&f, .after, 41, 0);
+    _ = try runSnap(&f, .before, 42, 0);
+    try f.tmp.dir.deleteFile(t.io, "src/draft.md");
+    _ = try runSnap(&f, .after, 42, 0);
+    // run 41 undone first: its draft is away already
+    const one = try f.store.undo(a, 41, f.root, null);
+    try expectNames(&.{"src/list.md"}, one.folders[0].undone);
+    try t.expectEqual(1, one.already);
+    // then run 42: the draft it removed was run 41's, so it stays away
+    for (0..2) |_| {
+        const two = try f.store.undoIn(a, 42, f.root, null, null, &.{41});
+        try t.expectEqual(0, two.folders[0].undone.len);
+        try t.expectEqual(0, two.folders[0].left.len);
+        try t.expectEqual(0, two.folders[0].snapshot);
+        try t.expectEqual(0, two.already);
+        try t.expectEqual(1, two.folders[0].theirs.len);
+        try t.expectEqualStrings("src/draft.md", two.folders[0].theirs[0].path);
+        try t.expectEqual(41, two.folders[0].theirs[0].run);
+        try t.expect(two.folders[0].theirs[0].made);
+        try t.expect(f.gone("src/draft.md"));
+    }
+    try expectHas(try f.logText(), "\"event\":\"undo\",\"run\":42,\"folders\":\"src\",\"theirs\":1,\"prev\":");
+    // with run 41 not undone (a restore took its undo back) it comes back
+    const plain = try f.store.undoIn(a, 42, f.root, null, null, &.{});
+    try expectNames(&.{"src/draft.md"}, plain.folders[0].undone);
+    try t.expectEqualStrings("a draft", try f.get("draft.md"));
+    // a run that changed what an undone run had made: its undo takes the
+    // file back to before both
+    _ = try runSnap(&f, .before, 43, 0);
+    try f.put("draft.md", "a better draft");
+    try f.put("list.md", "newer");
+    _ = try runSnap(&f, .after, 43, 0);
+    const three = try f.store.undoIn(a, 43, f.root, null, null, &.{41});
+    try expectNames(&.{ "src/draft.md", "src/list.md" }, three.folders[0].undone);
+    try expectNames(&.{"src/draft.md"}, three.folders[0].removed);
+    try t.expect(f.gone("src/draft.md"));
+    // (the list was not as run 41 left it when run 43 began: its own "before")
+    try t.expectEqualStrings("old", try f.get("list.md"));
+    // a later run's number in the list, or the run's own, changes nothing
+    try f.put("draft.md", "a better draft");
+    try f.put("list.md", "newer");
+    const own = try f.store.undoIn(a, 43, f.root, null, null, &.{ 43, 99 });
+    try expectNames(&.{ "src/draft.md", "src/list.md" }, own.folders[0].undone);
+    try t.expectEqualStrings("a draft", try f.get("draft.md"));
 }
 
 test "a_file_changed_since_is_left_and_listed" {

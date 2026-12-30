@@ -7217,7 +7217,7 @@ pub const Core = struct {
             break :blk newest orelse return .{ .text = "No run here changed files in a folder that keeps snapshots." };
         };
         const was = if (log) |*l| l.snaps.undoneOnce(rid) else null;
-        var res = try c.snaps.undoIn(a, rid, c.workspace, c.folderRoles(), if (was) |w| if (w.whole) w.back.items else null else null);
+        var res = try c.snaps.undoIn(a, rid, c.workspace, c.folderRoles(), if (was) |w| if (w.whole) w.back.items else null else null, if (log) |*l| try l.snaps.undoneRuns() else &.{});
         if (was) |w| if (w.back.items.len == 0) {
             res.partly = true;
             // (none of its snapshots may be left)
@@ -25267,6 +25267,10 @@ pub const Core = struct {
         missed: std.ArrayList(Missed) = .empty,
         /// The runs an undo put files of back.
         gone: std.ArrayList(Gone) = .empty,
+        /// The runs an undo found nothing to put back of and left nothing
+        /// of: all was as before them, or a run's undone before (`Gone.at`
+        /// and `back` as there).
+        settled: std.ArrayList(Gone) = .empty,
         /// The commands of killed runs that may go on yet.
         commands: []const commands_mod.Left = &.{},
 
@@ -25346,6 +25350,18 @@ pub const Core = struct {
                 for (u.begun.values()) |*b| b.open = false;
                 return;
             }
+            if (eql(u8, ev, "undo") and Unanswered.num(v, "undone") == 0) {
+                const rid = std.math.cast(u64, Unanswered.num(v, "run")) orelse return;
+                for (u.settled.items, 0..) |g, i| if (g.rid == rid) {
+                    _ = u.settled.orderedRemove(i);
+                    break;
+                };
+                var rest: i64 = 0;
+                for ([_][]const u8{ "left", "links", "kept", "failed", "refused" }) |k| rest += Unanswered.num(v, k);
+                if (rest == 0 and jv.get(v, "why") == null and Unanswered.num(v, "already") + Unanswered.num(v, "theirs") > 0)
+                    u.settled.append(u.a, .{ .rid = rid, .at = u.list.items.len, .all = true, .whole = true }) catch {};
+                return;
+            }
             if (eql(u8, ev, "undo") and Unanswered.num(v, "undone") > 0) {
                 const is: Gone = .{ .rid = std.math.cast(u64, Unanswered.num(v, "run")) orelse return, .at = u.list.items.len, .all = wholly(v), .whole = wholly(v) and jv.get(v, "why") == null };
                 for (u.gone.items) |*g| if (g.rid == is.rid) {
@@ -25387,6 +25403,7 @@ pub const Core = struct {
             } else if (eql(u8, ev, "restore")) {
                 const got: Restored = .{ .folder = folder, .id = Unanswered.num(v, "id"), .first = Unanswered.num(v, "before_id"), .going = jv.arr(jv.get(v, "going")) orelse &.{} };
                 for (u.gone.items) |*g| if (u.hasAgain(g, folder, got.id)) g.back.append(u.a, folder) catch {};
+                for (u.settled.items) |*g| if (u.hasAgain(g, folder, got.id)) g.back.append(u.a, folder) catch {};
                 for (u.restores.items) |*r| if (eql(u8, r.folder, folder)) {
                     r.* = got;
                     return;
@@ -25414,6 +25431,17 @@ pub const Core = struct {
         fn undoneOnce(u: *const RunSnaps, rid: u64) ?*const Gone {
             for (u.gone.items) |*g| if (g.rid == rid) return g;
             return null;
+        }
+
+        /// The runs that count as undone now: taken back whole, or with
+        /// nothing left to take back when their undo was asked for, and no
+        /// restore since brought their changes again. What they had made of
+        /// a file is no part of a later run's "before" (`Store.undoIn`).
+        fn undoneRuns(u: *const RunSnaps) ![]const u64 {
+            var out: std.ArrayList(u64) = .empty;
+            for (u.gone.items) |g| if (g.all and g.back.items.len == 0) try out.append(u.a, g.rid);
+            for (u.settled.items) |g| if (g.back.items.len == 0) try out.append(u.a, g.rid);
+            return out.items;
         }
 
         /// Whether snapshot `id` of `folder` has what the run of `g` changed
@@ -36374,6 +36402,85 @@ test "a_run_undone_whole_stays_undone_whatever_later_undos_did_until_a_restore" 
     try reopenAlone(&f, null);
     try t.expectEqualStrings(undone, try f.core.command(a, "/undo 42"));
     try expectHas(try f.core.command(a, "/undo 43"), "Nothing kept for run 43: ");
+}
+
+test "what_an_undone_run_had_made_does_not_come_back_with_a_later_run_s_undo" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    // run 41 makes the draft and changes old.md; run 42 removes the draft
+    try runInNotes(&f, notes, 41, &.{ .{ "draft.md", "a draft" }, .{ "old.md", "new" } }); // 1, 2
+    try runInNotes(&f, notes, 42, &.{.{ "draft.md", null }}); // 3, 4
+    // in the order of the chat: run 41 first
+    try t.expectEqualStrings("Undid run 41: put back notes/old.md.\n/restore notes 5 takes the undo back.", try f.core.command(a, "/undo 41"));
+    const theirs = "Nothing of run 42 was undone.\nnotes/draft.md was made by run 41, which is undone; not put back.";
+    for (0..2) |n| {
+        for ([_][]const u8{ "/undo 42", "/undo" }) |cmd| try t.expectEqualStrings(theirs, try f.core.commandIn(a, "main", cmd));
+        try t.expect(!isIn(&f, notes, "draft.md"));
+        try t.expectEqualStrings("Run 41's changes are undone already.", try f.core.command(a, "/undo 41"));
+        // harness started again knows it too
+        if (n == 0) try reopenAlone(&f, null);
+    }
+    try expectHas(try logText(&f), "\"event\":\"undo\",\"run\":42,\"folders\":\"notes\",\"theirs\":1,");
+    // the undo of run 41 taken back: the draft is run 42's to put back again
+    try expectHas(try f.core.command(a, "/restore notes 5"), "Restored notes to 5: wrote old.md.");
+    try t.expectEqualStrings("Undid run 42: put back notes/draft.md.\n/restore notes 7 takes the undo back.", try f.core.command(a, "/undo 42"));
+    try t.expectEqualStrings("a draft", try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ notes, "draft.md" }), a, .unlimited));
+}
+
+test "a_run_that_had_nothing_left_to_undo_counts_as_undone_for_the_runs_after_it" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    // run 41 makes the draft and nothing else; run 42 removes it
+    try runInNotes(&f, notes, 41, &.{.{ "draft.md", "a draft" }}); // 1, 2
+    try runInNotes(&f, notes, 42, &.{.{ "draft.md", null }}); // 3, 4
+    try t.expectEqualStrings("Run 41's changes are undone already.", try f.core.command(a, "/undo 41"));
+    for (0..2) |n| {
+        try t.expectEqualStrings("Nothing of run 42 was undone.\nnotes/draft.md was made by run 41, which is undone; not put back.", try f.core.command(a, "/undo 42"));
+        try t.expect(!isIn(&f, notes, "draft.md"));
+        if (n == 0) try reopenAlone(&f, null);
+    }
+    // a run nobody undid keeps what it made: its file comes back
+    try runInNotes(&f, notes, 43, &.{.{ "kept.md", "kept" }}); // 5, 6
+    try runInNotes(&f, notes, 44, &.{.{ "kept.md", null }}); // 7, 8
+    try expectHas(try f.core.command(a, "/undo 44"), "Undid run 44: put back notes/kept.md.");
+}
+
+test "three_runs_on_one_file_undone_in_any_order_leave_the_folder_as_before_them" {
+    const orders = [_][3]u64{ .{ 41, 42, 43 }, .{ 41, 43, 42 }, .{ 42, 41, 43 }, .{ 42, 43, 41 }, .{ 43, 41, 42 }, .{ 43, 42, 41 } };
+    for (orders) |order| {
+        var f: Fix = undefined;
+        try f.initAlone("", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+        // run 41 makes the draft and changes old.md, run 42 changes the
+        // draft, run 43 removes it
+        try runInNotes(&f, notes, 41, &.{ .{ "draft.md", "a draft" }, .{ "old.md", "new" } });
+        try runInNotes(&f, notes, 42, &.{.{ "draft.md", "a better draft" }});
+        try runInNotes(&f, notes, 43, &.{.{ "draft.md", null }});
+        // each undone in that order, and once more where one said that it
+        // left something
+        for (0..2) |_| for (order) |rid| {
+            _ = try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{rid}));
+        };
+        errdefer std.debug.print("order {d} {d} {d}\n", .{ order[0], order[1], order[2] });
+        try t.expect(!isIn(&f, notes, "draft.md"));
+        try t.expectEqualStrings("old", try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ notes, "old.md" }), a, .unlimited));
+        // what each says then is true of it: undone, or the draft was run 41's
+        for (order) |rid| {
+            const said = try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{rid}));
+            const undone = try std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{rid});
+            const theirs = try std.fmt.allocPrint(a, "Nothing of run {d} was undone.\nnotes/draft.md was made by run 41, which is undone; not put back.", .{rid});
+            if (!std.mem.eql(u8, said, undone)) try t.expectEqualStrings(theirs, said);
+            try t.expect(!isIn(&f, notes, "draft.md"));
+        }
+    }
 }
 
 test "nothing_more_of_a_run_was_undone_only_where_some_of_it_was" {

@@ -443,6 +443,7 @@
       l.links > 0 ? l.links + (l.links === 1 ? " is a link now, not undone" : " are links now, not undone") : "",
       l.failed > 0 ? l.failed + " could not be put back" : "",
       l.already > 0 ? l.already + " undone already" : "",
+      l.theirs > 0 ? l.theirs + " of a run undone before, left as " + (l.theirs === 1 ? "it is" : "they are") : "",
       text(l.why),
     ]
       .filter(Boolean)

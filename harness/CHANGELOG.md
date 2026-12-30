@@ -207,6 +207,12 @@ under `harness-vVERSION`.
 - A run undone whole stays undone. After a later `/undo` of the run before it,
   a further one put its files back; it says "Run 42's changes are undone
   already." now, until a `/restore` takes the undo back.
+- What an undone run had made no longer comes back with a later run's undo.
+  Run 41 made a draft, run 42 removed it: Undo under run 41, then under run
+  42, put the draft back, and no undo took it away again. The undo of run 42
+  now says "notes/draft.md was made by run 41, which is undone; not put
+  back." A file the undone run had changed goes back to what it was before
+  that run. The other order was right already.
 - "Nothing more of run 41 was undone." says "more" only where some of it was
   undone before.
 - Undo says "notes/e is a link now; not undone." of a file a run put a symbolic

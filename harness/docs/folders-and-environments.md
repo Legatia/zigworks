@@ -205,7 +205,13 @@ wherever you pressed; while a run is going, it says so and the button
 stays. A second press ("Run 41's changes are undone already.") is told so
 and edits nothing. A run undone whole stays undone, whatever later undos do
 with the same files, until a `/restore` puts a folder back to a snapshot that
-has its changes (harness reads it in its log's last 4 MB). The
+has its changes (harness reads it in its log's last 4 MB). What an
+undone run had made does not come back with a later run's undo, in whatever
+order you press: when run 41 made a draft, run 42 removed it and run 41 is
+undone, the undo of run 42 says "notes/draft.md was made by run 41, which is
+undone; not put back." and leaves it away; a file run 41 had changed goes
+back to what it was before run 41. A run whose undo found nothing left to
+put back ("undone already") counts as undone for this too. The
 desk says it under the message. An undo that puts back a part of the run
 writes what it did, and what it left and why, into the message, and the
 button goes; `/undo 41` tries the rest. One that puts back nothing while

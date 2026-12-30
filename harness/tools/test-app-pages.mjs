@@ -3768,6 +3768,8 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 0, left: 1 }, 'Undo: nothing put back in notes; 1 changed since, left as it is | Files · Run 15'],
     [{ kind: 'files', event: 'undo', run: 15, folders: '', undone: 0, left: 0 }, 'Undo: no changes to put back | Files · Run 15'],
     [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 0, left: 0, already: 2, failed: 0, why: '' }, 'Undo: nothing put back in notes; 2 undone already | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', theirs: 1 }, 'Undo: nothing put back in notes; 1 of a run undone before, left as it is | Files · Run 15'],
+    [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 1, theirs: 2 }, 'Undone: 1 file in notes; 2 of a run undone before, left as they are | Files · Run 15'],
     [{ kind: 'files', event: 'undo', run: 15, folders: 'notes', undone: 2, left: 0, already: 0, failed: 1, why: '' }, 'Undone: 2 files in notes; 1 could not be put back | Files · Run 15'],
     [{ kind: 'files', event: 'undo', run: 15, folders: 'notes, site', undone: 0, left: 0, already: 0, failed: 0, why: 'notes: a symbolic link; site: its snapshots were pruned' }, 'Undo: nothing put back in notes, site; notes: a symbolic link; site: its snapshots were pruned | Files · Run 15'],
     // what nobody changed, but harness keeps no copy of; a number that is 0 is left out

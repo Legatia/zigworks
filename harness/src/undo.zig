@@ -159,6 +159,7 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
         try names(&out, a, left.items);
         try out.appendSlice(a, if (left.items.len == 1) " changed since; left as it is." else " changed since; left as they are.");
     }
+    try theirsSaid(&out, a, res.folders, shared);
     // the ways back that take the whole folder
     var n_ways: usize = 0;
     for (res.folders) |uf| if (try linksSaid(&out, a, uf, shared)) {
@@ -203,14 +204,37 @@ pub fn did(res: snapshots.Undone) Did {
     for (res.folders) |uf| if (uf.undone.len > 0) return .now;
     for (res.folders) |uf| if (uf.left.len + uf.links.len + uf.kept.len + uf.failed.len > 0) return .rest;
     if (refusedAny(res)) return .rest;
+    // (what was a run's undone before stays so: said, and nothing to try again)
+    for (res.folders) |uf| if (uf.theirs.len > 0) return .nothing;
     return if (res.already > 0 and res.pruned.len + res.cut.len == 0) .before else .nothing;
 }
 
 /// Nothing of the run was left, failed or refused, and nothing shows that
-/// it changed more.
+/// it changed more. Not so where a file was left because it was a run's
+/// undone before: that is said, and "undone already" would not be true.
 pub fn whollyDone(res: snapshots.Undone) bool {
-    for (res.folders) |uf| if (uf.left.len + uf.links.len + uf.kept.len + uf.failed.len > 0) return false;
+    for (res.folders) |uf| if (uf.left.len + uf.links.len + uf.kept.len + uf.failed.len + uf.theirs.len > 0) return false;
     return res.pruned.len + res.cut.len == 0 and !refusedAny(res);
+}
+
+/// The files that were, without this run's change, what a run undone before
+/// had made of them (`snapshots.Theirs`): a line for each such run, for
+/// those it had made ("not put back") and for those it had changed ("left").
+fn theirsSaid(out: *std.ArrayList(u8), a: std.mem.Allocator, folders: []const snapshots.UndoFolder, shared: bool) !void {
+    var runs: std.AutoArrayHashMapUnmanaged(u64, void) = .empty;
+    for (folders) |uf| for (uf.theirs) |x| try runs.put(a, x.run, {});
+    std.mem.sort(u64, runs.keys(), {}, std.sort.asc(u64));
+    for (runs.keys()) |run| for ([_]bool{ true, false }) |made| {
+        var list: std.ArrayList([]const u8) = .empty;
+        for (folders) |uf| for (uf.theirs) |x| if (x.run == run and x.made == made) try list.append(a, x.path);
+        const n = list.items.len;
+        if (n == 0) continue;
+        try out.append(a, '\n');
+        if (shared) try out.print(a, "{d} file{s}", .{ n, plural(n) }) else try names(out, a, list.items);
+        if (made) {
+            try out.print(a, " {s} made by run {d}, which is undone; not put back.", .{ if (n == 1) "was" else "were", run });
+        } else try out.print(a, " {s} as before run {d}, which is undone; left as {s}.", .{ if (n == 1) "is" else "are", run, if (n == 1) "it is" else "they are" });
+    };
 }
 
 const already_text = "Run {d}'s changes are undone already.";
@@ -484,6 +508,20 @@ test "what_an_undo_says" {
     const out: snapshots.Undone = .{ .found = true, .folders = &.{.{ .name = "notes", .snapshot = 7, .undone = &.{"notes/a.md"}, .kept = &.{.{ .path = "notes/cache/", .why = "left out by skip now", .files = 2 }} }} };
     try t.expectEqualStrings("Undid run 41: put back notes/a.md.\nLeft as it is: notes/cache/ (left out by skip now).\n/restore notes 7 takes the undo back.", try outcome(x, 41, out, true));
     try t.expectEqualStrings("Run 41's changes are undone already.", try outcome(x, 41, .{ .found = true, .already = 2, .folders = &.{.{ .name = "notes" }} }, true));
+    // a file that was a run's undone before: said, never "undone already"
+    const theirs: snapshots.UndoFolder = .{ .name = "notes", .theirs = &.{ .{ .path = "notes/draft.md", .run = 40, .made = true }, .{ .path = "notes/list.md", .run = 40, .made = false }, .{ .path = "notes/plan.md", .run = 39, .made = true }, .{ .path = "notes/todo.md", .run = 39, .made = true } } };
+    const theirs_said =
+        \\notes/plan.md and notes/todo.md were made by run 39, which is undone; not put back.
+        \\notes/draft.md was made by run 40, which is undone; not put back.
+        \\notes/list.md is as before run 40, which is undone; left as it is.
+    ;
+    try t.expectEqualStrings("Nothing of run 41 was undone.\n" ++ theirs_said, try outcome(x, 41, .{ .found = true, .already = 2, .folders = &.{theirs} }, true));
+    try t.expectEqual(Did.nothing, did(.{ .found = true, .already = 2, .folders = &.{theirs} }));
+    var both = theirs;
+    both.undone = &.{"notes/a.md"};
+    both.snapshot = 7;
+    try t.expectEqualStrings("Undid run 41: put back notes/a.md.\n" ++ theirs_said ++ "\n/restore notes 7 takes the undo back.", try outcome(x, 41, .{ .found = true, .folders = &.{both} }, true));
+    try t.expectEqualStrings("Undid run 41: put back 1 file in notes/.\n2 files were made by run 39, which is undone; not put back.\n1 file was made by run 40, which is undone; not put back.\n1 file is as before run 40, which is undone; left as it is.\n/restore notes 7 takes the undo back.", try outcomeFor(x, 41, .{ .found = true, .folders = &.{both} }, true, true));
     try t.expectEqualStrings("Run 41 changed no files in folders that keep snapshots.", try outcome(x, 41, .{ .found = true }, false));
     try t.expectEqualStrings("Too old to undo: its snapshots were pruned.", try outcome(x, 41, .{ .found = true, .pruned = &.{"notes"} }, false));
     try t.expectEqualStrings("Too old to undo: its snapshots were pruned.", try outcome(x, 41, .{}, true));
