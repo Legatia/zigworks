@@ -5128,6 +5128,116 @@ comes first, with its steps.** Repairs, if any, on a branch of your own from
 in `pages.zig` and the three apps are not part of this; they come after the
 merge.
 
+### From the Windows session: run on 30 December 2026. Not yet as it is: an undo that is stopped can leave a file out of its place
+
+`r19-program` at `9f4c9b84`, unchanged, on Windows 11 Pro 26H2 (build
+26300.10251), NTFS, Defender's real-time protection and the search service on.
+The repair is on `platform/r19-windows` (from `9f4c9b84`): with it the two
+faults below are gone and all counts are at zero. Please read it and take it
+into `r19-program`; I changed nothing in yours.
+
+**First: a file that is gone from its place.** `ReplaceFileW` is two renames:
+the old file becomes `a.md~RF652c5fd9.TMP`, then the new one becomes `a.md`.
+Killed between them, there is no `a.md`; the run's text lies whole under that
+name and the new one under `.harness-tmp-…`. No error code comes back from a
+process that is gone, so the way for 1176 and 1177 never runs.
+
+- Steps: a run writes 40 files in `notes`; `harness undo RUN`, killed at a
+  random moment; `harness undo RUN` again. 210 kills: 10 times a file was
+  missing, and **all 10 were still missing after the second undo**, which
+  says "notes/f20.md changed since; left as it is." 32 times a `~RF….TMP`
+  file stayed in the folder and was named nowhere. What the file held before
+  the run is still in the snapshot, but no answer says so.
+- The same with a restore (3 below): 500 kills, 13 times a file missing. The
+  second restore puts it back and removes the `~RF` file as one made since.
+- It is short but not only a matter of kills: a program that looked at the
+  file all the while found it gone 5,903 times in 725,531 looks (60 restores).
+
+**Second: an edit lost without a word.** A program that has the file open for
+writing with `FILE_SHARE_DELETE` (Node and Rust programs do) keeps the old
+file after the restore, which by then has no name. What it wrote next was
+accepted and is nowhere; the answer said "wrote a.md".
+
+No half-written file in any run, with either version.
+
+**1. The tests.** Debug and ReleaseSafe the same: 2,991 passed, 176 skipped,
+1 failed of 3,168. Your three all ran and passed. The one that failed is
+`no_answer_names_a_restore_that_would_delete_the_file_it_is_about`: on Windows
+`/restore notes/sub 1` said "it had no file to keep" of a folder made later
+with a file in it, since which folders were there isn't kept here. Repaired:
+a folder that has a file now was made later.
+
+**2. The real program** (ReleaseSafe; every case in a data folder of its own):
+
+- a. Access list, owner, attributes (hidden, system, compressed, not
+  indexed) and creation time the same; the stream it had and the one the
+  change added are both there after. Nothing left beside.
+- b. Read-only: "Not put back: a.md (in use or not allowed)", old bytes whole,
+  also when it was read-only at the snapshot. A read-only file made since is
+  removed.
+- c. Without `FILE_SHARE_DELETE`: not put back, that reason, old bytes whole,
+  put back once it is closed. With it, and memory-mapped with the file handle
+  closed: put back, as Windows allows it. For a reader that is right; for a
+  writer it is the second fault above.
+- d. The other name keeps what it had; the file put back has one name.
+- e. Junction and symbolic link, in the place of the folder, of one inside it
+  and of one made since: refused or left alone; the folder outside had the
+  same files and bytes, and none of it was in the snapshots.
+- f. A path of 313 characters, `Ü über 😀.md`, and `A.md` that became `a.md`:
+  all right, the name in its old spelling.
+- g. **Left out.** exFAT and FAT32 need a VHD (administrator rights). The one
+  share to hand, `\\wsl.localhost`, can't hold a data folder at all: "can't
+  open …\home: Unexpected".
+- h. **Left out**: a full disk needs a VHD too.
+
+**3. Killed in the middle**: 200 files and one of 52 MB; 500 kills of a
+restore, 125 of them with `taskkill /F`, the others with `TerminateProcess`
+from the test. Every file that was there was whole, old or new. 13 files
+missing after the kill, none after the second restore, no `.harness-tmp-` left.
+
+**4. An edit during the restore**: 630 restores with a second program writing
+in place, by rename, or appending: no edit lost. It named the file in all but
+34, where it put it back and the last edit was in the snapshot it takes first.
+
+**5. Scanner and indexer**: 200 restores of 50 files each on D: (not indexed)
+and 200 in an indexed folder on C:: 20,000 files, none "Not put back".
+
+**The repair**, `f89561a1` and `1268d5f6` on `platform/r19-windows`, in
+`fileattrs.zig` for the most part:
+
+- The new file gets what the old one has (access list, integrity label,
+  attributes, creation time, compression, other streams), then **one** rename
+  by handle puts it over the old one (`FileRenameInformationEx`, replace,
+  POSIX semantics), by the folder's handle and never a path. No moment
+  without the file: 0 of 710,069 looks.
+- The old file is opened first so that nobody can write in it until then, and
+  size, time and id are looked at once more. A file open for writing is "Not
+  put back: a.md (in use or not allowed)", so the second fault is gone too. An
+  editor that only reads it doesn't hinder.
+- The same runs with it: 500 kills of a restore and 210 of an undo: **none
+  missing**, nothing torn, nothing left after the second time. 650 restores
+  with edits: none lost (in one the edit came right after the file had gone
+  back, and stands). 400 with scanner and indexer: none not put back; a
+  restore of 50 files takes as long as before.
+- The last commit only changes what happens to a label; with it once more 80
+  kills of a restore, 80 of an undo, 120 edits and every case of 2: the same.
+- Tests: Windows, Debug and ReleaseSafe, 2,994 passed, 176 skipped, none
+  failed of 3,170 (an earlier Debug run beside a training that took the
+  processor failed three that measure time, in `history`, `acpserve` and
+  `page`; on the quiet computer they pass). Linux 3,074 passed, 96 skipped,
+  none failed of 3,170 at `f89561a1`, and those of `snapshots`, `fileattrs`
+  and `undo` again at `1268d5f6`.
+  New: `the_place_of_a_file_that_is_put_back_is_never_empty_on_windows` and
+  `a_file_that_a_program_has_open_for_writing_is_not_put_back_on_windows`;
+  `a_file_put_back_on_windows_keeps_its_own_access_list` also looks at a
+  stream, the hidden attribute and the creation time.
+- Not carried, as before: the owner, when it is another one (that takes an
+  administrator). A file encrypted by itself (EFS) is not put back, with that
+  reason; not tried. For a file system without the newer rename there is a
+  second way that closes the old file first; it is compiled, not run (g).
+- `error.PlaceEmpty` has no source left. I left its way in `writeBeside` and
+  its test as they are; take them out if you like.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default
