@@ -109,7 +109,10 @@ it had: no line counts them, and a link the run made stays after `/restore`.
 A folder over 20,000
 files or 1 GiB gets none, and `/status` says why. A file is read again
 only if its size or modification time changed, or if it was written, moved
-or given other permissions since 2 s before the last snapshot.
+or given other permissions since 2 s before the last snapshot. One that you
+yourself may not read (000) goes by its size and modification time alone: when
+another file with the same two is moved there and shut like that, the snapshot
+has the old content for it.
 
 `/snapshots [FOLDER]` lists them (id, time, why, run, definition, who
 started it, files, changes, label). `/changes FOLDER ID` says which files
