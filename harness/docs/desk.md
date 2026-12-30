@@ -198,7 +198,8 @@ on it and under the answer says why: "Still not delivered to Telegram: it
 answers with an error.", "... it can't be reached.", "... it asked to
 wait." or, for a reason harness has no words for, "... it was not sent.";
 where harness tries again by itself all the same, with when: "...; harness sends
-it again at 14:07." Pressed in Telegram, that is said there too. Each chat gets what the
+it again at 14:07." ("... again now." when that time is over: the computer slept
+meanwhile). Pressed in Telegram, that is said there too. Each chat gets what the
 desk left for it in its order; one that
 hangs holds up no other, and an urgent trigger's alert goes ahead of what
 waits, as does each further step of it. Reminders, notices and the other

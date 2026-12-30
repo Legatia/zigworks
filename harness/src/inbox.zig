@@ -56,6 +56,21 @@ pub const Shown = struct {
     short: bool = false,
 };
 
+/// When harness sends a post again by itself: at a time on the owner's
+/// clock ("14:07"), or, that time being over, as soon as it looks.
+pub const Again = union(enum) {
+    at: [5]u8,
+    now,
+
+    /// "again at 14:07", "again now".
+    pub fn words(x: Again, a: std.mem.Allocator) ![]const u8 {
+        return switch (x) {
+            .at => |c| std.fmt.allocPrint(a, "again at {s}", .{&c}),
+            .now => "again now",
+        };
+    }
+};
+
 /// Why a post did not get through either when it was sent again.
 pub const Still = union(enum) {
     /// Not sent again yet, or not at the owner's word.
@@ -77,11 +92,11 @@ pub const Still = union(enum) {
     /// sends it again at 14:07."; `to`: its channel's name, "" for none;
     /// `part`: its first messages arrived; `again`: when harness tries again
     /// by itself, null when it doesn't. "": nothing to say.
-    pub fn words(s: Still, a: std.mem.Allocator, to: []const u8, part: bool, again: ?[5]u8) ![]const u8 {
+    pub fn words(s: Still, a: std.mem.Allocator, to: []const u8, part: bool, again: ?Again) ![]const u8 {
         const head = if (part) "The rest is still not delivered" else "Still not delivered";
         const it = if (to.len > 0) to else "it";
         const at = if (to.len > 0) try std.fmt.allocPrint(a, " to {s}", .{to}) else "";
-        const next = if (again) |*at_clock| try std.fmt.allocPrint(a, "; harness sends it again at {s}", .{at_clock}) else "";
+        const next = if (again) |x| try std.fmt.allocPrint(a, "; harness sends it {s}", .{try x.words(a)}) else "";
         return switch (s) {
             .none => "",
             .answers => std.fmt.allocPrint(a, "{s}{s}: it answers with an error{s}.", .{ head, at, next }),
