@@ -2225,6 +2225,13 @@ pub const Store = struct {
                 try s.bitsTo(out, if (group) want else want & (0o707 | (want & 0o007) << 3));
             }
         }
+        // Once more, right before: what was typed into it while the copy was
+        // written is in no snapshot. (Between this look and the next call
+        // nothing can tell.)
+        if (there) |st| if (st.kind != .directory) {
+            const now = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch return error.ChangedMeanwhile;
+            if (now.kind != st.kind or now.inode != st.inode or now.size != st.size or now.mtime.nanoseconds != st.mtime.nanoseconds) return error.ChangedMeanwhile;
+        };
         if (there) |st| switch (st.kind) {
             .directory => {
                 try s.deleteEmpty(arena, dir, name);
@@ -2365,6 +2372,7 @@ pub const Store = struct {
         /// its place; `base`: the kept folder as the paths begin.
         fn why(b: *Back, arena: std.mem.Allocator, base: []const u8, e: anyerror) []const u8 {
             defer b.beside = "";
+            if (e == error.ChangedMeanwhile) return "changed while it was being put back; left as it is";
             if (b.beside.len == 0) return whyNot(e);
             return std.fmt.allocPrint(arena, "{s}; it is in {s}{s}{s}", .{ whyNot(e), base, if (base.len > 0) "/" else "", b.beside }) catch whyNot(e);
         }
@@ -3002,7 +3010,7 @@ pub fn whyNot(e: anyerror) []const u8 {
         error.NotAsItWas => "a new file can't have its owner, attributes or access list",
         error.PlaceEmpty => "the system took the old file away and the new one is not in its place",
         error.NotTheSame => "another file stands there now",
-        error.ChangedMeanwhile => "it changed meanwhile",
+        error.ChangedMeanwhile => "changed meanwhile; left as it is",
         error.AccessDenied, error.PermissionDenied, error.FileBusy => "in use or not allowed",
         error.NoSpaceLeft, error.DiskQuota => "the disk is full",
         error.CantBeRead => "it can't be read",
@@ -5615,7 +5623,7 @@ test "a_file_that_is_changed_after_the_snapshot_taken_first_is_left_as_it_is" {
     try expectNames(&.{ "src/a.md", "src/made.md" }, u.undone);
     try t.expectEqual(1, u.failed.len);
     try t.expectEqualStrings("src/b.md", u.failed[0].path);
-    try t.expectEqualStrings("it changed meanwhile", u.failed[0].why);
+    try t.expectEqualStrings("changed while it was being put back; left as it is", u.failed[0].why);
     try t.expectEqualStrings("mine now", try f.get("b.md"));
     f.store.write_out = writeOut;
     // one that is to be removed
@@ -5630,9 +5638,37 @@ test "a_file_that_is_changed_after_the_snapshot_taken_first_is_left_as_it_is" {
     try expectNames(&.{"b.md"}, r.written);
     try t.expectEqual(0, r.deleted.len);
     try t.expectEqual(1, r.failed.len);
-    try t.expectEqualStrings("it changed meanwhile", r.failed[0].why);
+    try t.expectEqualStrings("changed meanwhile; left as it is", r.failed[0].why);
     try t.expect(r.failed[0].remove);
     try t.expectEqualStrings("mine now", try f.get("made.md"));
+}
+
+test "an_edit_made_while_that_very_file_goes_back_stays" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "as it was before the run");
+    const before = try runSnap(&f, .before, 41, 0);
+    try f.put("a.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    // typed at the first bytes of the old content: that is written beside
+    f.store.write_out = Meddled.write;
+    Meddled.name = "src/a.md";
+    Meddled.dir = f.tmp.dir;
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expect(Meddled.dir == null);
+    try t.expectEqual(0, u.undone.len);
+    try t.expectEqual(0, u.snapshot);
+    try t.expectEqualStrings("changed while it was being put back; left as it is", u.failed[0].why);
+    try t.expectEqualStrings("mine now", try f.get("a.md"));
+    try f.put("a.md", "the run's");
+    Meddled.dir = f.tmp.dir;
+    const r = try f.store.restore(a, f.source(), before.id, .{});
+    try t.expectEqual(0, r.written.len);
+    try t.expectEqualStrings("changed while it was being put back; left as it is", r.failed[0].why);
+    try t.expectEqualStrings("mine now", try f.get("a.md"));
+    try expectNames(&.{"a.md"}, try namesInSrc(&f));
 }
 
 test "a_file_that_is_made_while_the_old_one_goes_back_is_left_as_it_is" {
@@ -5650,7 +5686,7 @@ test "a_file_that_is_made_while_the_old_one_goes_back_is_left_as_it_is" {
     Meddled.name = "src/gone.md";
     const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
     try t.expectEqual(0, u.undone.len);
-    try t.expectEqualStrings("it changed meanwhile", u.failed[0].why);
+    try t.expectEqualStrings("changed while it was being put back; left as it is", u.failed[0].why);
     try t.expectEqualStrings("mine now", try f.get("gone.md"));
     try expectNames(&.{"gone.md"}, try namesInSrc(&f));
 }
