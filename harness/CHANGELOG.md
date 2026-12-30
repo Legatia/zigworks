@@ -191,7 +191,8 @@ under `harness-vVERSION`.
   line added since, a file grown over 100 MiB): "Left as it is: cache/ (left out
   by skip now)." Its content of today was in no snapshot, so the restore
   couldn't be undone for it. Undo leaves such a file as it is too. A database
-  goes back with its `-wal` file, or both stay.
+  goes back with its `-wal` file, or both stay, also when a program writes into
+  one of them at that very moment.
 - A snapshot sees a file that came in the place of another with the same size
   and modification time (`mv` or `cp -p` among the files of one archive or one
   checkout). It took it for unchanged and kept the old content under that name.

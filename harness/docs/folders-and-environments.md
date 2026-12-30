@@ -156,7 +156,9 @@ added since, a file grown over 100 MiB, one that can't be read) is not written
 over, since no snapshot has what it holds now: "Left as they are: big.bin
 (over 100 MiB now), cache/ (left out by skip now)." One of those that isn't
 there now is written back. A database file and its `-wal`, `-shm` and
-`-journal` files go back together or stay together. Only you restore; no tool does. The CLI does the same:
+`-journal` files go back together or stay together, also when a program writes
+into one of them after that first snapshot ("another file of its database
+changed meanwhile; left as it is"). Only you restore; no tool does. The CLI does the same:
 `harness snapshot list FOLDER`, `take FOLDER [LABEL]`, `changes FOLDER
 ID`, `restore FOLDER ID`.
 

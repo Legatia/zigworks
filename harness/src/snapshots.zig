@@ -1102,7 +1102,8 @@ pub const Store = struct {
         for (writes.items) |w| if (w.from != null) back.appendAssumeCapacity(w.path);
         // the folder itself, open: all that is taken away, made or written
         // is reached from it (with the folder gone it is made again)
-        var made: Back = .{ .modes = try b.modes(arena), .stood = &safe.files, .stood_at = now.header.time };
+        var made: Back = .{ .modes = try b.modes(arena), .stood = &safe, .stood_at = now.header.time };
+        try made.done.ensureTotalCapacity(arena, @intCast(n));
         const gone = isGone(s.io, root);
         var top = s.openRoot(arena, name, root, &made) catch |e| {
             // (the errors it can end in differ by system)
@@ -1138,6 +1139,7 @@ pub const Store = struct {
                 failed.appendAssumeCapacity(.{ .path = w.shown, .why = made.why(arena, base, e) });
                 continue;
             };
+            made.done.putAssumeCapacity(w.path, {});
             undone.appendAssumeCapacity(w.shown);
         };
         s.seal(arena, top, &made);
@@ -1638,7 +1640,8 @@ pub const Store = struct {
         for (writes.items) |f| back.appendAssumeCapacity(f.path);
         // the folder itself, open: all that is deleted, made or written is
         // reached from it (gone, it is made again for what goes back)
-        var made: Back = .{ .modes = try target.modes(arena), .stood = &cur.files, .stood_at = now.header.time };
+        var made: Back = .{ .modes = try target.modes(arena), .stood = &cur, .stood_at = now.header.time };
+        try made.done.ensureTotalCapacity(arena, @intCast(deletes.items.len + writes.items.len));
         var top: ?Io.Dir = null;
         defer if (top) |d| d.close(s.io);
         defer s.seal(arena, top, &made);
@@ -1677,6 +1680,7 @@ pub const Store = struct {
                 failed.appendAssumeCapacity(.{ .path = f.path, .why = made.why(arena, "", e) });
                 continue;
             };
+            made.done.putAssumeCapacity(f.path, {});
             written.appendAssumeCapacity(f.path);
         }
         s.seal(arena, top, &made);
@@ -2229,7 +2233,7 @@ pub const Store = struct {
     /// its content when they differ, or when something was done to it so
     /// late that they say nothing (as for a take).
     fn asTaken(s: *Store, dir: Io.Dir, name: []const u8, rel: []const u8, st: Io.File.Stat, made: *const Back) !void {
-        const had = (if (made.stood) |x| x.get(rel) else null) orelse return error.ChangedMeanwhile;
+        const had = (if (made.stood) |x| x.files.get(rel) else null) orelse return error.ChangedMeanwhile;
         const window: i128 = @as(i128, made.stood_at - 2) * std.time.ns_per_s;
         if (st.size == had.size and st.mtime.nanoseconds == had.mtime and untouchedSince(st) < window) return;
         var in = try s.openSeen(dir, name, st);
@@ -2237,9 +2241,35 @@ pub const Store = struct {
         if (!std.mem.eql(u8, &(try hashOpen(s.io, in)).sha, &had.sha)) return error.ChangedMeanwhile;
     }
 
+    /// Whether the other files of the database `rel` is of, in the open
+    /// folder `dir`, are as the snapshot taken first has them, by size and
+    /// time, but for those that went back by now: a program that writes its
+    /// newest into one of them has a database that is neither the old one
+    /// nor its own when the others go back.
+    fn othersStill(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, rel: []const u8, made: *const Back) !void {
+        const stood = made.stood orelse return;
+        const key = for (side_suffixes) |sfx| {
+            if (std.mem.endsWith(u8, rel, sfx)) break rel[0 .. rel.len - sfx.len];
+        } else rel;
+        if (key.len == 0 or key[key.len - 1] == '/') return;
+        for ([_][]const u8{""} ++ side_suffixes) |sfx| {
+            const m = try std.mem.concat(arena, u8, &.{ key, sfx });
+            if (std.mem.eql(u8, m, rel) or made.done.contains(m) or stood.out(m) != null) continue;
+            const had = stood.files.get(m);
+            const st = dir.statFile(s.io, std.fs.path.basenamePosix(m), .{ .follow_symlinks = false }) catch |e| {
+                if (had == null and e == error.FileNotFound) continue;
+                return error.DatabaseChanged;
+            };
+            if (had) |x| {
+                if (st.kind == .file and st.size == x.size and st.mtime.nanoseconds == x.mtime) continue;
+            } else if (st.kind != .file) continue;
+            return error.DatabaseChanged;
+        }
+    }
+
     /// Deletes the file `rel` in the kept folder open as `top` (at `root`),
     /// never through a link on the way.
-    fn deleteBack(s: *Store, arena: std.mem.Allocator, looks: *Looks, root: []const u8, top: Io.Dir, rel: []const u8, snap: *const std.StringHashMapUnmanaged(File), made: *const Back) !void {
+    fn deleteBack(s: *Store, arena: std.mem.Allocator, looks: *Looks, root: []const u8, top: Io.Dir, rel: []const u8, snap: *const std.StringHashMapUnmanaged(File), made: *Back) !void {
         if (try s.onNewDrive(arena, looks, root, rel, snap)) return error.NewDrive;
         const up = try s.openDown(arena, top, std.fs.path.dirnamePosix(rel) orelse "", null);
         defer up.close(s.io);
@@ -2247,8 +2277,10 @@ pub const Store = struct {
         const st = try up.dir.statFile(s.io, name, .{ .follow_symlinks = false });
         if (st.kind != .file) return error.NotAFile;
         try s.asTaken(up.dir, name, rel, st, made);
+        try s.othersStill(arena, up.dir, rel, made);
         try s.stillThere(up.dir, name, st);
         try up.dir.deleteFile(s.io, name);
+        made.done.putAssumeCapacity(rel, {});
     }
 
     /// Once more, right before what stood at `name` in the open folder `dir`
@@ -2362,6 +2394,7 @@ pub const Store = struct {
                 try s.bitsTo(out, if (group) want else want & (0o707 | (want & 0o007) << 3));
             }
         }
+        try s.othersStill(arena, dir, f.path, made);
         if (there == null or there.?.kind != .directory) try s.stillThere(dir, name, there);
         if (there) |st| switch (st.kind) {
             .directory => {
@@ -2468,7 +2501,9 @@ pub const Store = struct {
         modes: Modes = .empty,
         late: std.ArrayList(Late) = .empty,
         /// The files as the snapshot taken first has them: what stood there.
-        stood: ?*const std.StringHashMapUnmanaged(File) = null,
+        stood: ?*const Maps = null,
+        /// The files that went back or were deleted by now, by path.
+        done: std.StringHashMapUnmanaged(void) = .empty,
         /// When that one was taken.
         stood_at: i64 = 0,
         /// Where the last file lies that could not take its place, though
@@ -3146,6 +3181,7 @@ pub fn whyNot(e: anyerror) []const u8 {
         error.PlaceEmpty => "the system took the old file away and the new one is not in its place",
         error.NotTheSame => "another file stands there now",
         error.ChangedMeanwhile => "changed meanwhile; left as it is",
+        error.DatabaseChanged => "another file of its database changed meanwhile; left as it is",
         error.AccessDenied, error.PermissionDenied, error.FileBusy => "in use or not allowed",
         error.NoSpaceLeft, error.DiskQuota => "the disk is full",
         error.CantBeRead => "it can't be read",
@@ -6084,6 +6120,65 @@ fn savedOver(restore: bool) !void {
         try t.expectEqual(1, failed.len);
         try t.expect(failed[0].remove);
         try t.expectEqualStrings("changed meanwhile; left as it is", failed[0].why);
+    }
+}
+
+test "a_database_stays_whole_when_one_of_its_files_changes_while_it_goes_back" {
+    const Program = struct {
+        fn writesDb(d: Io.Dir) anyerror!void {
+            try d.writeFile(t.io, .{ .sub_path = "src/app.db", .data = "mine now" });
+        }
+        fn writesWal(d: Io.Dir) anyerror!void {
+            try d.writeFile(t.io, .{ .sub_path = "src/app.db-wal", .data = "mine now" });
+        }
+    };
+    // the run made the -wal: it is about to go as the database gets new words
+    for ([_]bool{ false, true }) |restore| {
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        try f.put("app.db", "1");
+        const before = try runSnap(&f, .before, 41, 0);
+        try f.put("app.db", "the run's");
+        try f.put("app.db-wal", "the run's too");
+        const last = try runSnap(&f, .after, 41, 0);
+        try ReadOut.arm(&f, "src/app.db-wal", last.id + 1, Program.writesDb);
+        const failed = if (restore) (try f.store.restore(a, f.source(), before.id, .{})).failed else (try f.store.undo(a, 41, f.root, null)).folders[0].failed;
+        try t.expect(ReadOut.dir == null);
+        try t.expectEqualStrings("mine now", try f.get("app.db"));
+        try t.expectEqualStrings("the run's too", try f.get("app.db-wal"));
+        try t.expectEqual(2, failed.len);
+        try t.expectEqualStrings("another file of its database changed meanwhile; left as it is", failed[0].why);
+    }
+    // both had been there, and the -wal gets new words as the old database
+    // is about to go back; and one that wasn't there
+    for ([_]bool{ true, false }) |had_wal| {
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        try f.put("app.db", "1");
+        if (had_wal) try f.put("app.db-wal", "1");
+        _ = try runSnap(&f, .before, 41, 0);
+        try f.put("app.db", "the run's");
+        if (had_wal) try f.put("app.db-wal", "the run's too");
+        const last = try runSnap(&f, .after, 41, 0);
+        try ReadOut.arm(&f, "src/app.db", last.id + 1, Program.writesWal);
+        const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+        try t.expect(ReadOut.dir == null);
+        try t.expectEqual(0, u.undone.len);
+        try t.expectEqualStrings("the run's", try f.get("app.db"));
+        try t.expectEqualStrings("mine now", try f.get("app.db-wal"));
+        try t.expectEqualStrings("src/app.db", u.failed[0].path);
+        try t.expectEqualStrings("another file of its database changed meanwhile; left as it is", u.failed[0].why);
+        // left alone, it goes back whole
+        try f.put("app.db-wal", "the run's too");
+        if (!had_wal) try f.tmp.dir.deleteFile(t.io, "src/app.db-wal");
+        f.store.io = t.io;
+        const whole = (try f.store.undo(a, 41, f.root, null)).folders[0];
+        try t.expectEqual(@as(usize, if (had_wal) 2 else 1), whole.undone.len);
+        try t.expectEqualStrings("1", try f.get("app.db"));
     }
 }
 
