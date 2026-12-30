@@ -107,7 +107,13 @@ fn windowsCarry(a: std.mem.Allocator, from: windows.HANDLE, to: windows.HANDLE) 
     }
     if (keeps & win.FILE_PERSISTENT_ACLS != 0) {
         try windowsSecurity(a, from, to, win.DACL_SECURITY_INFORMATION);
-        try windowsSecurity(a, from, to, win.LABEL_SECURITY_INFORMATION);
+        // (a label takes a right that not every folder gives. Without a low
+        // one, as a command in the sandbox leaves it, the file is like any
+        // that harness writes; a higher one is not dropped)
+        windowsSecurity(a, from, to, win.LABEL_SECURITY_INFORMATION) catch |e| {
+            const label = try win.security(a, from, win.LABEL_SECURITY_INFORMATION);
+            if (label[label.len - 1] >= win.SECURITY_MANDATORY_MEDIUM_RID) return e;
+        };
     }
     // (0: the times that stay as they are)
     const set_to: win.Basic = .{ .created = has.created, .attributes = has.attributes & win.given | win.ARCHIVE };
@@ -177,6 +183,8 @@ const win = struct {
     const FILE_NAMED_STREAMS: u32 = 0x40000;
     const DACL_SECURITY_INFORMATION: u32 = 0x4;
     const LABEL_SECURITY_INFORMATION: u32 = 0x10;
+    /// (a label's level is the last word of what `security` gives of it)
+    const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000;
     const SE_DACL_AUTO_INHERIT_REQ: u16 = 0x100;
     const SE_DACL_AUTO_INHERITED: u16 = 0x400;
     const FSCTL_SET_COMPRESSION: u32 = 0x9C040;
