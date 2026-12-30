@@ -5353,7 +5353,9 @@ fn printed(a: std.mem.Allocator, args: []const []const u8) ![]const u8 {
 /// The access list of the file `name` in `src`, as text, with its marks.
 fn listOn(f: *Fx, name: []const u8) ![]const u8 {
     const a = f.arena.allocator();
-    return printed(a, &.{ "powershell.exe", "-NoProfile", "-Command", try std.fmt.allocPrint(a, "(Get-Acl -LiteralPath '{s}\\{s}').GetSecurityDescriptorSddlForm('Access')", .{ f.src, name }) });
+    const out = try printed(a, &.{ "powershell.exe", "-NoProfile", "-Command", try std.fmt.allocPrint(a, "(Get-Acl -LiteralPath '{s}\\{s}').GetSecurityDescriptorSddlForm('Access')", .{ f.src, name }) });
+    try t.expect(std.mem.startsWith(u8, out, "D:"));
+    return out;
 }
 
 test "a_file_put_back_has_its_access_list_before_its_first_byte_on_windows" {
