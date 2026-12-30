@@ -2372,8 +2372,18 @@ pub const Store = struct {
         var out = try dir.createFile(s.io, tmp, .{ .exclusive = true, .permissions = if (has_exec) if (known) |m| .fromMode(m & 0o700 | 0o600) else .default_file else .default_file });
         var stays = false;
         defer if (!stays) s.discard(dir, tmp) catch {};
+        // (on Windows it goes by this handle, whatever the old one's access
+        // list forbids: it has that list before its first byte)
+        var new: ?Io.File = null;
+        defer if (new) |x| {
+            if (!stays) fileattrs.drop(x);
+            x.close(s.io);
+        };
         {
             defer out.close(s.io);
+            if (plain) if (fileattrs.begin) |begin| {
+                new = try begin(arena, s.io, dir, tmp, name);
+            };
             var group = true;
             if (old) |x| {
                 group = try s.carry(s.gpa, s.io, x, out);
@@ -2402,7 +2412,7 @@ pub const Store = struct {
         };
         if (plain) if (s.replace) |replace| {
             // (nothing of either is changed on an error)
-            try replace(arena, s.io, dir, tmp, name, there.?);
+            try replace(arena, s.io, dir, new, tmp, name, there.?);
             stays = true;
             return;
         };
@@ -5184,7 +5194,7 @@ test "a_file_made_in_tmp_and_one_nobody_may_delete" {
 const Replace = struct {
     var fails: anyerror = error.AccessDenied;
 
-    fn call(_: std.mem.Allocator, _: Io, _: Io.Dir, _: []const u8, _: []const u8, _: Io.File.Stat) anyerror!void {
+    fn call(_: std.mem.Allocator, _: Io, _: Io.Dir, _: ?Io.File, _: []const u8, _: []const u8, _: Io.File.Stat) anyerror!void {
         return fails;
     }
 };
@@ -5222,7 +5232,7 @@ test "a_file_that_does_not_get_into_its_place_leaves_the_old_one_there_and_nothi
 test "what_one_file_needs_is_given_back_before_the_next" {
     const Way = struct {
         /// (as much as Windows' way needs for a file's other streams)
-        fn replace(al: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8, _: Io.File.Stat) anyerror!void {
+        fn replace(al: std.mem.Allocator, io: Io, dir: Io.Dir, _: ?Io.File, tmp: []const u8, name: []const u8, _: Io.File.Stat) anyerror!void {
             @memset(try al.alloc(u8, 64 * 1024), 0);
             try Io.Dir.rename(dir, tmp, dir, name, io);
         }
@@ -5251,24 +5261,17 @@ test "a_file_put_back_on_windows_keeps_its_own_access_list" {
     defer f.deinit();
     const a = f.arena.allocator();
     const file = try std.fs.path.join(a, &.{ f.src, "a.md" });
-    const list = struct {
-        fn of(al: std.mem.Allocator, args: []const []const u8) ![]const u8 {
-            const r = try std.process.run(al, t.io, .{ .argv = args });
-            try t.expect(r.term == .exited and r.term.exited == 0);
-            return r.stdout;
-        }
-    }.of;
     try f.put("a.md", "as it was before the run");
     // (everyone's own entry in place of what the folder hands down)
-    _ = try list(a, &.{ "icacls.exe", file, "/inheritance:r", "/grant", "*S-1-1-0:(F)" });
-    const own = try list(a, &.{ "icacls.exe", file });
+    _ = try printed(a, &.{ "icacls.exe", file, "/inheritance:r", "/grant", "*S-1-1-0:(F)" });
+    const own = try printed(a, &.{ "icacls.exe", file });
     // another stream, hidden, and the time it was made
     const other = try std.mem.concat(a, u8, &.{ file, ":from" });
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = other, .data = "the web" });
-    _ = try list(a, &.{ "attrib.exe", "+h", file });
+    _ = try printed(a, &.{ "attrib.exe", "+h", file });
     // (when it was made and its attributes: not its size and last change)
     const look = [_][]const u8{ "powershell.exe", "-NoProfile", "-Command", try std.fmt.allocPrint(a, "$f = Get-Item -Force -LiteralPath '{s}'; $f.CreationTimeUtc.Ticks; [int]$f.Attributes", .{file}) };
-    const was = try list(a, &look);
+    const was = try printed(a, &look);
     _ = try runSnap(&f, .before, 41, 0);
     {
         // (a hidden file is written over, not made anew)
@@ -5281,9 +5284,97 @@ test "a_file_put_back_on_windows_keeps_its_own_access_list" {
     const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
     try expectNames(&.{"src/a.md"}, u.undone);
     try t.expectEqualStrings("as it was before the run", try f.get("a.md"));
-    try t.expectEqualStrings(own, try list(a, &.{ "icacls.exe", file }));
+    try t.expectEqualStrings(own, try printed(a, &.{ "icacls.exe", file }));
     try t.expectEqualStrings("the web", try Io.Dir.cwd().readFileAlloc(t.io, other, a, .unlimited));
-    try t.expectEqualStrings(was, try list(a, &look));
+    try t.expectEqualStrings(was, try printed(a, &look));
+    try expectNames(&.{"a.md"}, try namesInSrc(&f));
+}
+
+/// What a program prints (`args`), for the tests of what Windows keeps.
+fn printed(a: std.mem.Allocator, args: []const []const u8) ![]const u8 {
+    const r = try std.process.run(a, t.io, .{ .argv = args });
+    try t.expect(r.term == .exited and r.term.exited == 0);
+    return r.stdout;
+}
+
+/// The access list of the file `name` in `src`, as text, with its marks.
+fn listOn(f: *Fx, name: []const u8) ![]const u8 {
+    const a = f.arena.allocator();
+    return printed(a, &.{ "powershell.exe", "-NoProfile", "-Command", try std.fmt.allocPrint(a, "(Get-Acl -LiteralPath '{s}\\{s}').GetSecurityDescriptorSddlForm('Access')", .{ f.src, name }) });
+}
+
+test "a_file_put_back_has_its_access_list_before_its_first_byte_on_windows" {
+    if (builtin.os.tag != .windows) return;
+    const Seen = struct {
+        var fx: *Fx = undefined;
+        var list: []const u8 = "";
+
+        fn write(io: Io, out: Io.File, bytes: []const u8, at: u64) anyerror!void {
+            if (at == 0) for (try namesInSrc(fx)) |name| if (isBeside(name)) {
+                list = try listOn(fx, name);
+            };
+            return writeOut(io, out, bytes, at);
+        }
+    };
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "as it was before the run");
+    const file = try std.fs.path.join(a, &.{ f.src, "a.md" });
+    _ = try printed(a, &.{ "icacls.exe", file, "/inheritance:r", "/grant", "*S-1-5-32-545:(R)", "/grant", "*S-1-1-0:(F)" });
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("a.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    const own = try listOn(&f, "a.md");
+    Seen.fx = &f;
+    Seen.list = "";
+    f.store.write_out = Seen.write;
+    try expectNames(&.{"src/a.md"}, (try f.store.undo(a, 41, f.root, null)).folders[0].undone);
+    try t.expectEqualStrings(own, Seen.list);
+}
+
+test "the_marks_of_an_access_list_stay_on_windows" {
+    if (builtin.os.tag != .windows) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("closed.md", "1");
+    try f.put("open.md", "1");
+    // one that takes nothing from its folder any more, and one that does
+    _ = try printed(a, &.{ "icacls.exe", try std.fs.path.join(a, &.{ f.src, "closed.md" }), "/inheritance:r", "/grant", "*S-1-1-0:(F)" });
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("closed.md", "2");
+    try f.put("open.md", "2");
+    _ = try runSnap(&f, .after, 41, 0);
+    const closed = try listOn(&f, "closed.md");
+    const open = try listOn(&f, "open.md");
+    try t.expectEqual(2, (try f.store.undo(a, 41, f.root, null)).folders[0].undone.len);
+    try t.expectEqualStrings(closed, try listOn(&f, "closed.md"));
+    try t.expectEqualStrings(open, try listOn(&f, "open.md"));
+}
+
+test "a_new_file_goes_also_when_the_list_it_took_forbids_that_on_windows" {
+    if (builtin.os.tag != .windows) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "as it was before the run");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("a.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    // neither the file's list nor the folder's lets anyone delete it, so it
+    // can't be replaced, and nor could the new one be deleted by its name
+    const file = try std.fs.path.join(a, &.{ f.src, "a.md" });
+    defer _ = printed(a, &.{ "icacls.exe", f.src, "/reset", "/T", "/C" }) catch "";
+    _ = try printed(a, &.{ "icacls.exe", file, "/inheritance:r", "/grant", "*S-1-1-0:(RX,W)" });
+    _ = try printed(a, &.{ "icacls.exe", f.src, "/deny", "*S-1-1-0:(DC)" });
+    const no = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(0, no.undone.len);
+    try t.expectEqualStrings("in use or not allowed", no.failed[0].why);
+    try t.expectEqualStrings("the run's", try f.get("a.md"));
     try expectNames(&.{"a.md"}, try namesInSrc(&f));
 }
 
@@ -5342,8 +5433,7 @@ test "a_file_that_a_program_has_open_for_writing_is_not_removed_on_windows" {
         try held.writePositionalAll(t.io, "the", 0);
     }
     // one that reads it is no hindrance and reads on, nor is a read-only mark
-    const r = try std.process.run(a, t.io, .{ .argv = &.{ "attrib.exe", "+r", try std.fs.path.join(a, &.{ f.src, "made.md" }) } });
-    try t.expect(r.term == .exited and r.term.exited == 0);
+    _ = try printed(a, &.{ "attrib.exe", "+r", try std.fs.path.join(a, &.{ f.src, "made.md" }) });
     var reads = try f.tmp.dir.openFile(t.io, "src/made.md", .{});
     defer reads.close(t.io);
     try expectNames(&.{"src/made.md"}, (try f.store.undo(a, 41, f.root, null)).folders[0].undone);

@@ -241,8 +241,9 @@ bits it had and with the group the system gives a new file, since a snapshot
 keeps no group. Its group bits are for that group then: 640 of `wheel` comes back
 as 640 of the folder's group on macOS, there mostly `staff`, which every account
 of the computer is in. On Windows the new file gets the old one's
-access list, attributes, creation time, compression and other streams, not its
-owner, and takes its place in one rename. (A low integrity label goes where
+access list before anything is written into it, then its attributes, creation
+time, compression and other streams, not its owner, and takes its place in one
+rename. (A low integrity label goes where
 harness can't set it.) There a file that a program has open for writing is
 neither replaced nor deleted: "Not put back" or "Not removed", "in use or not
 allowed". A read-only one is not replaced either, nor one that is encrypted

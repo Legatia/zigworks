@@ -67,35 +67,64 @@ pub fn carry(gpa: std.mem.Allocator, io: Io, from: Io.File, to: Io.File) anyerro
     return group;
 }
 
-/// The signature of `replace`.
-pub const ReplaceFn = *const fn (a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8, was: Io.File.Stat) anyerror!void;
+/// The signature of `begin`.
+pub const BeginFn = *const fn (a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8) anyerror!Io.File;
 
-/// On Windows: puts the file `tmp` in the open folder `dir` in the place of
-/// its file `name`, seen there as `was`, which it takes the access list, the
-/// attributes, the time it was made and the other streams of. One rename
-/// does it: whatever happens, `name` is the old file or the new one, whole.
-/// On an error both are as they were, but for what `tmp` took over.
+/// On Windows: gives the new file `tmp` in the open folder `dir`, still
+/// empty, the access list of the file `name` whose place it is to take, so
+/// that nobody reads in it who can't read the old one. What it returns is
+/// for `replace` and `drop`: it was opened under the folder's list, so it
+/// may do both whatever the old file's forbids.
+pub const begin: ?BeginFn = if (builtin.os.tag == .windows) windowsBegin else null;
+
+fn windowsBegin(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8) anyerror!Io.File {
+    if (builtin.os.tag != .windows) return error.NotAsItWas;
+    const all: windows.FILE.SHARE = .{ .READ = true, .WRITE = true, .DELETE = true };
+    const wtmp = try std.unicode.wtf8ToWtf16LeAlloc(a, tmp);
+    const change = win.read | win.write | win.DELETE | win.WRITE_DAC;
+    const h = win.open(dir.handle, wtmp, change | win.WRITE_OWNER, all, .OPEN) catch try win.open(dir.handle, wtmp, change, all, .OPEN);
+    const new: Io.File = .{ .handle = h, .flags = .{ .nonblocking = false } };
+    errdefer {
+        drop(new);
+        new.close(io);
+    }
+    const old = try win.hold(io, dir.handle, try std.unicode.wtf8ToWtf16LeAlloc(a, name), win.read);
+    defer windows.CloseHandle(old);
+    try windowsLists(a, old, h);
+    return new;
+}
+
+/// Deletes the file `new` that `begin` returned, when it is closed.
+pub fn drop(new: Io.File) void {
+    if (builtin.os.tag == .windows) win.delete(new.handle) catch {};
+}
+
+/// The signature of `replace`.
+pub const ReplaceFn = *const fn (a: std.mem.Allocator, io: Io, dir: Io.Dir, new: ?Io.File, tmp: []const u8, name: []const u8, was: Io.File.Stat) anyerror!void;
+
+/// On Windows: puts the file `tmp` in the open folder `dir` (`new`: as
+/// `begin` returned it) in the place of its file `name`, seen there as
+/// `was`, which it takes the attributes, the time it was made and the other
+/// streams of. One rename does it: whatever happens, `name` is the old file
+/// or the new one, whole. On an error both are as they were, but for what
+/// `tmp` took over.
 pub const replace: ?ReplaceFn = if (builtin.os.tag == .windows) windowsReplace else null;
 
 /// (ReplaceFileW does it in two renames, and leaves the place empty and the
 /// old file as `name~RFxxxx.TMP` when it is killed between them.)
-fn windowsReplace(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8, was: Io.File.Stat) anyerror!void {
+fn windowsReplace(a: std.mem.Allocator, io: Io, dir: Io.Dir, new: ?Io.File, _: []const u8, name: []const u8, was: Io.File.Stat) anyerror!void {
     if (builtin.os.tag != .windows) return;
     const wide = try std.unicode.wtf8ToWtf16LeAlloc(a, name);
     var old: ?windows.HANDLE = try win.hold(io, dir.handle, wide, win.read);
     defer if (old) |h| windows.CloseHandle(h);
     try win.still(io, old.?, was);
-    const all: windows.FILE.SHARE = .{ .READ = true, .WRITE = true, .DELETE = true };
-    const wtmp = try std.unicode.wtf8ToWtf16LeAlloc(a, tmp);
-    const change = win.read | win.write | win.DELETE | win.WRITE_DAC;
-    const new = win.open(dir.handle, wtmp, change | win.WRITE_OWNER, all, .OPEN) catch try win.open(dir.handle, wtmp, change, all, .OPEN);
-    defer windows.CloseHandle(new);
-    try windowsCarry(a, old.?, new);
-    if (try win.rename(io, new, dir.handle, wide, .RenameEx, was)) return;
+    const h = new.?.handle;
+    try windowsCarry(a, old.?, h);
+    if (try win.rename(io, h, dir.handle, wide, .RenameEx, was)) return;
     // (a file system without it replaces no file that is open)
     windows.CloseHandle(old.?);
     old = null;
-    if (!try win.rename(io, new, dir.handle, wide, .Rename, was)) return error.NotReplaced;
+    if (!try win.rename(io, h, dir.handle, wide, .Rename, was)) return error.NotReplaced;
 }
 
 /// The signature of `remove`.
@@ -113,20 +142,12 @@ fn windowsRemove(a: std.mem.Allocator, io: Io, dir: Io.Dir, name: []const u8, wa
     const old = try win.hold(io, dir.handle, wide, win.DELETE | win.look);
     defer windows.CloseHandle(old);
     try win.still(io, old, was);
-    // As `Io.Dir.deleteFile` does it: the name goes at once, a read-only
-    // file too, or else, where the file system can't, when all have closed it.
-    var iosb: windows.IO_STATUS_BLOCK = undefined;
-    var now: windows.FILE.DISPOSITION.INFORMATION.EX = .{ .Flags = .{ .DELETE = true, .POSIX_SEMANTICS = true, .IGNORE_READONLY_ATTRIBUTE = true } };
-    var rc = windows.ntdll.NtSetInformationFile(old, &iosb, &now, @sizeOf(@TypeOf(now)), .DispositionEx);
-    if (rc == .INVALID_PARAMETER or rc == .INVALID_INFO_CLASS or rc == .NOT_SUPPORTED) {
-        var later: windows.FILE.DISPOSITION.INFORMATION = .{ .DeleteFile = .TRUE };
-        rc = windows.ntdll.NtSetInformationFile(old, &iosb, &later, @sizeOf(@TypeOf(later)), .Disposition);
-    }
-    if (rc != .SUCCESS) return win.failed(rc);
+    try win.delete(old);
 }
 
 /// What a file has beside its content on Windows, as far as its file system
-/// keeps it. Not its owner, which only an administrator can give away.
+/// keeps it, but for what `windowsLists` gives. Not its owner, which only an
+/// administrator can give away.
 fn windowsCarry(a: std.mem.Allocator, from: windows.HANDLE, to: windows.HANDLE) !void {
     var has: win.Basic = undefined;
     var now: win.Basic = undefined;
@@ -143,19 +164,25 @@ fn windowsCarry(a: std.mem.Allocator, from: windows.HANDLE, to: windows.HANDLE) 
         var ret: u32 = 0;
         _ = win.DeviceIoControl(to, win.FSCTL_SET_COMPRESSION, &format, 2, null, 0, &ret, null);
     }
-    if (keeps & win.FILE_PERSISTENT_ACLS != 0) {
-        try windowsSecurity(a, from, to, win.DACL_SECURITY_INFORMATION);
-        // (a label takes a right that not every folder gives. Without a low
-        // one, as a command in the sandbox leaves it, the file is like any
-        // that harness writes; a higher one is not dropped)
-        windowsSecurity(a, from, to, win.LABEL_SECURITY_INFORMATION) catch |e| {
-            const label = try win.security(a, from, win.LABEL_SECURITY_INFORMATION);
-            if (label[label.len - 1] >= win.SECURITY_MANDATORY_MEDIUM_RID) return e;
-        };
-    }
     // (0: the times that stay as they are)
     const set_to: win.Basic = .{ .created = has.created, .attributes = has.attributes & win.given | win.ARCHIVE };
     if (!win.SetFileInformationByHandle(to, win.FileBasicInfo, &set_to, @sizeOf(win.Basic)).toBool()) return error.NotAsItWas;
+}
+
+/// Gives the file `to` the access list and the integrity label of `from`,
+/// where the file system has them.
+fn windowsLists(a: std.mem.Allocator, from: windows.HANDLE, to: windows.HANDLE) !void {
+    var keeps: u32 = 0;
+    if (!win.GetVolumeInformationByHandleW(from, null, 0, null, null, &keeps, null, 0).toBool()) return error.NotAsItWas;
+    if (keeps & win.FILE_PERSISTENT_ACLS == 0) return;
+    try windowsSecurity(a, from, to, win.DACL_SECURITY_INFORMATION);
+    // (a label takes a right that not every folder gives. Without a low one,
+    // as a command in the sandbox leaves it, the file is like any that
+    // harness writes; a higher one is not dropped)
+    windowsSecurity(a, from, to, win.LABEL_SECURITY_INFORMATION) catch |e| {
+        const label = try win.security(a, from, win.LABEL_SECURITY_INFORMATION);
+        if (label[label.len - 1] >= win.SECURITY_MANDATORY_MEDIUM_RID) return e;
+    };
 }
 
 /// One part of a file's security: its access list, or its integrity label.
@@ -303,6 +330,20 @@ const win = struct {
             }
             pause(io, tries);
         }
+    }
+
+    /// Deletes the open file `f`, as `Io.Dir.deleteFile` does it: its name
+    /// goes at once, a read-only one's too, or else, where the file system
+    /// can't, when all have closed it.
+    fn delete(f: windows.HANDLE) !void {
+        var iosb: windows.IO_STATUS_BLOCK = undefined;
+        var now: windows.FILE.DISPOSITION.INFORMATION.EX = .{ .Flags = .{ .DELETE = true, .POSIX_SEMANTICS = true, .IGNORE_READONLY_ATTRIBUTE = true } };
+        var rc = windows.ntdll.NtSetInformationFile(f, &iosb, &now, @sizeOf(@TypeOf(now)), .DispositionEx);
+        if (rc == .INVALID_PARAMETER or rc == .INVALID_INFO_CLASS or rc == .NOT_SUPPORTED) {
+            var later: windows.FILE.DISPOSITION.INFORMATION = .{ .DeleteFile = .TRUE };
+            rc = windows.ntdll.NtSetInformationFile(f, &iosb, &later, @sizeOf(@TypeOf(later)), .Disposition);
+        }
+        if (rc != .SUCCESS) return failed(rc);
     }
 
     fn failed(rc: windows.NTSTATUS) anyerror {
@@ -535,6 +576,13 @@ test "a_new_file_takes_the_attributes_and_the_access_list_of_the_one_it_replaces
     try t.expect(!try hasList(t.allocator, new));
 }
 
+/// Puts `new` in the place of `x`, as the store does it on Windows.
+fn putIn(a: std.mem.Allocator, dir: Io.Dir, was: Io.File.Stat) !void {
+    const new = try begin.?(a, t.io, dir, "new", "x");
+    defer new.close(t.io);
+    try replace.?(a, t.io, dir, new, "new", "x", was);
+}
+
 /// Looks for the file `x` again and again, as a kill in the middle would
 /// find it.
 const Looker = struct {
@@ -554,7 +602,7 @@ const Looker = struct {
 };
 
 test "the_place_of_a_file_that_is_put_back_is_never_empty_on_windows" {
-    const put = replace orelse return;
+    if (replace == null) return;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
@@ -567,7 +615,7 @@ test "the_place_of_a_file_that_is_put_back_is_never_empty_on_windows" {
         defer looker.stop.store(true, .release);
         for (0..300) |_| {
             try tmp.dir.writeFile(t.io, .{ .sub_path = "new", .data = "1" });
-            try put(arena.allocator(), t.io, tmp.dir, "new", "x", try tmp.dir.statFile(t.io, "x", .{}));
+            try putIn(arena.allocator(), tmp.dir, try tmp.dir.statFile(t.io, "x", .{}));
         }
     }
     try t.expect(looker.looks > 0);
@@ -575,7 +623,7 @@ test "the_place_of_a_file_that_is_put_back_is_never_empty_on_windows" {
 }
 
 test "a_file_that_changed_since_it_was_seen_is_neither_replaced_nor_removed_on_windows" {
-    const put = replace orelse return;
+    if (replace == null) return;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
@@ -594,7 +642,7 @@ test "a_file_that_changed_since_it_was_seen_is_neither_replaced_nor_removed_on_w
     }
     const is = try tmp.dir.statFile(t.io, "x", .{});
     try t.expectEqual(was.mtime.nanoseconds, is.mtime.nanoseconds);
-    try t.expectError(error.ChangedMeanwhile, put(a, t.io, tmp.dir, "new", "x", was));
+    try t.expectError(error.ChangedMeanwhile, putIn(a, tmp.dir, was));
     try t.expectError(error.ChangedMeanwhile, remove.?(a, t.io, tmp.dir, "x", was));
     try t.expectEqualStrings("type", try tmp.dir.readFileAlloc(t.io, "x", a, .unlimited));
     try remove.?(a, t.io, tmp.dir, "x", is);
@@ -621,7 +669,7 @@ const Saver = struct {
 };
 
 test "what_an_editor_saves_while_the_rename_is_tried_again_is_not_replaced_on_windows" {
-    const put = replace orelse return;
+    if (replace == null) return;
     var lost: usize = 0;
     var saved: usize = 0;
     for (0..40) |n| {
@@ -636,7 +684,7 @@ test "what_an_editor_saves_while_the_rename_is_tried_again_is_not_replaced_on_wi
         var saver: Saver = .{ .dir = tmp.dir, .ms = @intCast(n + 1) };
         const thread = try std.Thread.spawn(.{}, Saver.run, .{&saver});
         while (!saver.reads.load(.acquire)) {}
-        const got = put(arena.allocator(), t.io, tmp.dir, "new", "x", was);
+        const got = putIn(arena.allocator(), tmp.dir, was);
         thread.join();
         if (got) |_| {} else |e| if (e != error.ChangedMeanwhile and e != error.AccessDenied) return e;
         if (!saver.saved) continue;
@@ -649,7 +697,7 @@ test "what_an_editor_saves_while_the_rename_is_tried_again_is_not_replaced_on_wi
 }
 
 test "a_file_that_a_scanner_has_open_for_a_moment_is_replaced_and_removed_on_windows" {
-    const put = replace orelse return;
+    if (replace == null) return;
     const Scanner = struct {
         fn run(dir: Io.Dir, has: *std.atomic.Value(bool)) void {
             const all: windows.FILE.SHARE = .{ .READ = true, .WRITE = true, .DELETE = true };
@@ -672,7 +720,7 @@ test "a_file_that_a_scanner_has_open_for_a_moment_is_replaced_and_removed_on_win
         const thread = try std.Thread.spawn(.{}, Scanner.run, .{ tmp.dir, &has });
         defer thread.join();
         while (!has.load(.acquire)) {}
-        try if (goes) remove.?(a, t.io, tmp.dir, "x", was) else put(a, t.io, tmp.dir, "new", "x", was);
+        try if (goes) remove.?(a, t.io, tmp.dir, "x", was) else putIn(a, tmp.dir, was);
         if (!goes) try t.expectEqualStrings("new", try tmp.dir.readFileAlloc(t.io, "x", a, .unlimited));
     }
     try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "x", .{}));

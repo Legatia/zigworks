@@ -271,7 +271,7 @@ const disk = struct {
     }
     /// (As Windows' own: it looks once more, and then it is one rename. That
     /// nobody writes in the old file between the two is Windows' part.)
-    fn replace(_: Allocator, _: Io, dir: Io.Dir, tmp: []const u8, name: []const u8, was: Io.File.Stat) anyerror!void {
+    fn replace(_: Allocator, _: Io, dir: Io.Dir, _: ?Io.File, tmp: []const u8, name: []const u8, was: Io.File.Stat) anyerror!void {
         change("replace", name) catch |e| return if (e == error.Dead) error.Unexpected else error.AccessDenied;
         defer n_ends += 1;
         if (ends[n_ends % ends.len] == .refused) return error.AccessDenied;
