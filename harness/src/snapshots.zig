@@ -2264,8 +2264,19 @@ pub const Store = struct {
             },
             else => {},
         };
-        try Io.Dir.rename(dir, tmp, dir, name, s.io);
+        try s.intoPlace(dir, tmp, name, there);
         whole = true;
+    }
+
+    /// Renames `tmp` in the open folder `dir` to `name`. Where nothing was
+    /// there (`there`), or a folder that is gone by now, a file that was
+    /// made there since is not replaced (error.ChangedMeanwhile), as far as
+    /// the file system can tell.
+    fn intoPlace(s: *Store, dir: Io.Dir, tmp: []const u8, name: []const u8, there: ?Io.File.Stat) !void {
+        if (there == null or there.?.kind == .directory) {
+            if (Io.Dir.renamePreserve(dir, tmp, dir, name, s.io)) return else |e| if (e == error.PathAlreadyExists) return error.ChangedMeanwhile;
+        }
+        try Io.Dir.rename(dir, tmp, dir, name, s.io);
     }
 
     /// Writes the kept copy `sha` into the open file `out`, from its start.
@@ -6014,6 +6025,26 @@ test "a_file_that_is_changed_after_the_snapshot_taken_first_is_left_as_it_is" {
         try t.expect(r.failed[0].remove);
         try t.expectEqualStrings("mine now", try f.get("made.md"));
     }
+}
+
+test "a_file_that_is_made_while_the_old_one_goes_back_is_left_as_it_is" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("gone.md", "1");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.tmp.dir.deleteFile(t.io, "src/gone.md");
+    _ = try runSnap(&f, .after, 41, 0);
+    // it is made again, by something else, while its old content is written
+    f.store.write_out = Meddled.write;
+    Meddled.dir = f.tmp.dir;
+    Meddled.name = "src/gone.md";
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(0, u.undone.len);
+    try t.expectEqualStrings("it changed meanwhile", u.failed[0].why);
+    try t.expectEqualStrings("mine now", try f.get("gone.md"));
+    try expectNames(&.{"gone.md"}, try namesInSrc(&f));
 }
 
 test "a_kept_copy_that_is_damaged_is_never_put_back" {

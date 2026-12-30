@@ -218,6 +218,14 @@ under `harness-vVERSION`.
   still running there could put a link to a folder outside in a folder's
   place while the snapshot was taken; the snapshot then kept the outside
   files as the folder's, and Undo or `/restore` wrote them into it.
+- Undo and `/restore` leave a file that something else changed or made while
+  they were at work: "Not put back: notes/b.md (it changed meanwhile)." It was
+  written over, and no snapshot had it. A kept copy that is damaged is not put
+  back either, and an error in one folder no longer ends them without a word
+  of what they did in the others.
+- The clean-up after each run no longer deletes kept copies because a snapshot
+  could not be read at that moment (too many files open, a disk's error). It
+  took all that snapshot names for unused.
 - A snapshot names what it could not look at when it was taken (a file, or a
   folder whose entries could not be read, with all in it) as left out. It
   passed them over, so the next one took them for new, and an undo for files

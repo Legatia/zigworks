@@ -130,8 +130,10 @@ again; where that can't be, nothing is written: "Not restored: the folder is
 gone and can't be made: not allowed." A file that can't be written whole (a full
 disk) stays as it was, or stays away, and is named with why: "Not put back:
 big.bin (the disk is full)."; the same `/restore`, or `/undo RUN`, puts it back
-once there is room. One that something else changed after that first snapshot,
-while the others were written, stays too ("it changed meanwhile"). In a folder that takes no new file (read-only), a file that
+once there is room. One that something else changed or made after that first snapshot,
+while the others were written, stays too ("it changed meanwhile"), and a kept
+copy that is damaged is not put back ("its kept copy is damaged"). A folder whose
+permission bits could not be set back is named with a `/` at its end. In a folder that takes no new file (read-only), a file that
 stands there is put back all the same, and so is a file of a folder that was
 read-only when the snapshot was taken: harness lets the folder's owner write in
 it for that moment and takes that back. Where the folder isn't yours to change,
