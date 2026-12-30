@@ -330,6 +330,13 @@ fn bitsOf(st: Io.File.Stat) ?Bits {
     return if (has_exec) @intCast(st.permissions.toMode() & 0o777) else null;
 }
 
+/// A folder's permission bits with its setuid, setgid and sticky bits: no
+/// snapshot keeps those, but where harness sets a folder's bits for a while
+/// they stay as they are.
+fn modeBits(st: Io.File.Stat) Bits {
+    return if (has_exec) @intCast(st.permissions.toMode() & 0o7777) else 0;
+}
+
 /// `bits` with the executable bit an older snapshot has (`exec`): for all
 /// who may read, or for none.
 fn withExec(bits: Bits, exec: bool) Bits {
@@ -444,6 +451,8 @@ pub const Store = struct {
     /// Sets the permission bits of an open file that is written in place
     /// (a test's own stands in for a file whose bits can't be set).
     set_bits: *const fn (io: Io, out: Io.File, bits: Bits) anyerror!void = setBits,
+    /// The same of an open folder, all its mode's bits (`modeBits`).
+    set_dir_bits: *const fn (io: Io, dir: Io.Dir, mode: Bits) anyerror!void = setDirBits,
     /// Gives a file that takes the place of another what that one had beside
     /// its content and bits (a test's own stands in for a file whose group
     /// or attributes harness may not set).
@@ -1055,6 +1064,8 @@ pub const Store = struct {
             s.clearBegun(arena, fdir, w.path);
             try undone.append(arena, try shownPath(arena, base, w.path));
         };
+        s.seal(arena, top, &made);
+        try made.looseTo(arena, base, &failed);
         if (left.items.len > n_left) res.left = try sorted(arena, left.items);
         res.undone = try sorted(arena, undone.items);
         res.removed = try sorted(arena, removed.items);
@@ -1576,6 +1587,8 @@ pub const Store = struct {
             s.clearBegun(arena, fdir, f.path);
             try written.append(arena, f.path);
         }
+        s.seal(arena, top, &made);
+        try made.looseTo(arena, "", &failed);
         const stays = try keptList(arena, &kept);
         s.logLine(.{ .event = "restore", .folder = src.name, .id = id, .before_id = first.id, .written = written.items.len, .deleted = deleted.items.len, .left = keptFiles(stays), .going = if (going.len > 0) going else null });
         return .{ .before_id = first.id, .written = try sorted(arena, written.items), .deleted = try sorted(arena, deleted.items), .failed = failed.items, .begun = begun, .left_out = left_out, .kept = stays };
@@ -2054,13 +2067,14 @@ pub const Store = struct {
             if (notAllowed(err) and has_exec and !s.no_lift) lift: {
                 var own = s.stepInto(up.dir, ".", true) catch break :lift;
                 defer own.close(s.io);
-                const now = bitsOf(own.stat(s.io) catch break :lift).?;
+                const all = modeBits(own.stat(s.io) catch break :lift);
+                const now = all & 0o777;
                 // (it can be written in: the refusal is of something else)
                 if (now & 0o300 == 0o300) break :lift;
                 const as_kept = if (made.modes.get(in_dir)) |m| m == now else false;
                 if (!plain and !as_kept) break :lift;
-                own.setPermissions(s.io, .fromMode(now | 0o300)) catch break :lift;
-                defer own.setPermissions(s.io, .fromMode(now)) catch {};
+                s.set_dir_bits(s.io, own, all | 0o300) catch break :lift;
+                defer s.set_dir_bits(s.io, own, all) catch made.keepsBits(arena, in_dir);
                 s.writeBeside(arena, up.dir, name, f, there, begun) catch |again| {
                     err = again;
                     break :lift;
@@ -2369,6 +2383,23 @@ pub const Store = struct {
         /// they could not be set back, and are those the snapshot has or
         /// fewer.
         narrowed: bool = false,
+        /// The folders, by path, that have other permission bits now than
+        /// they had: harness set them for the write, and could not set them
+        /// back (`looseTo` says so).
+        loose: std.StringArrayHashMapUnmanaged(void) = .empty,
+
+        fn keepsBits(b: *Back, arena: std.mem.Allocator, path: []const u8) void {
+            b.loose.put(arena, path, {}) catch {};
+        }
+
+        /// Names those folders among what `failed`; `base`: the kept folder
+        /// as the paths there begin.
+        fn looseTo(b: *Back, arena: std.mem.Allocator, base: []const u8, failed: *std.ArrayList(Failed)) !void {
+            for (b.loose.keys()) |path| {
+                const shown = if (path.len > 0) try shownPath(arena, base, path) else if (base.len > 0) base else ".";
+                try failed.append(arena, .{ .path = try std.fmt.allocPrint(arena, "{s}/", .{shown}), .why = "its permission bits could not be set back" });
+            }
+        }
 
         /// A folder that was made, by its path in the kept folder ("": that
         /// folder itself), the mode it is to end with, and what the system
@@ -2442,11 +2473,17 @@ pub const Store = struct {
             // its owner's alone, and goes again in `seal`
             const open = m | 0o700;
             try in.createDir(s.io, name, .fromMode(open));
+            // (one that can't be given its bits is not left there: the next
+            // try would take it for one that is there, and leave them)
+            errdefer in.deleteDir(s.io, name) catch {};
             var dir = try s.stepInto(in, name, true);
             errdefer dir.close(s.io);
+            const st = try dir.stat(s.io);
+            // (what it has from the folder over it, its setgid bit on Linux)
+            const from = modeBits(st) & 0o7000;
             // (the process's mask may have taken bits from it)
-            try dir.setPermissions(s.io, .fromMode(open));
-            if (open != m) try made.late.append(arena, .{ .path = try arena.dupe(u8, rel), .mode = m, .inode = (try dir.stat(s.io)).inode });
+            try s.set_dir_bits(s.io, dir, from | open);
+            if (open != m) try made.late.append(arena, .{ .path = try arena.dupe(u8, rel), .mode = from | m, .inode = st.inode });
             return dir;
         };
         try in.createDir(s.io, name, .default_dir);
@@ -2455,27 +2492,28 @@ pub const Store = struct {
 
     /// The folders made with more than they had (`makeFolder`) get their
     /// own mode, the innermost first: each found again from `top` through
-    /// no symbolic link, and only when it is the folder that was made.
+    /// no symbolic link, and only when it is the folder that was made. One
+    /// that can't get it is named (`Back.loose`).
     fn seal(s: *Store, arena: std.mem.Allocator, top: ?Io.Dir, made: *Back) void {
         defer made.late.clearRetainingCapacity();
         const dir = top orelse return;
         if (has_exec) {
             var i = made.late.items.len;
-            while (i > 0) : (i -= 1) s.sealOne(arena, dir, made.late.items[i - 1]) catch {};
+            while (i > 0) : (i -= 1) s.sealOne(arena, dir, made.late.items[i - 1]) catch made.keepsBits(arena, made.late.items[i - 1].path);
         }
     }
 
     fn sealOne(s: *Store, arena: std.mem.Allocator, top: Io.Dir, d: Back.Late) !void {
         if (d.path.len == 0) {
             if ((try top.stat(s.io)).inode != d.inode) return error.NotAFolder;
-            return top.setPermissions(s.io, .fromMode(d.mode));
+            return s.set_dir_bits(s.io, top, d.mode);
         }
         const up = try s.openDown(arena, top, std.fs.path.dirnamePosix(d.path) orelse "", null);
         defer up.close(s.io);
         var dir = try s.stepInto(up.dir, std.fs.path.basenamePosix(d.path), true);
         defer dir.close(s.io);
         if ((try dir.stat(s.io)).inode != d.inode) return error.NotAFolder;
-        try dir.setPermissions(s.io, .fromMode(d.mode));
+        try s.set_dir_bits(s.io, dir, d.mode);
     }
 
     /// Opens the kept folder `name`, at `root`, as what it is: from the
@@ -3024,6 +3062,10 @@ fn readSome(f: Io.File, io: Io, buf: []u8) !usize {
 
 fn setBits(io: Io, out: Io.File, bits: Bits) anyerror!void {
     if (has_exec) try out.setPermissions(io, .fromMode(bits));
+}
+
+fn setDirBits(io: Io, dir: Io.Dir, mode: Bits) anyerror!void {
+    if (has_exec) try dir.setPermissions(io, .fromMode(mode));
 }
 
 fn writeOut(io: Io, out: Io.File, bytes: []const u8, at: u64) anyerror!void {
@@ -4309,16 +4351,19 @@ test "a_folder_swapped_for_a_link_while_files_go_back_changes_nothing_outside" {
         try t.expectEqualStrings("1", try f.get("ro-moved/one.md"));
         if (link) {
             // and the next one is not written through the link
-            try t.expectEqual(1, r.failed.len);
+            try t.expectEqual(2, r.failed.len);
             try t.expectEqualStrings("ro/two.md", r.failed[0].path);
             try t.expectEqualStrings("a symbolic link on the way", r.failed[0].why);
             try t.expectEqual(.sym_link, (try f.tmp.dir.statFile(t.io, "src/ro", .{ .follow_symlinks = false })).kind);
         } else {
             // another folder there is not the one that was made: it keeps its mode
-            try t.expectEqual(0, r.failed.len);
+            try t.expectEqual(1, r.failed.len);
             try t.expectEqualStrings("2", try f.get("ro/two.md"));
             try t.expectEqual(0o755, try modeOf(&f, "ro"));
         }
+        // the one that was made could not get the bits it had: it is named
+        try t.expectEqualStrings("ro/", r.failed[r.failed.len - 1].path);
+        try t.expectEqualStrings("its permission bits could not be set back", r.failed[r.failed.len - 1].why);
         try setMode(&f, "ro-moved", 0o700);
     }
 }
@@ -5114,6 +5159,82 @@ test "a_file_that_has_another_name_outside_is_never_written_in_place" {
     try expectNames(&.{"src/d/a.md"}, v.undone);
     try t.expectEqualStrings("as it was before the run", try f.get("d/a.md"));
     try t.expectEqualStrings("the run's", try f.tmp.dir.readFileAlloc(t.io, "outside/also", a, .unlimited));
+}
+
+/// A folder whose bits can't be set at the `fails_at`th try (from 1).
+const NoDirBits = struct {
+    var fails_at: usize = 0;
+    var calls: usize = 0;
+
+    fn set(io: Io, dir: Io.Dir, mode: Bits) anyerror!void {
+        calls += 1;
+        if (calls == fails_at) return error.AccessDenied;
+        try dir.setPermissions(io, .fromMode(mode));
+    }
+};
+
+test "a_folder_that_keeps_other_bits_than_it_had_is_named" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("d/a.md", "1");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("d/a.md", "2");
+    _ = try runSnap(&f, .after, 41, 0);
+    // the sticky bit is the folder's own: it stays, though it is not one a
+    // snapshot keeps
+    try setMode(&f, "d", 0o1555);
+    defer setMode(&f, "d", 0o755) catch {};
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/d/a.md"}, u.undone);
+    try t.expectEqual(0, u.failed.len);
+    try t.expectEqual(0o1555, (try f.tmp.dir.statFile(t.io, "src/d", .{})).permissions.toMode() & 0o7777);
+    // it was opened up for the write, and can't be closed again
+    try f.put("d/a.md", "2");
+    f.store.set_dir_bits = NoDirBits.set;
+    NoDirBits.calls = 0;
+    NoDirBits.fails_at = 2;
+    const v = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/d/a.md"}, v.undone);
+    try t.expectEqual(1, v.failed.len);
+    try t.expectEqualStrings("src/d/", v.failed[0].path);
+    try t.expectEqualStrings("its permission bits could not be set back", v.failed[0].why);
+    try t.expectEqual(0o755, try modeOf(&f, "d"));
+    // one that is made again and can't be given its bits is not left there
+    f.store.set_dir_bits = setDirBits;
+    try f.put("ro/one.md", "1");
+    try setMode(&f, "ro", 0o555);
+    const before = try f.take("");
+    try setMode(&f, "ro", 0o755);
+    try f.tmp.dir.deleteTree(t.io, "src/ro");
+    f.store.set_dir_bits = NoDirBits.set;
+    NoDirBits.calls = 0;
+    NoDirBits.fails_at = 1;
+    const no = try f.store.restore(a, f.source(), before.id, .{});
+    try t.expectEqual(0, no.written.len);
+    try t.expectEqualStrings("ro/one.md", no.failed[0].path);
+    try t.expect(f.gone("src/ro"));
+}
+
+test "a_folder_that_is_made_again_keeps_what_it_has_from_the_one_over_it" {
+    // (on Linux a folder made in one with the setgid bit has it too, so what
+    // is made there is the group's)
+    if (builtin.os.tag != .linux) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("d/a.md", "1");
+    try setMode(&f, "d", 0o500);
+    try f.tmp.dir.setFilePermissions(t.io, "src", .fromMode(0o2755), .{});
+    const before = try f.take("");
+    try setMode(&f, "d", 0o700);
+    try f.tmp.dir.deleteTree(t.io, "src/d");
+    try expectNames(&.{"d/a.md"}, (try f.store.restore(a, f.source(), before.id, .{})).written);
+    try t.expectEqual(0o2500, (try f.tmp.dir.statFile(t.io, "src/d", .{})).permissions.toMode() & 0o7777);
+    try setMode(&f, "d", 0o700);
 }
 
 test "a_read_only_folder_that_was_made_again_takes_the_rest_at_the_next_try" {
