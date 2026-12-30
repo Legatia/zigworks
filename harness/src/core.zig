@@ -13001,9 +13001,19 @@ pub const Core = struct {
         }
     };
 
+    /// What harness does by itself as it ends. The commands a killed harness
+    /// left go on (only the owner's /stop ends those): its line counts them.
     pub fn stopAll(c: *Core) []const u8 {
         const was = c.stopNow(false);
-        c.log.write(.chat, false, StopLine.of(was)) catch {};
+        var line: StopLine = .of(was);
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const left = c.commands.going(arena.allocator()).len;
+        if (left > 0) {
+            line.earlier_ended = 0;
+            line.earlier_left = left;
+        }
+        c.log.write(.chat, false, line) catch {};
         return stopSaid(was);
     }
 
@@ -62702,6 +62712,21 @@ test "desk_alone_a_folder_isn_t_judged_while_a_command_of_the_run_goes_on" {
     try t.expectEqualStrings("Can't be undone: harness stopped before it kept what the run changed.", try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{run.rid})));
     try reopenAlone(&f, null);
     try t.expectEqualStrings("you: M1\nharness: Not answered: harness stopped.||It may have changed files in notes/.\n", try deskSays(&f, "main"));
+}
+
+test "harness_s_own_stop_counts_a_command_a_killed_harness_left" {
+    if (builtin.os.tag == .windows) return;
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    var child: commands_mod.Child = undefined;
+    try leaveCommand(&f, &child, 5, "sleep 30");
+    defer child.stop();
+    f.core.endBySignal("SIGTERM");
+    // it ends none by itself; its line doesn't say that nothing was running
+    try t.expect(commands_mod.look(t.io, a, child.pid) == .here);
+    try expectHas(try logText(&f), "\"still_ending\":false,\"research\":0,\"earlier_ended\":0,\"earlier_left\":1,");
 }
 
 test "stop_leaves_alone_a_command_harness_isn_t_sure_of" {
