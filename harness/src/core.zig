@@ -37959,6 +37959,11 @@ test "old_briefs_and_tasks_ini_move_into_triggers_ini_once" {
     try expectHas(try f.core.command(a, "/task add Bad Name | every 15m | y"), "a name takes 1 to 64 of a-z");
     try expectHas(try f.core.command(a, "/task add disk | every 15m | Check the disk."), "Added disk to triggers.ini: ");
     try t.expectEqual(3, f.core.tasks.len);
+    // (one full stop, with or without one in the words)
+    try t.expectEqualStrings("Added bins to triggers.ini: At 07:00, a run of main: Remind me to put the bins out.", try f.core.command(a, "/task add bins | at 07:00 | Remind me to put the bins out."));
+    try t.expectEqualStrings("Removed.", try f.core.command(a, "/task rm bins"));
+    try t.expectEqualStrings("Added bins to triggers.ini: At 07:00, a run of main: Remind me to put the bins out.", try f.core.command(a, "/task add bins | at 07:00 | Remind me to put the bins out"));
+    try t.expectEqualStrings("Removed.", try f.core.command(a, "/task rm bins"));
     try expectHas(try f.core.command(a, "/task rm zig"), "There is no task “zig”.");
     try t.expectEqualStrings("Added to the morning brief: Rust", try f.core.command(a, "/topic add Rust | https://r.org/f"));
     try t.expectEqual(2, f.core.briefs[0].topics.len);

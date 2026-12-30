@@ -232,6 +232,10 @@ under `harness-vVERSION`.
   notes/sub/made (in use or not allowed)." It was called "Not put back",
   as if a file of yours hadn't come back. The Log says "1 could not be
   removed".
+- A schedule or trigger is read back with one full stop: "Added bins to
+  triggers.ini: At 07:00, a run of main: Remind me to put the bins out." It
+  had two where your words ended with one, and a stop behind "?", "!" and
+  "…".
 - "Nothing more of run 41 was undone." says "more" only where some of it was
   undone before.
 - Undo says "notes/e is a link now; not undone." of a file a run put a symbolic

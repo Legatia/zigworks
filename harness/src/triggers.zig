@@ -1070,6 +1070,15 @@ pub fn nextPoll(tr: Trigger, after: i64, zone: zones.Zone, jitter: u32) i64 {
 
 // ---- harness's reading ----
 
+/// Ends the sentence in `out` with a full stop, unless it has its end
+/// mark: the owner's own words stand last there, and they may end with
+/// ".", "!", "?" or "…".
+fn fullStop(out: *std.ArrayList(u8), a: Allocator) !void {
+    const said = std.mem.trimEnd(u8, out.items, " \t");
+    for ([_][]const u8{ ".", "!", "?", "…" }) |mark| if (std.mem.endsWith(u8, said, mark)) return;
+    try out.append(a, '.');
+}
+
 /// What a trigger does, in harness's words (shown before the owner allows
 /// the agent's `trigger add`, and by /trigger NAME): "Polls 1 feed every 1
 /// h, no model call; a new item whose title has "release" starts a run of
@@ -1098,7 +1107,7 @@ pub fn reading(a: Allocator, tr: Trigger, check_model: []const u8) ![]const u8 {
             if (!std.mem.eql(u8, tr.to, "main")) try out.print(a, "; posts to {s}", .{tr.to});
             if (tr.urgent) try out.appendSlice(a, urgent_words);
             try out.appendSlice(a, try alerts.readingWords(a, tr.escalate));
-            try out.append(a, '.');
+            try fullStop(&out, a);
             return out.items;
         },
         .brief => {
@@ -1172,7 +1181,7 @@ pub fn reading(a: Allocator, tr: Trigger, check_model: []const u8) ![]const u8 {
     if (tr.urgent) try out.appendSlice(a, urgent_words);
     try out.appendSlice(a, try alerts.readingWords(a, tr.escalate));
     if (tr.from.len > 0) try out.print(a, "; written by {s}: what it reads and does counts as outside text from there, so each act it asks for is asked", .{tr.from});
-    try out.append(a, '.');
+    try fullStop(&out, a);
     return out.items;
 }
 
@@ -1565,7 +1574,7 @@ test "a_schedule_for_one_day_is_read_and_said_in_words" {
     const once = try parseOne(a, "[dentist]\nat = 10:00\non = 2026-11-28\nsay = Reminder: call the dentist.\n");
     try t.expectEqual(Kind.schedule, once.kind);
     try t.expectEqual(util.daysFromCivil(2026, 11, 28), once.on.?);
-    try t.expectEqualStrings("At 10:00 on 2026-11-28 (sat), once, no model call, says: Reminder: call the dentist..", try reading(a, once, "claude-haiku"));
+    try t.expectEqualStrings("At 10:00 on 2026-11-28 (sat), once, no model call, says: Reminder: call the dentist.", try reading(a, once, "claude-haiku"));
     try t.expectEqual(util.daysFromCivil(2026, 11, 28), (try tasksOf(a, &.{once}))[0].on_day.?);
     // a day there is, as it is written
     try t.expectEqual(null, parseDate("2026-02-30"));
@@ -1595,7 +1604,14 @@ test "a_schedules_run_may_name_its_tools" {
     // a schedule without the key is as before: all of its definition's tools
     const plain = try parseOne(a, "[plain]\nat = 09:00\ndo = Look for news.\n");
     try t.expectEqual(null, (try tasksOf(a, &.{plain}))[0].tools);
-    try t.expectEqualStrings("At 09:00, a run of main: Look for news..", try reading(a, plain, "claude-haiku"));
+    // one full stop: words that end with their own mark get no second one
+    try t.expectEqualStrings("At 09:00, a run of main: Look for news.", try reading(a, plain, "claude-haiku"));
+    for ([_][2][]const u8{ .{ "Look for news", "Look for news." }, .{ "Is the boiler on?", "Is the boiler on?" }, .{ "Put the bins out!", "Put the bins out!" }, .{ "And so on…", "And so on…" }, .{ "Say \"done.\"", "Say \"done.\"." } }) |x| {
+        const tr = try parseOne(a, try std.fmt.allocPrint(a, "[plain]\nat = 09:00\ndo = {s}\n", .{x[0]}));
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "At 09:00, a run of main: {s}", .{x[1]}), try reading(a, tr, "claude-haiku"));
+        const said = try parseOne(a, try std.fmt.allocPrint(a, "[watch]\nfeed = https://example.com/feed\nsay = {s}\n", .{x[0]}));
+        try t.expect(std.mem.endsWith(u8, try reading(a, said, "claude-haiku"), try std.fmt.allocPrint(a, " says: {s}", .{x[1]})));
+    }
     // only a run has tools
     try refused(a, "[x]\nat = 09:00\nsay = Morning.\ntools = search\n", 4, "tools go with do");
 }
