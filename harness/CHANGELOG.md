@@ -210,8 +210,9 @@ under `harness-vVERSION`.
   keeps its owner and group, extended attributes and access list, on Windows
   its ACL, its attributes, its other streams and the time it was made. There
   one that a program has open for writing is "Not put back", or "Not removed"
-  (in use or not allowed). This was tried with NTFS, not with exFAT or FAT32,
-  on a network share or on a full disk. Another name of it (a hard link)
+  (in use or not allowed). Putting files back was tried on Windows 11 with
+  NTFS; deleting them was not tried on Windows yet, and neither was with exFAT
+  or FAT32, on a network share or on a full disk. Another name of it (a hard link)
   keeps what it had; it was written too. No file is written in place any more:
   one that a new file can't be like (another account's), and one in a folder
   that isn't yours to change, is "Not put back", with why.

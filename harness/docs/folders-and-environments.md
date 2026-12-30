@@ -255,7 +255,8 @@ harness can't set it.) There a file that a program has open for writing is
 neither replaced nor deleted: "Not put back" or "Not removed", "in use or not
 allowed". A read-only one is not replaced either, nor one that is encrypted
 (EFS) where a new one is not. Putting files back was tried on Windows 11 with
-NTFS, not with exFAT or FAT32, not on a network share, and not on a full disk.
+NTFS; deleting them was not tried on Windows yet, and neither was with exFAT or
+FAT32, on a network share or on a full disk.
 Another name of the file (a hard link) keeps what it
 had. Files snapshots don't keep (`skip` matches, `.git`,
 symbolic links, files over 100 MiB) are not undone, also when that came after
