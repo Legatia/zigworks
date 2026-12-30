@@ -220,7 +220,9 @@ under `harness-vVERSION`.
   42, put the draft back, and no undo took it away again. The undo of run 42
   now says "notes/draft.md was made by run 41, which is undone; not put
   back." A file the undone run had changed goes back to what it was before
-  that run. The other order was right already.
+  that run. The other order was right already. A file made again after an
+  undo, by you or by another run, is not the undone run's, whatever its
+  words.
 - A folder's "newest 50" snapshots are 50 versions of it now. Every run with
   a command took two snapshots of every folder that keeps them, changed or
   not, and each took a place: after 25 such runs (a schedule every 15

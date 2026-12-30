@@ -227,7 +227,10 @@ order you press: when run 41 made a draft, run 42 removed it and run 41 is
 undone, the undo of run 42 says "notes/draft.md was made by run 41, which is
 undone; not put back." and leaves it away; a file run 41 had changed goes
 back to what it was before run 41. A run whose undo found nothing left to
-put back ("undone already") counts as undone for this too. The
+put back ("undone already") counts as undone for this too. This is only for
+a run you undid after the later run had begun: what you, or another run,
+made again after an undo is not the undone run's, also with the same words,
+and the later run's undo puts it back as it found it. The
 desk says it under the message. An undo that puts back a part of the run
 writes what it did, and what it left and why, into the message, and the
 button goes; `/undo 41` tries the rest. One that puts back nothing while

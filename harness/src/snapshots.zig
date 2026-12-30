@@ -216,6 +216,24 @@ pub const Linked = struct { path: []const u8, file: bool };
 /// since, had made (`made`) or changed: it is as before that run.
 pub const Theirs = struct { path: []const u8, run: u64, made: bool };
 
+/// A run taken back before, whose changes no restore brought again, and
+/// for each folder the newest snapshot it had when that undo began (the
+/// first of them, where it took several): `seen`. Only what was snapshotted
+/// by then can hold what the run had made; a "before" taken after the undo
+/// holds the owner's own, whatever its words.
+pub const UndoneRun = struct {
+    run: u64,
+    seen: []const Seen = &.{},
+
+    pub const Seen = struct { folder: []const u8, id: u64 };
+
+    /// The newest snapshot of `folder` at its undo; 0: none is known.
+    fn at(u: UndoneRun, folder: []const u8) u64 {
+        for (u.seen) |x| if (std.mem.eql(u8, x.folder, folder)) return x.id;
+        return 0;
+    }
+};
+
 /// A folder a run wrote in with no "after" snapshot of it, or not even a
 /// "before".
 pub const Cut = struct {
@@ -620,8 +638,11 @@ pub const Store = struct {
     /// brought again (the log knows them). What one of them had made of a
     /// file is no part of this run's "before": such a file goes back to what
     /// it was before that run, or is left when it is so already
-    /// (`UndoFolder.theirs`).
-    pub fn undoIn(s: *Store, arena: std.mem.Allocator, rid: u64, workspace: []const u8, f: ?*const folders.Folders, only: ?[]const []const u8, undone_runs: []const u64) !Undone {
+    /// (`UndoFolder.theirs`). One counts in a folder only when its undo came
+    /// after this run's "before" there was taken (`UndoneRun.seen`): undone
+    /// earlier, its doing was gone by then, and what this run found is the
+    /// owner's or another run's, also with the same words.
+    pub fn undoIn(s: *Store, arena: std.mem.Allocator, rid: u64, workspace: []const u8, f: ?*const folders.Folders, only: ?[]const []const u8, undone_runs: []const UndoneRun) !Undone {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
         const table = try s.headsLocked(arena);
@@ -660,10 +681,11 @@ pub const Store = struct {
             }
             // the runs undone before that ended in this folder before this one began
             var earlier: std.ArrayList(Earlier) = .empty;
-            for (undone_runs) |u| if (u != rid) for (try pairsIn(arena, table, u)) |q| {
+            // and were undone after it had begun
+            for (undone_runs) |u| if (u.run != rid and u.at(p.name) >= p.before.?) for (try pairsIn(arena, table, u.run)) |q| {
                 if (!std.mem.eql(u8, q.name, p.name)) continue;
                 const q_after = q.after orelse continue;
-                if (q_after <= p.before.?) try earlier.append(arena, .{ .run = u, .before = q.before orelse continue, .after = q_after });
+                if (q_after <= p.before.?) try earlier.append(arena, .{ .run = u.run, .before = q.before orelse continue, .after = q_after });
             };
             std.mem.sort(Earlier, earlier.items, {}, struct {
                 fn lt(_: void, x: Earlier, y: Earlier) bool {
@@ -3266,8 +3288,11 @@ test "what_a_run_undone_before_had_made_is_no_part_of_a_later_run_s_before" {
     try expectNames(&.{"src/list.md"}, one.folders[0].undone);
     try t.expectEqual(1, one.already);
     // then run 42: the draft it removed was run 41's, so it stays away
+    // (run 41 was undone when the folder had five snapshots, its own
+    // "before undoing" the newest: after run 42's "before", the third)
+    const late: []const UndoneRun = &.{.{ .run = 41, .seen = &.{.{ .folder = "src", .id = 5 }} }};
     for (0..2) |_| {
-        const two = try f.store.undoIn(a, 42, f.root, null, null, &.{41});
+        const two = try f.store.undoIn(a, 42, f.root, null, null, late);
         try t.expectEqual(0, two.folders[0].undone.len);
         try t.expectEqual(0, two.folders[0].left.len);
         try t.expectEqual(0, two.folders[0].snapshot);
@@ -3289,7 +3314,9 @@ test "what_a_run_undone_before_had_made_is_no_part_of_a_later_run_s_before" {
     try f.put("draft.md", "a better draft");
     try f.put("list.md", "newer");
     _ = try runSnap(&f, .after, 43, 0);
-    const three = try f.store.undoIn(a, 43, f.root, null, null, &.{41});
+    // (run 41 undone after run 43's "before", the seventh)
+    const later: []const UndoneRun = &.{.{ .run = 41, .seen = &.{ .{ .folder = "other", .id = 99 }, .{ .folder = "src", .id = 7 } } }};
+    const three = try f.store.undoIn(a, 43, f.root, null, null, later);
     try expectNames(&.{ "src/draft.md", "src/list.md" }, three.folders[0].undone);
     try expectNames(&.{"src/draft.md"}, three.folders[0].removed);
     try t.expect(f.gone("src/draft.md"));
@@ -3298,9 +3325,20 @@ test "what_a_run_undone_before_had_made_is_no_part_of_a_later_run_s_before" {
     // a later run's number in the list, or the run's own, changes nothing
     try f.put("draft.md", "a better draft");
     try f.put("list.md", "newer");
-    const own = try f.store.undoIn(a, 43, f.root, null, null, &.{ 43, 99 });
+    const own = try f.store.undoIn(a, 43, f.root, null, null, &.{ .{ .run = 43, .seen = &.{.{ .folder = "src", .id = 99 }} }, .{ .run = 99, .seen = &.{.{ .folder = "src", .id = 99 }} } });
     try expectNames(&.{ "src/draft.md", "src/list.md" }, own.folders[0].undone);
     try t.expectEqualStrings("a draft", try f.get("draft.md"));
+    // and so does run 41 where it was undone before run 43 began (its
+    // "before" is the seventh), or when that isn't known: the draft that
+    // run 43 found was made again by somebody else, with the same words
+    for ([_][]const UndoneRun.Seen{ &.{.{ .folder = "src", .id = 6 }}, &.{.{ .folder = "other", .id = 9 }}, &.{} }) |seen| {
+        try f.put("draft.md", "a better draft");
+        try f.put("list.md", "newer");
+        const early = try f.store.undoIn(a, 43, f.root, null, null, &.{.{ .run = 41, .seen = seen }});
+        try expectNames(&.{ "src/draft.md", "src/list.md" }, early.folders[0].undone);
+        try t.expectEqual(0, early.folders[0].removed.len + early.folders[0].theirs.len);
+        try t.expectEqualStrings("a draft", try f.get("draft.md"));
+    }
 }
 
 test "a_file_changed_since_is_left_and_listed" {
