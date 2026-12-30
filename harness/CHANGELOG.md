@@ -171,7 +171,9 @@ under `harness-vVERSION`.
 - `/restore`, `/changes` and `/snapshots` with a file or a folder inside one
   that keeps the snapshots say so: "notes/one has no snapshots of its own. It
   is in notes, which keeps them, and only the whole folder goes back:
-  /restore notes 121." They said "No snapshot 121 of notes/one."
+  /restore notes 121." They said "No snapshot 121 of notes/one." A snapshot
+  that doesn't have the file is not offered for it, and the answer says why:
+  "Snapshot 1 of notes has no new.md: it was made later."
 - `/restore` keeps the files in a folder that `skip` left out when the
   snapshot was taken, also where `skip` doesn't name it any more, and says how
   many: "2 files the snapshot had left out stay." It deleted them.
@@ -264,7 +266,8 @@ under `harness-vVERSION`.
   minutes: six hours) a run that had changed files was "too old to undo",
   and `/snapshots` listed 50 rows "0 changed". A run that changed nothing
   in a folder now keeps none there, and the snapshot before a run stays as
-  long as the one after it.
+  long as the one after it. The one an undo or a restore takes first takes no
+  place either while that one changed nothing (a full disk).
 - A file that undo or `/restore` was to delete and couldn't is "Not removed:
   notes/sub/made (in use or not allowed)." It was called "Not put back",
   as if a file of yours hadn't come back. The Log says "1 could not be
