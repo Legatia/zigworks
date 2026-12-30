@@ -723,14 +723,25 @@ pub const Store = struct {
         if (m.out(rel)) |at| return s.whyOut(arena, m.skipped.get(at).?, "");
         const abs = try std.fs.path.join(arena, &.{ src.path, try native(arena, rel) });
         const st: ?Io.File.Stat = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch null;
-        // (which folders were there isn't kept on Windows)
-        const empty = if (has_exec) (try snap.modes(arena)).contains(rel) else if (st) |x| x.kind == .directory else false;
+        // (which folders were there isn't kept on Windows: one that has a
+        // file now, or what is in it, was made later)
+        const empty = if (has_exec) (try snap.modes(arena)).contains(rel) else if (st) |x| x.kind == .directory and !try s.holdsFile(arena, abs) else false;
         if (empty) return "it had no file to keep";
         if (later) return "it was made later";
         if (st == null) return "it was not there then";
         // (found by another spelling than its own: it may well have it)
         var looks: Looks = .{};
         return if (try s.spelled(arena, &looks, src.path, rel)) "it was made later" else "";
+    }
+
+    /// Whether a file is in the folder at `abs` or in one under it.
+    fn holdsFile(s: *Store, arena: std.mem.Allocator, abs: []const u8) !bool {
+        var dir = Io.Dir.cwd().openDir(s.io, abs, .{ .iterate = true, .follow_symlinks = false }) catch return false;
+        defer dir.close(s.io);
+        var it = try dir.walk(arena);
+        defer it.deinit();
+        while (it.next(s.io) catch null) |e| if (e.kind != .directory) return true;
+        return false;
     }
 
     /// Takes back run `rid`'s changes file by file, from its "before" and
@@ -2350,7 +2361,8 @@ pub const Store = struct {
         }
         // Once more, right before: what was typed into it while the copy was
         // written is in no snapshot. (Between this look and the next call
-        // nothing can tell.)
+        // nothing can tell, but on Windows, where `replace` looks again with
+        // the file closed to writers.)
         if (there) |st| if (st.kind != .directory) {
             const now = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch return error.ChangedMeanwhile;
             if (now.kind != st.kind or now.inode != st.inode or now.size != st.size or now.mtime.nanoseconds != st.mtime.nanoseconds) return error.ChangedMeanwhile;
@@ -2368,7 +2380,7 @@ pub const Store = struct {
             else => {},
         };
         if (plain) if (s.replace) |replace| {
-            replace(arena, s.io, dir, tmp, name) catch |e| {
+            replace(arena, s.io, dir, tmp, name, there.?) catch |e| {
                 if (e != error.PlaceEmpty) return e;
                 // The old file is gone from its place, and the new one isn't
                 // in it: it goes there, over nothing. Else it is all that is
@@ -5172,8 +5184,8 @@ const Replace = struct {
     /// Something else has taken the place by then.
     var taken = false;
 
-    fn call(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8) anyerror!void {
-        _ = .{ a, tmp };
+    fn call(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8, was: Io.File.Stat) anyerror!void {
+        _ = .{ a, tmp, was };
         if (fails != error.PlaceEmpty) return fails;
         try dir.deleteFile(io, name);
         if (taken) try dir.createDirPath(io, name);
@@ -5240,14 +5252,59 @@ test "a_file_put_back_on_windows_keeps_its_own_access_list" {
     // (everyone's own entry in place of what the folder hands down)
     _ = try list(a, &.{ "icacls.exe", file, "/inheritance:r", "/grant", "*S-1-1-0:(F)" });
     const own = try list(a, &.{ "icacls.exe", file });
+    // another stream, hidden, and the time it was made
+    const other = try std.mem.concat(a, u8, &.{ file, ":from" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = other, .data = "the web" });
+    _ = try list(a, &.{ "attrib.exe", "+h", file });
+    // (when it was made and its attributes: not its size and last change)
+    const look = [_][]const u8{ "powershell.exe", "-NoProfile", "-Command", try std.fmt.allocPrint(a, "$f = Get-Item -Force -LiteralPath '{s}'; $f.CreationTimeUtc.Ticks; [int]$f.Attributes", .{file}) };
+    const was = try list(a, &look);
     _ = try runSnap(&f, .before, 41, 0);
-    try f.put("a.md", "the run's");
+    {
+        // (a hidden file is written over, not made anew)
+        var out = try f.tmp.dir.openFile(t.io, "src/a.md", .{ .mode = .read_write });
+        defer out.close(t.io);
+        try out.setLength(t.io, 0);
+        try out.writePositionalAll(t.io, "the run's", 0);
+    }
     _ = try runSnap(&f, .after, 41, 0);
     const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
     try expectNames(&.{"src/a.md"}, u.undone);
     try t.expectEqualStrings("as it was before the run", try f.get("a.md"));
     try t.expectEqualStrings(own, try list(a, &.{ "icacls.exe", file }));
+    try t.expectEqualStrings("the web", try Io.Dir.cwd().readFileAlloc(t.io, other, a, .unlimited));
+    try t.expectEqualStrings(was, try list(a, &look));
     try expectNames(&.{"a.md"}, try namesInSrc(&f));
+}
+
+test "a_file_that_a_program_has_open_for_writing_is_not_put_back_on_windows" {
+    if (builtin.os.tag != .windows) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "as it was before the run");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("a.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    {
+        // (it lets others do all to the file, as Node and Rust programs do:
+        // what it wrote next would go into a file without a name)
+        var held = try f.tmp.dir.openFile(t.io, "src/a.md", .{ .mode = .read_write });
+        defer held.close(t.io);
+        const no = (try f.store.undo(a, 41, f.root, null)).folders[0];
+        try t.expectEqual(0, no.undone.len);
+        try t.expectEqualStrings("in use or not allowed", no.failed[0].why);
+        try t.expectEqualStrings("the run's", try f.get("a.md"));
+        try expectNames(&.{"a.md"}, try namesInSrc(&f));
+    }
+    // one that reads it is no hindrance, and reads on in the old one
+    var reads = try f.tmp.dir.openFile(t.io, "src/a.md", .{});
+    defer reads.close(t.io);
+    try expectNames(&.{"src/a.md"}, (try f.store.undo(a, 41, f.root, null)).folders[0].undone);
+    try t.expectEqualStrings("as it was before the run", try f.get("a.md"));
+    var buf: [32]u8 = undefined;
+    try t.expectEqualStrings("the run's", buf[0..try readSome(reads, t.io, &buf)]);
 }
 
 test "a_changed_file_in_a_folder_that_takes_no_new_file_is_put_back_all_the_same" {
