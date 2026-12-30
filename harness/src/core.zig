@@ -36446,6 +36446,41 @@ test "an_undo_or_a_restore_that_changed_nothing_offers_no_way_back" {
     try t.expectEqualStrings("the run's", try Io.Dir.cwd().readFileAlloc(t.io, old, a, .unlimited));
 }
 
+test "undo_and_restore_put_a_key_back_with_the_permission_bits_it_had" {
+    if (builtin.os.tag == .windows) return;
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const key = try std.fs.path.join(a, &.{ notes, "key.pem" });
+    const bits = struct {
+        fn of(p: []const u8) !std.posix.mode_t {
+            return (try Io.Dir.cwd().statFile(t.io, p, .{})).permissions.toMode() & 0o777;
+        }
+    };
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = key, .data = "k" });
+    try Io.Dir.cwd().setFilePermissions(t.io, key, .fromMode(0o600), .{});
+    try runInNotes(&f, notes, 41, &.{.{ "key.pem", null }}); // 1, 2
+    try t.expectEqualStrings("Undid run 41: put back notes/key.pem.\n/restore notes 3 takes the undo back.", try f.core.command(a, "/undo 41"));
+    try t.expectEqual(0o600, try bits.of(key));
+    // open to all since: a restore gives it the bits of then, and its way
+    // back those of now
+    try Io.Dir.cwd().setFilePermissions(t.io, key, .fromMode(0o644), .{});
+    try t.expectEqualStrings("Restored notes to 1: wrote key.pem. /restore notes 4 undoes it.", try f.core.command(a, "/restore notes 1"));
+    try t.expectEqual(0o600, try bits.of(key));
+    try t.expectEqualStrings("Restored notes to 4: wrote key.pem. /restore notes 5 undoes it.", try f.core.command(a, "/restore notes 4"));
+    try t.expectEqual(0o644, try bits.of(key));
+    // a run that only opens it to all changed it, and its undo closes it
+    try Io.Dir.cwd().setFilePermissions(t.io, key, .fromMode(0o600), .{});
+    const src = (try f.core.snapSource(a, "notes")).src;
+    _ = try f.core.snaps.take(a, src, .{ .when = .before, .by = .{ .rid = 42, .conversation = "main" } });
+    try Io.Dir.cwd().setFilePermissions(t.io, key, .fromMode(0o644), .{});
+    _ = try f.core.snaps.take(a, src, .{ .when = .after, .by = .{ .rid = 42, .conversation = "main" } });
+    try expectHas(try f.core.command(a, "/undo 42"), "Undid run 42: put back notes/key.pem.");
+    try t.expectEqual(0o600, try bits.of(key));
+}
+
 /// A disk with no room left.
 fn fullDisk(_: Io, _: Io.File, _: []const u8) anyerror!void {
     return error.NoSpaceLeft;

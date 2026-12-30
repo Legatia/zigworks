@@ -3,9 +3,13 @@
 //! `snapshots/` in the data folder, where no file tool reaches:
 //! `objects/ab/<sha256>` holds each content once, and `folders/<key>/<id>`
 //! is one snapshot: a JSON header line, then a line a kept file
-//! (`sha256 TAB size TAB exec TAB mtime TAB path`, `exec` `x` or `-`,
-//! `mtime` in nanoseconds) and a line a skipped one (`- TAB why TAB
-//! path`), paths with `\`, tab, CR and LF escaped. `key` is the first 16
+//! (`sha256 TAB size TAB exec TAB mtime TAB path TAB mode`, `exec` `x` or
+//! `-`, `mtime` in nanoseconds, `mode` its permission bits in octal, not
+//! there on Windows and in snapshots of before 0.5.2), a line a skipped
+//! one (`- TAB why TAB path`) and a line a folder that files were looked
+//! for in (`- TAB dir MODE TAB path/`: a skipped line to an older harness,
+//! which no path matches), paths with `\`, tab, CR and LF escaped. The
+//! folder's own mode is `mode` in the header. `key` is the first 16
 //! hex digits of the SHA-256 of the folder's name (`/`, `work/shop`,
 //! `env:box`; case folded where volumes ignore it); `id` counts up per
 //! folder. One mutex: takes, restores and prunes never overlap.
@@ -25,6 +29,9 @@ const fold = builtin.os.tag == .macos or builtin.os.tag == .windows;
 /// How the name begins that a file has while it is written back, beside
 /// its place (`Store.writeBack`), followed by 16 hex digits.
 const beside_prefix = ".harness-tmp-";
+/// How the reason of a folder's line in a snapshot begins; its mode in
+/// octal follows.
+const folder_why = "dir ";
 const has_exec = Io.File.Permissions.has_executable_bit;
 
 /// Makes `dst`, a new file, share `src`'s blocks where the file system can
@@ -264,8 +271,28 @@ pub const Undone = struct {
 /// index and its rollback journal.
 const side_suffixes = [_][]const u8{ "-wal", "-shm", "-journal" };
 
-const File = struct { path: []const u8, sha: [64]u8, size: u64, exec: bool, mtime: i128 };
+/// `mode`: its permission bits (`bitsOf`); null: not known (Windows, an
+/// older snapshot), and then `exec` is all that is known of them.
+const File = struct { path: []const u8, sha: [64]u8, size: u64, exec: bool, mtime: i128, mode: ?Bits = null };
 const Skipped = struct { path: []const u8, why: []const u8 };
+/// The permission bits of a file or folder: read, write and execute for
+/// its owner, its group and all others (the low 9 bits of its mode).
+const Bits = u16;
+/// A folder a snapshot looked for files in, and its permission bits.
+const Folder = struct { path: []const u8, mode: Bits };
+/// The modes of a snapshot's folders, by path.
+const Modes = std.StringHashMapUnmanaged(Bits);
+
+fn bitsOf(st: Io.File.Stat) ?Bits {
+    return if (has_exec) @intCast(st.permissions.toMode() & 0o777) else null;
+}
+
+/// Whether two entries have the same permission bits, as far as both are
+/// known: else by their executable bit.
+fn sameBits(x_mode: ?Bits, x_exec: bool, y_mode: ?Bits, y_exec: bool) bool {
+    if (x_mode) |x| if (y_mode) |y| return x == y;
+    return x_exec == y_exec;
+}
 /// Whether a folder is there, and whether a drive is mounted at it.
 const Place = enum { missing, plain, mounted };
 const Header = struct {
@@ -284,8 +311,23 @@ const Header = struct {
     bytes: u64 = 0,
     /// null: an older snapshot, or a system that doesn't tell.
     place: ?Place = null,
+    /// The folder's own permission bits; null: not known, or it wasn't there.
+    mode: ?Bits = null,
 };
-const Snap = struct { header: Header, files: []const File, skipped: []const Skipped };
+const Snap = struct {
+    header: Header,
+    files: []const File,
+    skipped: []const Skipped,
+    folders: []const Folder = &.{},
+
+    /// Its folders' modes by path, the folder's own under "".
+    fn modes(snap: Snap, arena: std.mem.Allocator) !Modes {
+        var out: Modes = .empty;
+        for (snap.folders) |d| try out.put(arena, d.path, d.mode);
+        if (snap.header.mode) |m| try out.put(arena, "", m);
+        return out;
+    }
+};
 
 /// What `folder` names: `env:NAME`, an environment's home (error.NoSuchEnv
 /// when the name can't be one); `/` the workspace; else a folder inside
@@ -400,8 +442,8 @@ pub const Store = struct {
         for (found.files.items) |ff| {
             const old = before.get(ff.path);
             if (old) |pf| if (pf.size == ff.size and pf.mtime == ff.mtime and ff.mtime < window and s.hasObject(arena, pf.sha)) {
-                try files.append(arena, .{ .path = ff.path, .sha = pf.sha, .size = ff.size, .exec = ff.exec, .mtime = ff.mtime });
-                if (pf.exec != ff.exec) changed += 1;
+                try files.append(arena, .{ .path = ff.path, .sha = pf.sha, .size = ff.size, .exec = ff.exec, .mtime = ff.mtime, .mode = ff.mode });
+                if (!sameBits(pf.mode, pf.exec, ff.mode, ff.exec)) changed += 1;
                 continue;
             };
             const abs = try std.fs.path.join(arena, &.{ src.path, try native(arena, ff.path) });
@@ -413,10 +455,10 @@ pub const Store = struct {
                     continue;
                 },
             };
-            try files.append(arena, .{ .path = ff.path, .sha = stored.sha, .size = stored.size, .exec = ff.exec, .mtime = ff.mtime });
+            try files.append(arena, .{ .path = ff.path, .sha = stored.sha, .size = stored.size, .exec = ff.exec, .mtime = ff.mtime, .mode = ff.mode });
             bytes += stored.new_bytes;
             if (old) |pf| {
-                if (!std.mem.eql(u8, &pf.sha, &stored.sha) or pf.exec != ff.exec) changed += 1;
+                if (!std.mem.eql(u8, &pf.sha, &stored.sha) or !sameBits(pf.mode, pf.exec, ff.mode, ff.exec)) changed += 1;
             } else changed += 1;
         }
         if (prev) |p| {
@@ -441,11 +483,17 @@ pub const Store = struct {
         const short = util.cut(opts.label, 200);
         const label = if (s.masks) |m| m.scrubAlloc(arena, short) catch short else short;
         var out: std.ArrayList(u8) = .empty;
-        try writeHeader(&out, arena, .{ .folder = src.name, .time = time, .label = label, .rid = opts.by.rid, .run = opts.by.run, .agent = opts.by.agent, .by = opts.by.by, .conversation = opts.by.conversation, .parent = opts.by.parent, .when = opts.when, .files = files.items.len, .changed = changed, .bytes = bytes, .place = if (found.missing) .missing else s.place_of(s.io, src.path, depth(src.name)) });
+        try writeHeader(&out, arena, .{ .folder = src.name, .time = time, .label = label, .rid = opts.by.rid, .run = opts.by.run, .agent = opts.by.agent, .by = opts.by.by, .conversation = opts.by.conversation, .parent = opts.by.parent, .when = opts.when, .files = files.items.len, .changed = changed, .bytes = bytes, .place = if (found.missing) .missing else s.place_of(s.io, src.path, depth(src.name)), .mode = found.mode });
         for (files.items) |nf| {
             try out.print(arena, "{s}\t{d}\t{s}\t{d}\t", .{ &nf.sha, nf.size, if (nf.exec) "x" else "-", nf.mtime });
             try util.escapeField(&out, arena, nf.path);
+            if (nf.mode) |m| try out.print(arena, "\t{o}", .{m});
             try out.append(arena, '\n');
+        }
+        for (found.folders.items) |d| {
+            try out.print(arena, "-\t" ++ folder_why ++ "{o}\t", .{d.mode});
+            try util.escapeField(&out, arena, d.path);
+            try out.appendSlice(arena, "/\n");
         }
         for (found.skipped.items) |sk| {
             try out.print(arena, "-\t{s}\t", .{sk.why});
@@ -771,8 +819,10 @@ pub const Store = struct {
         };
         writes.shrinkRetainingCapacity(n);
         if (n == 0) return res;
+        var made: Back = .{ .modes = try b.modes(arena) };
+        defer s.seal(&made);
         // (with the folder gone there is nothing to take away)
-        s.makeRoot(arena, name, root) catch |e| {
+        s.makeRoot(arena, name, root, &made) catch |e| {
             res.refused = try cantMake(arena, e);
             return res;
         };
@@ -799,7 +849,7 @@ pub const Store = struct {
                 try left.append(arena, try shownPath(arena, base, w.path));
                 continue;
             }
-            s.writeBack(arena, root, file, &begun) catch |e| {
+            s.writeBack(arena, root, file, &begun, &made) catch |e| {
                 try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = whyNot(e) });
                 continue;
             };
@@ -908,7 +958,7 @@ pub const Store = struct {
                 if (left_out.out(ff.path) != null) continue;
                 return .differ;
             }).value;
-            if (old.size != ff.size or old.exec != ff.exec) return .differ;
+            if (old.size != ff.size or !sameBits(old.mode, old.exec, ff.mode, ff.exec)) return .differ;
             if (old.mtime == ff.mtime and ff.mtime < window) continue;
             const h = try hashFile(s.io, try std.fs.path.join(arena, &.{ root, try native(arena, ff.path) }));
             if (!std.mem.eql(u8, &h.sha, &old.sha)) return .differ;
@@ -1035,7 +1085,7 @@ pub const Store = struct {
         while (std.mem.indexOfScalarPos(u8, m, from, '/')) |at| : (from = at + 1) {
             if (snap.get(m[0..at])) |x| return sameAs(try s.nowCached(arena, looks, root, m[0..at]), x);
         }
-        s.checkWay(arena, root, m, false) catch return false;
+        s.checkWay(arena, root, m, null) catch return false;
         const abs = try std.fs.path.join(arena, &.{ root, try native(arena, m) });
         const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch return false;
         return st.kind == .directory and hasBeneath(snap, m);
@@ -1046,7 +1096,7 @@ pub const Store = struct {
     fn linkFor(s: *Store, arena: std.mem.Allocator, root: []const u8, m: []const u8, left_out: *const Maps) ?Linked {
         const at = left_out.out(m) orelse return null;
         if (!std.mem.eql(u8, left_out.skipped.get(at).?, "link")) return null;
-        s.checkWay(arena, root, at, false) catch return null;
+        s.checkWay(arena, root, at, null) catch return null;
         const abs = std.fs.path.join(arena, &.{ root, native(arena, at) catch return null }) catch return null;
         return if (isLink(s.io, abs)) .{ .path = at, .file = at.len == m.len } else null;
     }
@@ -1129,12 +1179,12 @@ pub const Store = struct {
     /// and executable bit), or something else (a folder, a symbolic link,
     /// or one on the way).
     fn nowOf(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8) Now {
-        s.checkWay(arena, root, rel, false) catch |e| return if (notThere(e)) .absent else .other;
+        s.checkWay(arena, root, rel, null) catch |e| return if (notThere(e)) .absent else .other;
         const abs = std.fs.path.join(arena, &.{ root, native(arena, rel) catch return .other }) catch return .other;
         const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (notThere(e)) .absent else .other;
         if (st.kind != .file) return .other;
         const h = hashFile(s.io, abs) catch return .other;
-        return .{ .file = .{ .sha = h.sha, .exec = if (has_exec) st.permissions.toMode() & 0o111 != 0 else false } };
+        return .{ .file = .{ .sha = h.sha, .exec = if (has_exec) st.permissions.toMode() & 0o111 != 0 else false, .mode = bitsOf(st) } };
     }
 
     /// Puts `src` back as at snapshot `id`. It takes a snapshot first, so
@@ -1220,7 +1270,9 @@ pub const Store = struct {
                 try s.keepAsIs(arena, &kept, "", key, m, &cur);
             } else try keptAdd(arena, &kept, key, if (std.mem.eql(u8, out_then.?, key)) "the snapshot had left it out" else try std.fmt.allocPrint(arena, "the snapshot had left out its {s}", .{std.fs.path.basenamePosix(out_then.?)}));
         }
-        if (gone and writes.items.len > 0) s.makeRoot(arena, src.name, src.path) catch |e|
+        var made: Back = .{ .modes = try target.modes(arena) };
+        defer s.seal(&made);
+        if (gone and writes.items.len > 0) s.makeRoot(arena, src.name, src.path, &made) catch |e|
             return .{ .before_id = first.id, .written = &.{}, .deleted = &.{}, .failed = &.{}, .refused = try cantMake(arena, e) };
         var written: std.ArrayList([]const u8) = .empty;
         var deleted: std.ArrayList([]const u8) = .empty;
@@ -1249,7 +1301,7 @@ pub const Store = struct {
                     continue;
                 },
             };
-            s.writeBack(arena, src.path, f, &begun) catch |e| {
+            s.writeBack(arena, src.path, f, &begun, &made) catch |e| {
                 try failed.append(arena, .{ .path = f.path, .why = whyNot(e) });
                 continue;
             };
@@ -1266,7 +1318,7 @@ pub const Store = struct {
     /// `want` has it. A link, a folder and what is behind a link are no
     /// file: `writeBack` sees to those, and nothing is lost by it.
     fn thereNow(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8, want: ?File) There {
-        s.checkWay(arena, root, rel, false) catch return .none;
+        s.checkWay(arena, root, rel, null) catch return .none;
         const abs = std.fs.path.join(arena, &.{ root, native(arena, rel) catch return .other }) catch return .other;
         const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (notThere(e)) .none else .other;
         if (st.kind != .file) return .none;
@@ -1462,13 +1514,21 @@ pub const Store = struct {
         const head = try parseHeader(arena, it.next() orelse return error.BadSnapshot);
         var files: std.ArrayList(File) = .empty;
         var skipped: std.ArrayList(Skipped) = .empty;
+        var dirs: std.ArrayList(Folder) = .empty;
         while (it.next()) |line| {
             if (line.len == 0) continue;
             var parts = std.mem.splitScalar(u8, line, '\t');
             const first = parts.next().?;
             if (std.mem.eql(u8, first, "-")) {
                 const why = parts.next() orelse return error.BadSnapshot;
-                try skipped.append(arena, .{ .why = why, .path = try util.unescapeField(arena, parts.rest()) });
+                const path = try util.unescapeField(arena, parts.rest());
+                if (std.mem.startsWith(u8, why, folder_why)) {
+                    // (one whose mode can't be read is as one of an older snapshot)
+                    const mode = std.fmt.parseInt(Bits, why[folder_why.len..], 8) catch continue;
+                    if (path.len > 1 and path[path.len - 1] == '/') try dirs.append(arena, .{ .path = path[0 .. path.len - 1], .mode = mode & 0o777 });
+                    continue;
+                }
+                try skipped.append(arena, .{ .why = why, .path = path });
                 continue;
             }
             if (first.len != 64) return error.BadSnapshot;
@@ -1476,9 +1536,10 @@ pub const Store = struct {
             const exec = std.mem.eql(u8, parts.next() orelse return error.BadSnapshot, "x");
             const mtime = std.fmt.parseInt(i128, parts.next() orelse return error.BadSnapshot, 10) catch return error.BadSnapshot;
             const path = try util.unescapeField(arena, parts.next() orelse return error.BadSnapshot);
-            try files.append(arena, .{ .path = path, .sha = first[0..64].*, .size = size, .exec = exec, .mtime = mtime });
+            const mode: ?Bits = if (parts.next()) |m| (std.fmt.parseInt(Bits, m, 8) catch return error.BadSnapshot) & 0o777 else null;
+            try files.append(arena, .{ .path = path, .sha = first[0..64].*, .size = size, .exec = exec, .mtime = mtime, .mode = mode });
         }
-        return .{ .header = head, .files = files.items, .skipped = skipped.items };
+        return .{ .header = head, .files = files.items, .skipped = skipped.items, .folders = dirs.items };
     }
 
     fn deleteSnapshot(s: *Store, arena: std.mem.Allocator, fdir: []const u8, id: u64) void {
@@ -1552,7 +1613,7 @@ pub const Store = struct {
     /// Deletes `rel` under `root`, never through a link on the way.
     fn deleteBack(s: *Store, arena: std.mem.Allocator, looks: *Looks, root: []const u8, rel: []const u8, snap: *const std.StringHashMapUnmanaged(File)) !void {
         if (try s.onNewDrive(arena, looks, root, rel, snap)) return error.NewDrive;
-        try s.checkWay(arena, root, rel, false);
+        try s.checkWay(arena, root, rel, null);
         const abs = try std.fs.path.join(arena, &.{ root, try native(arena, rel) });
         const st = try Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false });
         if (st.kind != .file) return error.NotAFile;
@@ -1563,14 +1624,18 @@ pub const Store = struct {
     /// name beside its place, then renamed into it. So its own name never
     /// has half of it, and what stood there stays as it was when the write
     /// fails (a full disk); the other file goes then. The file is a new
-    /// one: it has the mode of the one it replaces, with the snapshot's
-    /// executable bit, and nothing else of it (no extended attributes, no
-    /// ACL of its own, no second name). Nothing there is touched before the
-    /// copy is whole; `begun`: something was, and the file did not get there.
-    fn writeBack(s: *Store, arena: std.mem.Allocator, root: []const u8, f: File, begun: *bool) !void {
+    /// one. It has the permission bits the snapshot has for it, from its
+    /// first byte on, so it is never open to more than it was; where the
+    /// snapshot has none (an older one), those of the file it replaces with
+    /// the snapshot's executable bit. Nothing else of that file is kept (no
+    /// extended attributes, no ACL of its own, no second name). The folders
+    /// made on its way get their modes from `back`. Nothing there is touched
+    /// before the copy is whole; `begun`: something was, and the file did
+    /// not get there.
+    fn writeBack(s: *Store, arena: std.mem.Allocator, root: []const u8, f: File, begun: *bool, back: *Back) !void {
         var in = Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, f.sha), .{}) catch |e| return if (e == error.FileNotFound) error.NotKept else e;
         defer in.close(s.io);
-        try s.checkWay(arena, root, f.path, true);
+        try s.checkWay(arena, root, f.path, back);
         const abs = try std.fs.path.join(arena, &.{ root, try native(arena, f.path) });
         // a link where the file was is replaced by the file; a folder there
         // only when no file is in it
@@ -1579,11 +1644,11 @@ pub const Store = struct {
             .file, .sym_link, .directory => {},
             else => return error.NotAFile,
         };
-        const had: ?std.posix.mode_t = if (has_exec) if (there) |st| if (st.kind == .file) st.permissions.toMode() & 0o777 else null else null else null;
+        const had: ?Bits = if (there) |st| if (st.kind == .file) bitsOf(st) else null else null;
         var rnd: [8]u8 = undefined;
         s.io.random(&rnd);
         const tmp = try std.fmt.allocPrint(arena, "{s}{c}" ++ beside_prefix ++ "{s}", .{ std.fs.path.dirname(abs).?, std.fs.path.sep, &std.fmt.bytesToHex(rnd, .lower) });
-        var out = try Io.Dir.cwd().createFile(s.io, tmp, .{ .exclusive = true, .permissions = if (has_exec) if (had) |m| .fromMode(m) else .default_file else .default_file });
+        var out = try Io.Dir.cwd().createFile(s.io, tmp, .{ .exclusive = true, .permissions = if (has_exec) if (f.mode orelse had) |m| .fromMode(m) else .default_file else .default_file });
         var whole = false;
         defer if (!whole) Io.Dir.cwd().deleteFile(s.io, tmp) catch {};
         {
@@ -1595,9 +1660,12 @@ pub const Store = struct {
                 try s.write_out(s.io, out, buf[0..got]);
             }
             if (has_exec) {
-                const mode = (try out.stat(s.io)).permissions.toMode() & 0o777;
-                const base = had orelse mode;
-                const want = if (f.exec) base | ((base & 0o444) >> 2) else base & ~@as(std.posix.mode_t, 0o111);
+                // (the process's mask may have taken bits from it)
+                const mode = bitsOf(try out.stat(s.io)).?;
+                const want = f.mode orelse blk: {
+                    const base = had orelse mode;
+                    break :blk if (f.exec) base | ((base & 0o444) >> 2) else base & ~@as(Bits, 0o111);
+                };
                 if (want != mode) try out.setPermissions(s.io, .fromMode(want));
             }
         }
@@ -1617,17 +1685,59 @@ pub const Store = struct {
         whole = true;
     }
 
+    /// What goes back from one snapshot: its folders' modes (`Snap.modes`),
+    /// for those that are made again, and of those the ones harness could
+    /// not write in with the mode they had: they get it when all is written
+    /// (`seal`).
+    const Back = struct {
+        modes: Modes = .empty,
+        /// (`path`: where it is)
+        late: std.ArrayList(Folder) = .empty,
+    };
+
+    /// Makes the folder `abs`, which is not there; with `mode`, the
+    /// permission bits it had, never open to more.
+    fn makeFolder(s: *Store, arena: std.mem.Allocator, back: *Back, abs: []const u8, mode: ?Bits) !void {
+        if (has_exec) if (mode) |m| {
+            // harness has to write in it: what it adds for that is its owner's
+            // alone, and goes again in `seal`
+            const open = m | 0o300;
+            try Io.Dir.cwd().createDir(s.io, abs, .fromMode(open));
+            // (the process's mask may have taken bits from it)
+            try Io.Dir.cwd().setFilePermissions(s.io, abs, .fromMode(open), .{});
+            if (open != m) try back.late.append(arena, .{ .path = abs, .mode = m });
+            return;
+        };
+        try Io.Dir.cwd().createDir(s.io, abs, .default_dir);
+    }
+
+    /// The folders made with more than they had (`makeFolder`) get their
+    /// own mode, the innermost first.
+    fn seal(s: *Store, back: *Back) void {
+        if (has_exec) {
+            var i = back.late.items.len;
+            while (i > 0) : (i -= 1) {
+                const d = back.late.items[i - 1];
+                Io.Dir.cwd().setFilePermissions(s.io, d.path, .fromMode(d.mode), .{}) catch {};
+            }
+        }
+        back.late.clearRetainingCapacity();
+    }
+
     /// Makes the folder `name`, at `root`, again where it is gone, with
-    /// those over it; never through a symbolic link in the workspace.
-    fn makeRoot(s: *Store, arena: std.mem.Allocator, name: []const u8, root: []const u8) !void {
+    /// those over it and the mode `back` has for it; never through a
+    /// symbolic link in the workspace.
+    fn makeRoot(s: *Store, arena: std.mem.Allocator, name: []const u8, root: []const u8, back: *Back) !void {
         if (!isGone(s.io, root)) return;
         // (the workspace itself, and an environment's home, are harness's)
         if (depth(name) > 1 and !std.mem.startsWith(u8, name, "env:")) {
             var top = root;
             for (0..depth(name)) |_| top = std.fs.path.dirname(top) orelse return error.NotAFolder;
-            try s.checkWay(arena, top, name, true);
-        }
-        try Io.Dir.cwd().createDirPath(s.io, root);
+            // (those over it are no folders of the snapshot's)
+            var over: Back = .{};
+            try s.checkWay(arena, top, name, &over);
+        } else if (std.fs.path.dirname(root)) |up| try Io.Dir.cwd().createDirPath(s.io, up);
+        try s.makeFolder(arena, back, root, back.modes.get(""));
     }
 
     /// What is said of a folder `makeRoot` couldn't make.
@@ -1640,19 +1750,27 @@ pub const Store = struct {
     }
 
     /// Every folder from `root` to `rel`'s must be a folder, never a
-    /// symbolic link; with `make`, those missing are made.
-    fn checkWay(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8, make: bool) !void {
+    /// symbolic link; with `back`, those missing are made, each with the
+    /// mode it has for it.
+    fn checkWay(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8, back: ?*Back) !void {
         const parent = std.fs.path.dirnamePosix(rel) orelse return;
-        var at: []const u8 = root;
-        var parts = std.mem.splitScalar(u8, parent, '/');
-        while (parts.next()) |part| {
-            at = try std.fs.path.join(arena, &.{ at, part });
+        var from: usize = 0;
+        var missing = false;
+        while (from <= parent.len) {
+            const end = std.mem.indexOfScalarPos(u8, parent, from, '/') orelse parent.len;
+            const at = try std.fs.path.join(arena, &.{ root, try native(arena, parent[0..end]) });
+            from = end + 1;
+            // (the rest is not there either)
+            if (missing) {
+                try s.makeFolder(arena, back.?, at, back.?.modes.get(parent[0..end]));
+                continue;
+            }
             const st = Io.Dir.cwd().statFile(s.io, at, .{ .follow_symlinks = false }) catch |e| switch (e) {
                 error.FileNotFound => {
-                    if (!make) return e;
-                    // the rest is not there either: made as folders
-                    try Io.Dir.cwd().createDirPath(s.io, try std.fs.path.join(arena, &.{ root, try native(arena, parent) }));
-                    return;
+                    const b = back orelse return e;
+                    try s.makeFolder(arena, b, at, b.modes.get(parent[0..end]));
+                    missing = true;
+                    continue;
                 },
                 else => return e,
             };
@@ -1666,8 +1784,11 @@ pub const Store = struct {
         skipped: std.ArrayList(Skipped) = .empty,
         refused: ?[]const u8 = null,
         missing: bool = false,
+        /// The folders gone into, and the folder's own mode.
+        folders: std.ArrayList(Folder) = .empty,
+        mode: ?Bits = null,
     };
-    const FoundFile = struct { path: []const u8, size: u64, mtime: i128, exec: bool };
+    const FoundFile = struct { path: []const u8, size: u64, mtime: i128, exec: bool, mode: ?Bits };
 
     /// The files a snapshot of `src` keeps, and those it names as skipped;
     /// links are never followed.
@@ -1681,6 +1802,7 @@ pub const Store = struct {
             else => return e,
         };
         defer root.close(s.io);
+        if (root.stat(s.io)) |st| found.mode = bitsOf(st) else |_| {}
         var w = try root.walkSelectively(arena);
         defer w.deinit();
         var total: u64 = 0;
@@ -1698,7 +1820,11 @@ pub const Store = struct {
                         try found.skipped.append(arena, .{ .path = rel, .why = "git" });
                     } else if (try skippedBy(arena, src, rel, entry.basename)) {
                         try found.skipped.append(arena, .{ .path = rel, .why = "skip" });
-                    } else w.enter(s.io, entry) catch try found.skipped.append(arena, .{ .path = rel, .why = "unreadable" });
+                    } else if (w.enter(s.io, entry)) |_| {
+                        if (has_exec) if (entry.dir.statFile(s.io, entry.basename, .{ .follow_symlinks = false })) |st| {
+                            if (st.kind == .directory) try found.folders.append(arena, .{ .path = rel, .mode = bitsOf(st).? });
+                        } else |_| {};
+                    } else |_| try found.skipped.append(arena, .{ .path = rel, .why = "unreadable" });
                 },
                 .sym_link => try found.skipped.append(arena, .{ .path = rel, .why = "link" }),
                 .file => {
@@ -1714,7 +1840,7 @@ pub const Store = struct {
                     }
                     total += st.size;
                     const exec = if (has_exec) st.permissions.toMode() & 0o111 != 0 else false;
-                    try found.files.append(arena, .{ .path = rel, .size = st.size, .mtime = st.mtime.nanoseconds, .exec = exec });
+                    try found.files.append(arena, .{ .path = rel, .size = st.size, .mtime = st.mtime.nanoseconds, .exec = exec, .mode = bitsOf(st) });
                     if (found.files.items.len > s.max_files) {
                         found.refused = try std.fmt.allocPrint(arena, "over {d} files", .{s.max_files});
                         return found;
@@ -1734,7 +1860,7 @@ pub const Store = struct {
 /// A file as it is now: absent, a file, or something else.
 const Now = union(enum) {
     absent,
-    file: struct { sha: [64]u8, exec: bool },
+    file: struct { sha: [64]u8, exec: bool, mode: ?Bits = null },
     other,
 };
 
@@ -1806,7 +1932,7 @@ fn keptFiles(kept: []const Stays) usize {
 fn sameAs(now: Now, entry: ?File) bool {
     const e = entry orelse return now == .absent;
     return switch (now) {
-        .file => |x| std.mem.eql(u8, &x.sha, &e.sha) and x.exec == e.exec,
+        .file => |x| std.mem.eql(u8, &x.sha, &e.sha) and sameBits(x.mode, x.exec, e.mode, e.exec),
         .absent, .other => false,
     };
 }
@@ -1815,7 +1941,7 @@ fn sameAs(now: Now, entry: ?File) bool {
 fn sameFile(x: ?File, y: ?File) bool {
     const a = x orelse return y == null;
     const b = y orelse return false;
-    return std.mem.eql(u8, &a.sha, &b.sha) and a.exec == b.exec;
+    return std.mem.eql(u8, &a.sha, &b.sha) and sameBits(a.mode, a.exec, b.mode, b.exec);
 }
 
 /// The group a changed path undoes with: the database file a side file
@@ -1888,7 +2014,7 @@ fn changesBetween(arena: std.mem.Allocator, before: ?u64, old: []const File, now
     for (now) |f| {
         try is.put(arena, f.path, {});
         if (was.get(f.path)) |o| {
-            if (!std.mem.eql(u8, &o.sha, &f.sha) or o.exec != f.exec) try changed.append(arena, f.path);
+            if (!std.mem.eql(u8, &o.sha, &f.sha) or !sameBits(o.mode, o.exec, f.mode, f.exec)) try changed.append(arena, f.path);
         } else try added.append(arena, f.path);
     }
     for (old) |f| if (!is.contains(f.path)) try removed.append(arena, f.path);
@@ -1938,6 +2064,7 @@ fn writeHeader(out: *std.ArrayList(u8), arena: std.mem.Allocator, h: Header) !vo
     if (h.parent > 0) try out.print(arena, ",\"parent\":{d}", .{h.parent});
     try out.print(arena, ",\"when\":\"{s}\",\"files\":{d},\"changed\":{d},\"bytes\":{d}", .{ @tagName(h.when), h.files, h.changed, h.bytes });
     if (h.place) |x| try out.print(arena, ",\"place\":\"{s}\"", .{@tagName(x)});
+    if (h.mode) |m| try out.print(arena, ",\"mode\":\"{o}\"", .{m});
     try out.appendSlice(arena, "}\n");
 }
 
@@ -1964,6 +2091,7 @@ fn parseHeader(arena: std.mem.Allocator, line: []const u8) !Header {
         .changed = @intCast(num(jv.get(v, "changed"))),
         .bytes = num(jv.get(v, "bytes")),
         .place = std.meta.stringToEnum(Place, jv.str(jv.get(v, "place")) orelse ""),
+        .mode = if (jv.str(jv.get(v, "mode"))) |m| if (std.fmt.parseInt(Bits, m, 8)) |x| x & 0o777 else |_| null else null,
     };
 }
 
@@ -2246,21 +2374,40 @@ test "a_snapshot_keeps_each_content_once_and_unchanged_files_are_not_stored_agai
     try t.expectEqual(.hand, infos[0].when);
     try t.expectEqual(3, infos[0].files);
     try t.expectEqual(2, infos[1].id);
-    // a line a file: sha256, size, exec, mtime, path
+    // a line a file: sha256, size, exec, mtime, path and, where the system
+    // has them, its permission bits; a line a folder that was gone into
     var lines = std.mem.splitScalar(u8, try f.snapText("src", 1), '\n');
-    try t.expect(std.mem.startsWith(u8, lines.next().?, "{\"folder\":\"src\""));
+    const head = lines.next().?;
+    try t.expect(std.mem.startsWith(u8, head, "{\"folder\":\"src\""));
+    if (posix) try expectHas(head, try std.fmt.allocPrint(a, ",\"mode\":\"{o}\"}}", .{try modeOf(&f, "")}));
     var paths: std.ArrayList([]const u8) = .empty;
+    var gone_into: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0) continue;
         var parts = std.mem.splitScalar(u8, line, '\t');
-        try t.expectEqual(64, parts.next().?.len);
+        const first = parts.next().?;
+        if (std.mem.eql(u8, first, "-")) {
+            if (!posix) return error.TestUnexpectedResult;
+            try t.expectEqualStrings(try std.fmt.allocPrint(a, "dir {o}", .{try modeOf(&f, "b")}), parts.next().?);
+            try t.expectEqualStrings("b/", parts.rest());
+            gone_into += 1;
+            continue;
+        }
+        try t.expectEqual(64, first.len);
         _ = try std.fmt.parseInt(u64, parts.next().?, 10);
         const exec = parts.next().?;
         _ = try std.fmt.parseInt(i128, parts.next().?, 10);
         const path = parts.next().?;
         try paths.append(a, path);
-        if (posix) try t.expectEqualStrings(if (std.mem.eql(u8, path, "d.sh")) "x" else "-", exec);
+        if (posix) {
+            try t.expectEqualStrings(if (std.mem.eql(u8, path, "d.sh")) "x" else "-", exec);
+            try t.expectEqualStrings(try std.fmt.allocPrint(a, "{o}", .{try modeOf(&f, path)}), parts.next().?);
+        }
+        try t.expect(parts.next() == null);
     }
+    try t.expectEqual(@as(usize, if (posix) 1 else 0), gone_into);
+    // (a folder's line is no skipped file's)
+    try t.expectEqual(0, (try f.store.load(a, try f.store.folderDir(a, "src"), 1)).skipped.len);
     try expectNames(&.{ "a.txt", "b/c.txt", "d.sh" }, paths.items);
     try expectHas(try f.logText(), "\"kind\":\"files\",\"event\":\"snapshot\",\"folder\":\"src\",\"id\":1,\"when\":\"hand\",\"label\":\"first\",\"files\":3,\"changed\":3");
 }
@@ -3026,6 +3173,133 @@ test "a_file_that_can_t_be_written_whole_stays_as_it_was_and_the_next_undo_puts_
     try expectNames(&.{ "big2", "plan.md" }, again.written);
     try t.expectEqualStrings(two, try f.get("big2"));
     try t.expectEqualStrings("the plan, as it was before the run", try f.get("plan.md"));
+}
+
+/// The permission bits of `sub` in `src`.
+fn modeOf(f: *Fx, sub: []const u8) !std.posix.mode_t {
+    const st = try f.tmp.dir.statFile(t.io, try std.fs.path.join(f.arena.allocator(), &.{ "src", sub }), .{ .follow_symlinks = false });
+    return st.permissions.toMode() & 0o777;
+}
+
+fn setMode(f: *Fx, sub: []const u8, mode: std.posix.mode_t) !void {
+    try f.tmp.dir.setFilePermissions(t.io, try std.fs.path.join(f.arena.allocator(), &.{ "src", sub }), .fromMode(mode), .{});
+}
+
+/// What a file that is being put back lets group and others do, while it
+/// is written: all the bits seen, in `seen`.
+const Watched = struct {
+    var seen: std.posix.mode_t = 0;
+
+    fn write(io: Io, out: Io.File, bytes: []const u8) anyerror!void {
+        seen |= (try out.stat(io)).permissions.toMode() & 0o077;
+        try out.writeStreamingAll(io, bytes);
+    }
+};
+
+test "undo_and_restore_put_back_the_permission_bits_a_file_and_a_folder_had" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const Was = struct { []const u8, std.posix.mode_t };
+    const files = [_]Was{ .{ "key.pem", 0o600 }, .{ "readonly.txt", 0o444 }, .{ "tool", 0o700 }, .{ "secret", 0o600 }, .{ "private/deep/note.md", 0o640 }, .{ "shared.md", 0o664 } };
+    const dirs = [_]Was{ .{ "private", 0o700 }, .{ "private/deep", 0o750 } };
+    for (files) |x| try f.put(x[0], x[0]);
+    for (files) |x| try setMode(&f, x[0], x[1]);
+    for (dirs) |x| try setMode(&f, x[0], x[1]);
+    try setMode(&f, "", 0o750);
+    const before = try runSnap(&f, .before, 41, 0);
+    // the run removes them, and lets everyone read `secret`
+    const away = struct {
+        fn all(fx: *Fx) !void {
+            for ([_][]const u8{ "key.pem", "readonly.txt", "tool", "shared.md" }) |name| try fx.tmp.dir.deleteFile(t.io, try std.fs.path.join(fx.arena.allocator(), &.{ "src", name }));
+            try fx.tmp.dir.deleteTree(t.io, "src/private");
+            try setMode(fx, "secret", 0o644);
+        }
+    };
+    try away.all(&f);
+    _ = try runSnap(&f, .after, 41, 0);
+    const same = struct {
+        fn all(fx: *Fx, fs: []const Was, ds: []const Was) !void {
+            for (fs) |x| {
+                try t.expectEqual(x[1], try modeOf(fx, x[0]));
+                try t.expectEqualStrings(x[0], try fx.get(x[0]));
+            }
+            for (ds) |x| try t.expectEqual(x[1], try modeOf(fx, x[0]));
+        }
+    };
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{ "src/key.pem", "src/private/deep/note.md", "src/readonly.txt", "src/secret", "src/shared.md", "src/tool" }, u.undone);
+    try t.expectEqual(0, u.failed.len);
+    try same.all(&f, &files, &dirs);
+    // again as before the run: nothing more to undo
+    const none = try f.store.undo(a, 41, f.root, null);
+    try t.expectEqual(files.len, none.already);
+    // a restore the same, and its way back gives the modes of before it
+    try away.all(&f);
+    try setMode(&f, "secret", 0o640);
+    const r = try f.store.restore(a, f.source(), before.id, .{});
+    try expectNames(&.{ "key.pem", "private/deep/note.md", "readonly.txt", "secret", "shared.md", "tool" }, r.written);
+    try same.all(&f, &files, &dirs);
+    _ = try f.store.restore(a, f.source(), r.before_id, .{});
+    try t.expectEqual(0o640, try modeOf(&f, "secret"));
+    try t.expect(f.gone("src/key.pem"));
+    // the folder itself, made again
+    try f.tmp.dir.deleteTree(t.io, "src");
+    _ = try f.store.restore(a, f.source(), before.id, .{});
+    try t.expectEqual(0o750, try modeOf(&f, ""));
+    try same.all(&f, &files, &dirs);
+    // no file that only its owner could read is open to others while it is
+    // written, nor is one in a folder that was the owner's alone
+    for ([_][]const u8{ "shared.md", "readonly.txt" }) |name| try f.tmp.dir.deleteFile(t.io, try std.fs.path.join(a, &.{ "src", name }));
+    _ = try f.store.take(a, f.source(), .{ .when = .hand });
+    try setMode(&f, "private/deep", 0o700);
+    try setMode(&f, "private/deep/note.md", 0o600);
+    const narrow = try f.store.take(a, f.source(), .{ .when = .hand });
+    for ([_][]const u8{ "key.pem", "tool", "secret" }) |name| try f.tmp.dir.deleteFile(t.io, try std.fs.path.join(a, &.{ "src", name }));
+    try f.tmp.dir.deleteTree(t.io, "src/private");
+    f.store.write_out = Watched.write;
+    Watched.seen = 0;
+    const w = try f.store.restore(a, f.source(), narrow.id, .{});
+    try t.expectEqual(4, w.written.len);
+    try t.expectEqual(0, Watched.seen);
+}
+
+test "a_snapshot_of_before_modes_were_kept_puts_the_executable_bit_back_as_it_did" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("run.sh", "#!/bin/sh\n");
+    try f.put("d/plain.md", "plain");
+    try setMode(&f, "run.sh", 0o700);
+    const before = try runSnap(&f, .before, 41, 0);
+    // as harness 0.5.1 wrote it: no mode behind the path, no line for a folder
+    const key = folderKey("src");
+    const at = try std.fmt.allocPrint(a, "store/folders/{s}/{d}", .{ &key, before.id });
+    var old: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, try f.snapText("src", before.id), '\n');
+    try old.appendSlice(a, lines.next().?);
+    try old.append(a, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0 or std.mem.startsWith(u8, line, "-\t")) continue;
+        try t.expectEqual(5, std.mem.count(u8, line, "\t"));
+        try old.appendSlice(a, line[0..std.mem.lastIndexOfScalar(u8, line, '\t').?]);
+        try old.append(a, '\n');
+    }
+    try t.expect(std.mem.indexOf(u8, old.items, "\tx\t") != null);
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = at, .data = old.items });
+    try f.tmp.dir.deleteFile(t.io, "src/run.sh");
+    try f.tmp.dir.deleteTree(t.io, "src/d");
+    _ = try runSnap(&f, .after, 41, 0);
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{ "src/d/plain.md", "src/run.sh" }, u.undone);
+    try t.expect(try isExec(&f, "run.sh"));
+    try t.expect(!try isExec(&f, "d/plain.md"));
+    // and it is as before the run by that snapshot's lights
+    try t.expectEqual(2, (try f.store.undo(a, 41, f.root, null)).already);
 }
 
 /// Where the store keeps the text `data`.

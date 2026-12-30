@@ -102,7 +102,7 @@ FOLDER ID` puts the folder back (the last word is the id, so a folder's
 name may have spaces: `/restore my notes 3`): refused while a run is going, it takes a
 snapshot first, writes back each file that differs (whole beside its
 place, then moved into it; never
-through a symbolic link), deletes files the snapshot doesn't have (those
+through a symbolic link, with the permission bits it had then), deletes files the snapshot doesn't have (those
 it had left out stay, also what lies in a folder `skip` named then and
 doesn't now: "2 files the snapshot had left out stay."), and says what it wrote and deleted and the id that
 undoes it (one that changed nothing names none). A folder that is gone is made
@@ -158,14 +158,20 @@ A background job takes no snapshots, so `/undo` has nothing for it.
 
 Undo undoes that run's changes file by file, from its "before" and
 "after" snapshots (a helper's changes are its run's): a file as the run
-left it gets its old content and executable bit back, one the run made is
+left it gets its old content and permission bits back, one the run made is
 removed, one it removed is made again. A file changed since the run (by
 you, a program or a later run) is left as it is and named ("notes/a.md
 changed since; left as it is"). A database file goes with its `-wal`,
 `-shm` and `-journal` files: they are put back together, or all left when
 any of them changed since. Before it writes, Undo takes a snapshot of each
 folder it writes in, so `/restore FOLDER ID` takes the undo back; the
-reply names it. A folder the run removed is made again. Files snapshots don't keep (`skip` matches, `.git`,
+reply names it. A folder the run removed is made again.
+A file comes back with the permission bits it had (a key that only you could
+read is yours alone again, from its first byte on; a read-only file is
+read-only), and so does a folder that is made again; a file whose bits alone
+changed counts as changed. On Windows, and from a snapshot taken before 0.5.2,
+it is the executable bit alone. A folder that is there keeps the bits it has
+now. Files snapshots don't keep (`skip` matches, `.git`,
 symbolic links, files over 100 MiB) are not undone, also when that came after
 the run ("Left as it is: notes/cache/ (left out by skip now)."), and nothing is
 written through a symbolic link. A link the run put in a file's place is named
