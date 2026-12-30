@@ -103,6 +103,7 @@ const alerts_mod = @import("alerts.zig");
 const mail_mod = @import("mail.zig");
 const outside_mod = @import("outside.zig");
 const url_parse = @import("url.zig");
+const errwords = @import("errwords.zig");
 const diary_mod = @import("diary.zig");
 const warmcar = @import("warmcar.zig");
 const lists_mod = @import("lists.zig");
@@ -9088,11 +9089,11 @@ pub const Core = struct {
         const a = box.arena.allocator();
         const done = c.researchNow(a, box.question, .{ .conv = box.conv, .stop = &box.flag, .hard_stop = &box.hard, .progress = .{ .ctx = box, .say = ResearchJob.progress }, .by = @tagName(box.by), .mcp_tools = box.mcp_tools }) catch |e| {
             c.log.write(.chat, c.convPrivate(box.conv), .{ .event = "research failed", .conversation = box.conv, .err = @errorName(e) }) catch {};
-            return c.sayIn(box.conv, std.fmt.allocPrint(a, "Research ended without a report: {s}.", .{@errorName(e)}) catch "Research ended without a report.");
+            return c.sayIn(box.conv, std.fmt.allocPrint(a, "Research ended without a report: {s}.", .{errwords.say(a, @errorName(e)) catch "not enough memory"}) catch "Research ended without a report.");
         };
         // a report that couldn't be written isn't lost: it comes here whole
         const tail = if (done.write_error) |e|
-            std.fmt.allocPrint(a, "The report could not be written to {s}/research ({s}); here it is:\n\n{s}", .{ c.docsSettings().dir, @errorName(e), done.outcome.report_md }) catch "The report could not be written."
+            std.fmt.allocPrint(a, "The report could not be written to {s}/research ({s}); here it is:\n\n{s}", .{ c.docsSettings().dir, errwords.say(a, @errorName(e)) catch "not enough memory", done.outcome.report_md }) catch "The report could not be written."
         else
             std.fmt.allocPrint(a, "Report: {s}", .{done.rel}) catch done.rel;
         c.sayIn(box.conv, std.fmt.allocPrint(a, "{s}\n\n{s}", .{ done.outcome.summary, tail }) catch tail);

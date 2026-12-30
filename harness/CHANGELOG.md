@@ -277,12 +277,17 @@ under `harness-vVERSION`.
   now, and so does the Log.
 - `/undo` and `/restore` wait for an app's command as for a run ("Not now: a
   run is going."). They went ahead while it was writing in the folder.
-- The Log has no error by the name the program has for it. "Not delivered ·
-  why: TelegramRefused" is "why: it answers with an error", "RateLimited" is
-  "it asked to wait", as under the answer on the desk; another one is in
-  its own words ("connection refused"). The log's lines of a message that
-  did not get through are written in those words now, and so is what the
-  agent is told of it.
+- Where a line of the Log says why, how a model call failed or how a run
+  ended, an error is in words, no longer by the name the program has for it:
+  "Not delivered · why: TelegramRefused" is "why: it answers with an error",
+  as under the answer on the desk, "failed: RateLimited" is "failed: asked to
+  wait". One without words of its own is "it failed", with its name at the
+  end of the line ("error name: ..."). `harness log runs` and `log session`
+  say the same. A sentence that was written with such a name in it stays as
+  it is. The log's lines of a message that did not get through are written in
+  words now, and so is what the agent is told of it.
+- A failed model call is told in words: "Model call failed: the provider
+  answers with an error (...)", not "Model call failed: Upstream ...".
 - The line under an answer its channel didn't take says when harness sends
   it again: "The answer is not delivered to Telegram yet; harness sends it
   again at 14:07." It said "yet." and no more, also for the two hours

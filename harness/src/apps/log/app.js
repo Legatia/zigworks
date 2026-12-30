@@ -96,6 +96,78 @@
   var waited = false;
 
   // between the facts of a line: the dot stays with what follows it when the line wraps
+  // The program's errors in words, by the name it has for them (errwords.zig
+  // has the same table, for harness log).
+  var ERRORS = {
+    AccessDenied: "not allowed",
+    AddressInUse: "the port is in use",
+    AlreadyRunning: "harness runs already",
+    AuthRequired: "it asks for a sign-in",
+    BadReply: "its answer could not be read",
+    BadResponse: "its answer could not be read",
+    BadUrl: "its address is not valid",
+    BudgetSpent: "the budget is used up",
+    CantBeRead: "it can't be read",
+    CertificateRejected: "the server's certificate was not accepted",
+    ConnectFailed: "no connection could be opened",
+    ConnectionClosed: "the connection was closed",
+    ConnectionRefused: "connection refused",
+    ConnectionResetByPeer: "the connection was closed",
+    ConnectionTimedOut: "no answer in time",
+    DiskQuota: "the disk is full",
+    FileBusy: "the file is in use",
+    FileNotFound: "the file is not there",
+    FileTooBig: "too large",
+    HostUnreachable: "no connection could be opened",
+    IMessageNoEdits: "a sent message can't be changed there",
+    IMessageNoFiles: "no files can be sent there",
+    IMessageNoPins: "nothing can be pinned there",
+    InputOutput: "the disk answers with an error",
+    KeyRefused: "the key was refused",
+    LinkOnTheWay: "a symbolic link on the way",
+    MayNotControlMessages: "Messages doesn't let harness send",
+    MessageGone: "the message is gone",
+    MessagesRefused: "Messages didn't take it",
+    NameServerFailure: "the server's address was not found",
+    NetworkDown: "no connection could be opened",
+    NetworkUnreachable: "no connection could be opened",
+    NoChannel: "nothing to send it through",
+    NoFiles: "no files can be sent there",
+    NoKey: "no key is stored",
+    NoSpaceLeft: "the disk is full",
+    NoUrl: "no address is set",
+    NotPaired: "not paired yet",
+    OutOfMemory: "not enough memory",
+    OutsideWindow: "past WhatsApp's 24 hours",
+    PermissionDenied: "not allowed",
+    RateLimited: "asked to wait",
+    ReadOnlyFileSystem: "the disk is read-only",
+    Refused: "refused",
+    Rejected: "the request was refused",
+    SearchFailed: "the search failed",
+    SearchRateLimited: "the search asked to wait",
+    ServerExited: "the server ended",
+    ServerNotRunning: "the server isn't running",
+    SpeechOnly: "the provider is for speech only",
+    Stopped: "stopped",
+    StreamTooLong: "too large",
+    SystemResources: "not enough memory",
+    TelegramOff: "Telegram is off",
+    TelegramRefused: "Telegram answers with an error",
+    TimeUp: "its time was up",
+    TimedOut: "no answer in time",
+    Timeout: "no answer in time",
+    TlsFailed: "no secure connection could be opened",
+    TooBig: "too large",
+    TooLarge: "too large",
+    UnknownHostName: "the server's address was not found",
+    Upstream: "the provider answers with an error",
+    WhatsAppNoEdits: "a sent message can't be changed there",
+    WhatsAppNoFiles: "no files can be sent there",
+    WhatsAppNoPins: "nothing can be pinned there",
+    WhatsAppRefused: "WhatsApp answers with an error",
+    WorkerExited: "the worker ended",
+  };
   // Why a message did not get through, by the error's name in a log of
   // before 0.5.2: the desk's words for it. Names that other work has too (a
   // model's answer, a voice note) mean this of a message alone (UNSENT).
@@ -105,6 +177,24 @@
   });
   var WHY_UNSENT = { BadReply: WHY.TelegramRefused, BadResponse: WHY.TelegramRefused, TooLarge: WHY.TelegramRefused, RateLimited: "it asked to wait" };
   var UNSENT = /\bnot (delivered|sent|told|edited|posted|pinned)\b/;
+  // a field that says why with an error's name alone: a word with a capital
+  var NAMED = /^[A-Z][A-Za-z0-9]+$/;
+  // An error's name in words; `unsent`: of a message that did not get
+  // through. "": it has none.
+  function errorWords(name, unsent) {
+    return (WHY.hasOwnProperty(name) && WHY[name]) || (unsent && WHY_UNSENT.hasOwnProperty(name) && WHY_UNSENT[name]) || (ERRORS.hasOwnProperty(name) && ERRORS[name]) || "";
+  }
+  // How a run ended, as errwords.say has it: a sentence as it is, an error's
+  // name in words, also in the middle of an older log's failed model call.
+  function endWords(s) {
+    if (typeof s !== "string") return s;
+    if (NAMED.test(s)) return errorWords(s, false) || "it failed (error name: " + s + ")";
+    var m = /^(Model call failed[^:]*): ([A-Z][A-Za-z0-9]+)(?: ([^]*))?$/.exec(s);
+    if (!m) return s;
+    var more = (m[3] || "").trim();
+    var w = errorWords(m[2], false);
+    return m[1] + (w ? ": " + w : "") + (more ? " (" + more + ")" : "") + (w ? "" : " (error name: " + m[2] + ")");
+  }
   var SEP = " ·\u00a0";
   // the same before a paragraph of its own: folded, its line break is a blank
   var BELOW = "\n·\u00a0";
@@ -530,6 +620,8 @@
     var event = String((l.kind === "job" && l.event == null ? l.state : l.event) || "");
     var id = l.kind + " " + event;
     var left = {};
+    // an error that has no words, by its name in the program
+    var unnamed = "";
     Object.keys(l).forEach(function (k) {
       // (a message's number is the messenger's, of no use to a reader)
       if (!ASIDE[k] && l[k] != null && l[k] !== "" && !(k === "message" && typeof l[k] === "number")) left[k] = l[k];
@@ -540,15 +632,18 @@
       if (typeof v === "number" && v > 1e9 && /(^|_)(at|until)$/.test(k)) v = new Date(v * 1000).toISOString();
       // (and some why in a word of the program's, "first_home")
       if (k === "why" && /^[a-z]+(_[a-z]+)+$/.test(v)) v = spaced(v);
-      // (or an error by the name the program has for it, "TelegramRefused":
-      // in the desk's words where it has some, else in its own words apart)
-      if (k === "why" && /^[A-Z][a-z0-9]+([A-Z][a-z0-9]+)+$/.test(v))
-        v =
-          WHY[v] ||
-          ((l.delivered === false || UNSENT.test(event)) && WHY_UNSENT[v]) ||
-          v
-            .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-            .toLowerCase();
+      // (or an error by the name the program has for it: in words; of one
+      // that has none what is known, and its name behind all else)
+      var unsent = l.delivered === false || UNSENT.test(event);
+      if ((k === "why" || k === "err" || k === "write_error") && NAMED.test(v)) {
+        if (!errorWords(v, unsent)) unnamed = v;
+        v = errorWords(v, unsent) || (unsent ? "it was not sent" : "it failed");
+      }
+      // (or behind a file's name: "b.pdf was not delivered (TooLarge)")
+      if (k === "why" && typeof v === "string")
+        v = v.replace(/ was not delivered \(([A-Z][A-Za-z0-9]+)\)$/, function (whole, name) {
+          return " was not delivered (" + (errorWords(name, true) || "it was not sent; error name: " + name) + ")";
+        });
       return v == null ? "" : words(v);
     }
     function take(k) {
@@ -635,7 +730,12 @@
       of = take(left.model != null ? "model" : "provider");
       if (left.provider != null) rest.push(take("provider"));
       if (left.result === "ok") delete left.result;
-      else if (left.result != null) rest.push("failed: " + take("result"));
+      else if (left.result != null) {
+        var failure = take("result");
+        var known = NAMED.test(failure) ? errorWords(failure, false) : failure;
+        if (!known) unnamed = failure;
+        rest.push("failed" + (known ? ": " + known : ""));
+      }
       if (left.detail != null) rest.push(take("detail"));
       if (left.input_tokens != null || left.output_tokens != null) rest.push("tokens: " + (left.input_tokens || 0) + " in, " + (left.output_tokens || 0) + " out");
       delete left.input_tokens;
@@ -703,8 +803,9 @@
       else if (k === "outside" && from) add("outside: " + from, false);
       else if (k === "via" && VIA[left[k]]) add(VIA[left[k]], false);
       else if (l.kind === "inbox" && k === "rest") add("only the first part was delivered", false);
-      else add((k === "is_error" ? "error" : spaced(k)) + ": " + value(k), !!SENTENCE[k]);
+      else add((k === "is_error" ? "error" : k === "err" ? "why" : spaced(k)) + ": " + value(k), !!SENTENCE[k]);
     });
+    if (unnamed) add("error name: " + unnamed, false);
     // (their last full stop may have gone with what came after it)
     [of, own].forEach(function (s) {
       names = names.concat(s.split("\n"), s.replace(/\.\s*$/, "").split("\n"));
@@ -731,10 +832,13 @@
     if (l.event || /^(brief|job|model|recovered)$/.test(l.kind)) of = told(l, add);
     else {
       ["tool", "call", "decision", "why", "name", "arg", "output", "text"].forEach(function (k) {
-        if (l[k] != null && l[k] !== "") add(k === "tool" || k === "text" ? text(l[k]) : k + ": " + text(l[k]), k === "why" || k === "text");
+        if (l[k] == null || l[k] === "") return;
+        // (what a tool of harness's own ends with may be an error's name)
+        var said = k === "output" && l.is_error && NAMED.test(l[k]) ? errorWords(l[k], false) || text(l[k]) : text(l[k]);
+        add(k === "tool" || k === "text" ? said : k + ": " + said, k === "why" || k === "text");
       });
       // a run's last line: its answer, or why it ended without one
-      if (l.ended_by) add("ended: " + (l.ended_by === HARNESS_STOPPED ? "harness stopped." : text(l.ended_by)), true);
+      if (l.ended_by) add("ended: " + (l.ended_by === HARNESS_STOPPED ? "harness stopped." : text(endWords(l.ended_by))), true);
       else if (l.answer != null) add("answered" + (l.answer === "" ? "" : ": " + text(l.answer)), true);
       if (l.cut) add("cut at the model's output limit", false);
       if (l.steps != null) add(l.steps + TIE + (l.steps === 1 ? "step" : "steps"), false);
@@ -1208,7 +1312,7 @@
     // how it ended: "Answered", or the sentence that says why it did not;
     // a run still going says so
     if (r.running && !r.end) m.append(document.createTextNode(SEP), el("span", null, "Running"));
-    if (r.end) m.append(document.createTextNode(SEP), say(el("span", endedBadly(r.end) ? "bad" : null), r.end === "answered" ? "Answered" : text(r.end)));
+    if (r.end) m.append(document.createTextNode(SEP), say(el("span", endedBadly(r.end) ? "bad" : null), r.end === "answered" ? "Answered" : text(endWords(r.end))));
     return m;
   }
 

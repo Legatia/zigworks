@@ -3690,7 +3690,22 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'config', event: 'signed in', server: 'mail', via: 'chat' }, 'Signed in: mail · via: chat | Config'],
     [{ kind: 'inbox', event: 'open', item: 4, title: { bytes: 44 } }, 'Item 4 opened: Private, 44 bytes | Inbox'],
     [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', model: 'glm-5.2', result: 'ok', input_tokens: 51, output_tokens: 2, cache_read: 0, stop_reason: 'end_turn' }, 'Model call: glm-5.2 · venice · tokens: 51 in, 2 out · stop reason: end_turn | Model · Run 19 · task quotes'],
-    [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', result: 'NoUrl', detail: 'no url is set' }, 'Model call: venice · failed: NoUrl · no url is set | Model · Run 19 · task quotes'],
+    [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', result: 'NoUrl', detail: 'no url is set' }, 'Model call: venice · failed: no address is set · no url is set | Model · Run 19 · task quotes'],
+    // an error by the name the program has for it is said in words, wherever
+    // it stands; one without any says what is known, and has its name at the end
+    [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', result: 'RateLimited' }, 'Model call: venice · failed: asked to wait | Model · Run 19 · task quotes'],
+    [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', result: 'NoSuchThing', detail: 'x' }, 'Model call: venice · failed · x · error name: NoSuchThing | Model · Run 19 · task quotes'],
+    [{ kind: 'chat', event: 'research failed', err: 'ConnectFailed' }, 'Research failed · why: no connection could be opened | Chat'],
+    [{ kind: 'chat', event: 'research done', stopped: 'no', report: 'r.md', write_error: 'NoSpaceLeft' }, 'Research done · stopped: no · report: r.md · write error: the disk is full | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'Timeout' }, "Not delivered · why: no answer in time | Chat"],
+    [{ kind: 'chat', event: 'not delivered', why: 'IMessageNoFiles' }, 'Not delivered · why: no files can be sent there | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'Unexpected' }, 'Not delivered · why: it was not sent · error name: Unexpected | Chat'],
+    [{ kind: 'files', event: 'prune failed', why: 'NoSuchThing', folder: 'notes' }, 'Prune failed · why: it failed · folder: notes · error name: NoSuchThing | Files'],
+    [{ kind: 'turn', rid: 260, run: 'chat', steps: 1, ended_by: 'Model call failed: Upstream no route' }, 'ended: Model call failed: the provider answers with an error (no route) · 1 step | Turn · Run 260 · chat'],
+    [{ kind: 'turn', rid: 260, run: 'chat', steps: 1, ended_by: 'NoSuchThing' }, 'ended: it failed (error name: NoSuchThing) · 1 step | Turn · Run 260 · chat'],
+    [{ kind: 'tool', rid: 260, run: 'live', tool: 'desk_live', is_error: true, output: 'ConnectionClosed' }, 'desk_live · output: the connection was closed | Tool · Run 260 · live'],
+    // (a program's own output, and a person's word, are as they are)
+    [{ kind: 'tool', rid: 260, run: 'chat', tool: 'shell', output: 'ConnectionClosed' }, 'shell · output: ConnectionClosed | Tool · Run 260 · chat'],
     [{ kind: 'send', rid: 19, run: 'task quotes', event: 'refused', text: 'All is well.', bytes: 12, to: 'main', final: true, why: 'no answer in time' }, 'Not sent: All is well · why: no answer in time | Send · Run 19 · task quotes'],
     // (what stood in front of a message; its text keeps its own direction)
     [{ kind: 'send', rid: 19, run: 'task quotes', event: 'sent', tag: '[quotes]', text: 'All is well.', bytes: 12, to: 'main', final: true }, 'Sent: [quotes] All is well. | Send · Run 19 · task quotes'],
@@ -3716,12 +3731,12 @@ await check('log/app.js: every line says what it is about, by the names the desk
     // (its words arrived, a file of it didn't)
     // in the form harness writes: `files` is one string, and how many of them arrived stands beside it
     // (src/core.zig, the_log_says_how_many_files_of_a_message_arrived)
-    [JSON.parse('{"kind":"send","to":"main","event":"failed","bytes":20,"tag":null,"text":"Here are the quotes.","after":null,"files":"a.pdf, b.pdf, c.pdf","files_sent":1,"files_total":3,"buttons":null,"final":false,"implicit":false,"delivered":false,"message":5,"parts":1,"rest":null,"why":"b.pdf was not delivered (TelegramRefused)","item":null,"changed":null}'), 'Sent with 1 of 3 files: Here are the quotes · why: b.pdf was not delivered (TelegramRefused) · files: a.pdf, b.pdf, c.pdf | Send'],
-    [{ kind: 'send', event: 'failed', text: 'Here is the quote.', files: 'b.pdf', files_sent: 0, files_total: 1, to: 'main', delivered: false, message: 5, parts: 1, why: 'b.pdf was not delivered (TelegramRefused)' }, 'Sent without its file: Here is the quote · why: b.pdf was not delivered (TelegramRefused) · files: b.pdf | Send'],
-    [{ kind: 'send', event: 'failed', text: 'Here are the quotes.', files: 'a.pdf, b.pdf', files_sent: 0, files_total: 2, to: 'main', delivered: false, message: 5, parts: 1, why: 'a.pdf was not delivered (TelegramRefused)' }, 'Sent without its files: Here are the quotes · why: a.pdf was not delivered (TelegramRefused) · files: a.pdf, b.pdf | Send'],
-    [{ kind: 'send', event: 'failed', text: { bytes: 20 }, files: { bytes: 12 }, files_sent: 1, files_total: 2, to: 'diary', delivered: false, message: 5, parts: 1, why: 'b.pdf was not delivered (TelegramRefused)' }, 'Sent with 1 of 2 files: Private, 20 bytes · why: b.pdf was not delivered (TelegramRefused) · files: Private, 12 bytes · to: diary | Send'],
+    [JSON.parse('{"kind":"send","to":"main","event":"failed","bytes":20,"tag":null,"text":"Here are the quotes.","after":null,"files":"a.pdf, b.pdf, c.pdf","files_sent":1,"files_total":3,"buttons":null,"final":false,"implicit":false,"delivered":false,"message":5,"parts":1,"rest":null,"why":"b.pdf was not delivered (TelegramRefused)","item":null,"changed":null}'), 'Sent with 1 of 3 files: Here are the quotes · why: b.pdf was not delivered (it answers with an error) · files: a.pdf, b.pdf, c.pdf | Send'],
+    [{ kind: 'send', event: 'failed', text: 'Here is the quote.', files: 'b.pdf', files_sent: 0, files_total: 1, to: 'main', delivered: false, message: 5, parts: 1, why: 'b.pdf was not delivered (TelegramRefused)' }, 'Sent without its file: Here is the quote · why: b.pdf was not delivered (it answers with an error) · files: b.pdf | Send'],
+    [{ kind: 'send', event: 'failed', text: 'Here are the quotes.', files: 'a.pdf, b.pdf', files_sent: 0, files_total: 2, to: 'main', delivered: false, message: 5, parts: 1, why: 'a.pdf was not delivered (TelegramRefused)' }, 'Sent without its files: Here are the quotes · why: a.pdf was not delivered (it answers with an error) · files: a.pdf, b.pdf | Send'],
+    [{ kind: 'send', event: 'failed', text: { bytes: 20 }, files: { bytes: 12 }, files_sent: 1, files_total: 2, to: 'diary', delivered: false, message: 5, parts: 1, why: 'b.pdf was not delivered (TelegramRefused)' }, 'Sent with 1 of 2 files: Private, 20 bytes · why: b.pdf was not delivered (it answers with an error) · files: Private, 12 bytes · to: diary | Send'],
     // (an older line has no count: a file didn't arrive, and which did is not known)
-    [{ kind: 'send', event: 'failed', text: 'Here are the quotes.', files: 'a.pdf, b.pdf', to: 'main', delivered: false, message: 5, parts: 1, why: 'b.pdf was not delivered (TooLarge)' }, 'Sent, but not whole: Here are the quotes · why: b.pdf was not delivered (TooLarge) · files: a.pdf, b.pdf | Send'],
+    [{ kind: 'send', event: 'failed', text: 'Here are the quotes.', files: 'a.pdf, b.pdf', to: 'main', delivered: false, message: 5, parts: 1, why: 'b.pdf was not delivered (TooLarge)' }, 'Sent, but not whole: Here are the quotes · why: b.pdf was not delivered (it answers with an error) · files: a.pdf, b.pdf | Send'],
     // (none of it arrived)
     [{ kind: 'send', event: 'failed', text: 'Here are the quotes.', files: 'a.pdf', files_sent: 0, files_total: 1, to: 'main', delivered: false, message: 0, parts: 0, why: 'not paired yet' }, 'Failed: Here are the quotes · why: not paired yet · files: a.pdf | Send'],
     [{ kind: 'send', event: 'sent', text: 'Here are the quotes.', files: 'a.pdf, b.pdf', files_sent: null, files_total: null, to: 'main', delivered: true, message: 5, parts: 1 }, 'Sent: Here are the quotes · files: a.pdf, b.pdf | Send'],
@@ -3815,9 +3830,9 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'chat', event: 'desk echo not sent', why: 'RateLimited' }, 'Desk echo not sent · why: it asked to wait | Chat'],
     // the same names of another event's error say nothing of a channel
     [{ kind: 'chat', event: 'voice note not transcribed', why: 'TooLarge' }, 'Voice note not transcribed · why: too large | Chat'],
-    [{ kind: 'chat', event: 'photo not read', why: 'BadResponse' }, 'Photo not read · why: bad response | Chat'],
+    [{ kind: 'chat', event: 'photo not read', why: 'BadResponse' }, 'Photo not read · why: its answer could not be read | Chat'],
     [{ kind: 'chat', event: 'not delivered', why: 'it can\'t be reached', bytes: 13 }, 'Not delivered · why: it can\'t be reached · bytes: 13 | Chat'],
-    [{ kind: 'files', event: 'prune failed', why: 'NoSpaceLeft' }, 'Prune failed · why: no space left | Files'],
+    [{ kind: 'files', event: 'prune failed', why: 'NoSpaceLeft' }, 'Prune failed · why: the disk is full | Files'],
     [{ kind: 'chat', event: 'not delivered', why: 'Telegram is off', bytes: 13 }, 'Not delivered · why: Telegram is off · bytes: 13 | Chat'],
     // /stop: "nothing was running" only when nothing was, also not a command a killed harness left
     [{ kind: 'chat', event: 'stop', chat_turn: false, background_runs: 0, client_requests: 0, queued_dropped: 0, still_ending: false, research: 0 }, 'Stop: nothing was running | Chat'],
@@ -3866,11 +3881,15 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['family item: 12', 1], ['cancelled', 1], ['withdrawn', 1], ['cut off', 5], ['cut off run 202', 1], ['run 202', 2], ['folder looked at', 1], ['/restore notes 9', 3], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 15], ['kept bowl', 1], ['item answered', 6], ['sent in part', 3], ['task done', 4], ['schedule done', 4], ['house search', 6], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 16], ['run 1', 4], ['gate notes/a.md', 2], ['command ended run 205', 4], ['run 205', 4], ['goal run garden', 6], ['rate limited', 2], ['channel asked to wait', 6], ['sent later', 4], ['links now', 1], ['had a command', 2], ['boiler leaks', 1], ['report of job 3', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['cancelled', 1], ['withdrawn', 1], ['cut off', 5], ['cut off run 202', 1], ['run 202', 2], ['folder looked at', 1], ['/restore notes 9', 3], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 21], ['kept bowl', 1], ['item answered', 6], ['sent in part', 3], ['task done', 4], ['schedule done', 4], ['house search', 6], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 16], ['run 1', 4], ['gate notes/a.md', 2], ['command ended run 205', 4], ['run 205', 4], ['goal run garden', 6], ['rate limited', 2], ['channel asked to wait', 6], ['sent later', 4], ['links now', 1], ['had a command', 2], ['boiler leaks', 1], ['report of job 3', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
   eq(q.runs().map((b) => b.children[0].textContent).join(' | '), 'Schedule: check | Goal: garden | Trigger: news | task check | Schedule: check', 'the runs:');
+  // why one failed is in words, of an older log too
+  const bad = (rid, end) => ({ ...own(rid, 'chat', 'owner'), end });
+  const f = await log({ runs: [bad(9, 'ConnectionRefused'), bad(8, 'NoSuchThing'), bad(7, 'Model call failed at local: Timeout '), bad(6, 'Time limit reached for this turn.')] });
+  eq(f.runs().map((b) => plain(b.textContent).split(' · ').pop()).join(' | '), 'connection refused | it failed (error name: NoSuchThing) | Model call failed at local: no answer in time | Time limit reached for this turn.', 'how they ended:');
   q.press(q.runs()[0]);
   await q.settle();
   eq(plain(q.el('title').textContent), 'Run 9: Schedule: check', 'the title:');

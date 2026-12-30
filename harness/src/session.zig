@@ -10,6 +10,7 @@ const outside_mod = @import("outside.zig");
 const masks_mod = @import("masks.zig");
 const askshow = @import("askshow.zig");
 const zones = @import("zones.zig");
+const errwords = @import("errwords.zig");
 const Io = std.Io;
 
 /// One run, from its lines in the log.
@@ -355,7 +356,7 @@ pub fn runs(a: std.mem.Allocator, text: []const u8) ![]RunInfo {
             }
             out.items[i].steps = jv.int(jv.get(l.v, "steps"));
             const why = field(a, l.v, if (failed) "why" else "ended_by");
-            out.items[i].end = if (why.len > 0) why else "answered";
+            out.items[i].end = if (why.len > 0) try errwords.say(a, why) else "answered";
             break;
         }
     }
@@ -470,11 +471,15 @@ fn tells(l: Line) ?u64 {
     return if (run < l.seq) run else null;
 }
 
+fn inBrackets(a: std.mem.Allocator, s: []const u8) ![]const u8 {
+    return if (s.len > 0) std.fmt.allocPrint(a, " ({s})", .{s}) else "";
+}
+
 /// What a line that `tells` says.
 fn told(out: *std.ArrayList(u8), a: std.mem.Allocator, v: jv.Value) !void {
     const event = field(a, v, "event");
     if (std.mem.eql(u8, event, "undo")) return undoSaid(out, a, v);
-    const why = field(a, v, "why");
+    const why = try errwords.say(a, field(a, v, "why"));
     try out.appendSlice(a, if (std.mem.eql(u8, event, command_ended)) "Command ended" else "Command not ended");
     if (why.len > 0) try out.print(a, ": {s}", .{why});
 }
@@ -615,7 +620,7 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize, zone
             if (std.mem.eql(u8, result, "ok"))
                 try out.print(a, "{s}: {d} in, {d} out\n", .{ label, jv.int(jv.get(v, "input_tokens")) orelse 0, jv.int(jv.get(v, "output_tokens")) orelse 0 })
             else
-                try out.print(a, "{s}: {s} {s}\n", .{ label, result, util.cut(field(a, v, "detail"), 80) });
+                try out.print(a, "{s}: {s}{s}\n", .{ label, try errwords.say(a, result), try inBrackets(a, util.cut(field(a, v, "detail"), 80)) });
         } else if (std.mem.eql(u8, l.kind, "gate")) {
             if (std.mem.eql(u8, field(a, v, "decision"), "allow")) {
                 pending = v;
@@ -649,12 +654,12 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize, zone
                 const own = jv.get(v, "text") == null and jv.get(v, "after") != null;
                 const words = if (own) try std.mem.replaceOwned(u8, a, field(a, v, "after"), "\n\n", " ") else field(a, v, "text");
                 try out.print(a, "Posted to {s}: {s} ({s})\n", .{ to, util.cut(words, 80), if (own) "harness's own line" else if (implicit) "the reply, posted by harness" else if (final) "final" else "a note" });
-            } else try out.print(a, "Not posted to {s} ({s}): {s}\n", .{ to, event, field(a, v, "why") });
+            } else try out.print(a, "Not posted to {s} ({s}): {s}\n", .{ to, event, try errwords.say(a, field(a, v, "why")) });
         } else if (std.mem.eql(u8, l.kind, "turn")) {
             if (jv.get(v, "steps")) |_| {
                 const why = field(a, v, "ended_by");
                 const steps = jv.int(jv.get(v, "steps")) orelse 0;
-                try out.print(a, "Ended: {s} in {d} step{s}\n", .{ if (why.len > 0) why else "answered", steps, if (steps == 1) "" else "s" });
+                try out.print(a, "Ended: {s} in {d} step{s}\n", .{ if (why.len > 0) try errwords.say(a, why) else "answered", steps, if (steps == 1) "" else "s" });
             } else {
                 const event = field(a, v, "event");
                 if (std.mem.eql(u8, event, "answered in words"))
@@ -882,6 +887,28 @@ fn expectHas(s: []const u8, want: []const u8) !void {
     try t.expect(std.mem.indexOf(u8, s, want) != null);
 }
 
+test "why_a_run_failed_is_in_words_in_the_lists_and_in_its_lines" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\{"seq":1,"kind":"turn","rid":1,"run":"chat","by":"owner","agent":"main","conversation":"main","text":"hi","time":"2026-12-30T12:00:00Z"}
+        \\{"seq":2,"kind":"turn","rid":1,"run":"chat","event":"failed","why":"ConnectionRefused"}
+        \\{"seq":3,"kind":"turn","rid":3,"run":"chat","by":"owner","agent":"main","conversation":"main","text":"hi","time":"2026-12-30T12:01:00Z"}
+        \\{"seq":4,"kind":"model","rid":3,"run":"chat","result":"Upstream"}
+        \\{"seq":5,"kind":"send","rid":3,"run":"chat","event":"failed","to":"main","why":"NoSuchThing"}
+        \\{"seq":6,"kind":"turn","rid":3,"run":"chat","steps":1,"ended_by":"Model call failed: Upstream no route"}
+    ;
+    const all = try runs(a, text);
+    try t.expectEqual(2, all.len);
+    for (all) |r| try t.expectEqualStrings(if (r.rid == 1) "connection refused" else "Model call failed: the provider answers with an error (no route)", r.end);
+    const shown = (try render(a, text, 3, 0, .{})).?;
+    for ([_][]const u8{ "Model: the provider answers with an error\n", "Not posted to main (failed): it failed (error name: NoSuchThing)\n", "Ended: Model call failed: the provider answers with an error (no route) in 1 step\n" }) |want| {
+        if (std.mem.indexOf(u8, shown, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, shown });
+        try t.expect(std.mem.indexOf(u8, shown, want) != null);
+    }
+}
+
 test "a_model_line_of_another_provider_names_it" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -893,7 +920,7 @@ test "a_model_line_of_another_provider_names_it" {
         \\{"seq":5,"kind":"model","rid":1,"run":"chat","result":"ok","input_tokens":7,"output_tokens":3}
     ;
     const shown = (try render(arena.allocator(), text, 1, 0, .{})).?;
-    for ([_][]const u8{ "Model (local): 5 in, 2 out\n", "Model: 6 in, 1 out\n", "Model (local): BudgetSpent no credits\n", "Model: 7 in, 3 out\n" }) |want| {
+    for ([_][]const u8{ "Model (local): 5 in, 2 out\n", "Model: 6 in, 1 out\n", "Model (local): the budget is used up (no credits)\n", "Model: 7 in, 3 out\n" }) |want| {
         if (std.mem.indexOf(u8, shown, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, shown });
         try t.expect(std.mem.indexOf(u8, shown, want) != null);
     }

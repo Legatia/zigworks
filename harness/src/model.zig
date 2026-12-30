@@ -8,6 +8,7 @@ const http = @import("http.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
 const hide_mod = @import("hide.zig");
+const errwords = @import("errwords.zig");
 const Io = std.Io;
 
 /// Where a client gets the values it keeps from the model (hide.zig):
@@ -636,7 +637,7 @@ pub const Client = struct {
     }
 
     /// What the owner is told when a call failed with `e`: the same words
-    /// for every provider, naming it (omnigate's are 0.3's, word for word).
+    /// for every provider, naming it (but omnigate).
     pub fn failure(c: *const Client, a: std.mem.Allocator, e: anyerror) ![]const u8 {
         const omni = std.mem.eql(u8, c.provider, "omnigate");
         const at = if (omni) "" else try std.fmt.allocPrint(a, " at {s}", .{c.provider});
@@ -654,7 +655,6 @@ pub const Client = struct {
             }),
             error.SpeechOnly => try std.fmt.allocPrint(a, "Model calls are refused: {s} has api = gemini, which harness uses for speech only for now; use a provider with api = anthropic or openai for this model.", .{c.provider}),
             error.TimeUp => "Time limit reached for this turn.",
-            error.Timeout => try std.fmt.allocPrint(a, "Model call failed{s}: Timeout {s}", .{ at, msg }),
             error.Rejected => try std.fmt.allocPrint(a, "The model API{s} refused the request: {s}", .{ at, msg }),
             // a 404 from a provider of one's own: nearly always a model
             // name it doesn't have (config.ini's defaults are omnigate's
@@ -668,8 +668,8 @@ pub const Client = struct {
                     at, c.provider, c.model, if (msg.len > 0) ": " else "", msg,
                 })
             else
-                try std.fmt.allocPrint(a, "Model call failed{s}: {s} {s}", .{ at, @errorName(e), msg }),
-            else => try std.fmt.allocPrint(a, "Model call failed{s}: {s} {s}", .{ at, @errorName(e), msg }),
+                try errwords.modelFailed(a, at, @errorName(e), msg),
+            else => try errwords.modelFailed(a, at, @errorName(e), msg),
         };
         return out;
     }
@@ -2123,7 +2123,7 @@ test "each_status_maps_to_the_same_message_for_every_provider" {
         .{ .script = "{\"status\":402}", .err = error.BudgetSpent, .said = "Model budget used up." },
         .{ .script = "{\"status\":429,\"retry_after\":1}", .err = error.RateLimited, .said = "The model is rate limited; try again later.", .requests = 2 },
         .{ .script = "{\"status\":400}", .err = error.Rejected, .said = "The model API refused the request: scripted error" },
-        .{ .script = "{\"status\":500}", .err = error.Upstream, .said = "Model call failed: Upstream scripted error", .requests = 2 },
+        .{ .script = "{\"status\":500}", .err = error.Upstream, .said = "Model call failed: the provider answers with an error (scripted error)", .requests = 2 },
     };
     var n: u32 = 0;
     for (cases) |cs| {
@@ -2137,7 +2137,7 @@ test "each_status_maps_to_the_same_message_for_every_provider" {
             // 429 and 500: waited, asked once more
             try t.expectEqual(before + cs.requests, e.server.modelRequests());
             const said = try c.failure(a, cs.err);
-            // omnigate's words are 0.3's; another provider's the same, naming it
+            // another provider's words are omnigate's, naming it
             if (c == &og) {
                 try t.expectEqualStrings(cs.said, said);
             } else {
@@ -2156,7 +2156,7 @@ test "each_status_maps_to_the_same_message_for_every_provider" {
         try e.script(n, "{\"status\":404}");
         try t.expectError(error.Upstream, c.send(a, "", hi, &.{}));
         try t.expectEqualStrings(if (c == &og)
-            "Model call failed: Upstream scripted error"
+            "Model call failed: the provider answers with an error (scripted error)"
         else
             "Model call failed at local: local has no model named gpt-test (404: scripted error). Name one it has: harness config set model.model NAME (model.memory_model and model.worker_model the same way), then /reload.", try c.failure(a, error.Upstream));
     }
@@ -2165,7 +2165,7 @@ test "each_status_maps_to_the_same_message_for_every_provider" {
     try e.script(n, "{\"status\":500}");
     try e.script(n + 1, "{\"status\":500}");
     try t.expectError(error.Upstream, local.send(a, "", hi, &.{}));
-    try t.expectEqualStrings("Model call failed at local: Upstream scripted error", try local.failure(a, error.Upstream));
+    try t.expectEqualStrings("Model call failed at local: the provider answers with an error (scripted error)", try local.failure(a, error.Upstream));
 }
 
 test "gemini_is_a_preset_for_speech_only" {

@@ -11,6 +11,7 @@ const config = @import("config.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
 const prompts = @import("research_prompts.zig");
+const errwords = @import("errwords.zig");
 
 /// A page read: its text (as `page.extract` gives it), or why not.
 pub const Fetched = struct { ok: bool, text: []const u8, why: []const u8, final_url: []const u8, title: []const u8 = "" };
@@ -593,7 +594,7 @@ const Run = struct {
         const src = &r.sources.items[j.idx];
         if (j.fetch_err) |e| {
             src.status = .failed;
-            src.why = try a.dupe(u8, @errorName(e));
+            src.why = try errwords.say(a, @errorName(e));
             return;
         }
         const f = j.fetched.?;
@@ -1004,7 +1005,7 @@ fn searchWhy(e: anyerror) []const u8 {
         error.RefusedByRule => "refused by a deny mcp rule",
         error.NoSuchTool => "no such MCP tool is running",
         error.MoneyTool => "it is a money tool, never used for search",
-        else => @errorName(e),
+        else => errwords.of(@errorName(e)) orelse "it failed",
     };
 }
 
