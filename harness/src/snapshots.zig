@@ -330,6 +330,10 @@ fn bitsOf(st: Io.File.Stat) ?Bits {
     return if (has_exec) @intCast(st.permissions.toMode() & 0o777) else null;
 }
 
+fn execOf(st: Io.File.Stat) bool {
+    return if (has_exec) st.permissions.toMode() & 0o111 != 0 else false;
+}
+
 /// A folder's permission bits with its setuid, setgid and sticky bits: no
 /// snapshot keeps those, but where harness sets a folder's bits for a while
 /// they stay as they are.
@@ -547,11 +551,10 @@ pub const Store = struct {
                     continue;
                 },
             };
-            try files.append(arena, .{ .path = ff.path, .sha = stored.sha, .size = stored.size, .exec = ff.exec, .mtime = ff.mtime, .mode = ff.mode });
+            const is: File = .{ .path = ff.path, .sha = stored.sha, .size = stored.size, .exec = execOf(stored.st), .mtime = stored.st.mtime.nanoseconds, .mode = bitsOf(stored.st) };
+            try files.append(arena, is);
             bytes += stored.new_bytes;
-            if (old) |pf| {
-                if (!std.mem.eql(u8, &pf.sha, &stored.sha) or !sameBits(pf.mode, pf.exec, ff.mode, ff.exec)) changed += 1;
-            } else changed += 1;
+            if (!sameFile(old, is)) changed += 1;
         }
         if (prev) |p| {
             var now: std.StringHashMapUnmanaged(void) = .empty;
@@ -1505,7 +1508,7 @@ pub const Store = struct {
         const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (notThere(e)) .absent else .other;
         if (st.kind != .file) return .other;
         const h = hashFile(s.io, abs) catch return .other;
-        return .{ .file = .{ .sha = h.sha, .size = h.size, .exec = if (has_exec) st.permissions.toMode() & 0o111 != 0 else false, .mode = bitsOf(st) } };
+        return .{ .file = .{ .sha = h.sha, .size = h.size, .exec = execOf(st), .mode = bitsOf(st) } };
     }
 
     /// Puts `src` back as at snapshot `id`. It takes a snapshot first, so
@@ -1983,6 +1986,8 @@ pub const Store = struct {
     }
 
     const Stored = struct { sha: [64]u8, size: u64, new_bytes: u64 };
+    /// An object, and what the open file it was read from is.
+    const StoredFile = struct { sha: [64]u8, size: u64, new_bytes: u64, st: Io.File.Stat };
 
     /// The folder the file read last for a snapshot is in, kept open for
     /// the next (files come folder by folder).
@@ -1999,8 +2004,10 @@ pub const Store = struct {
     /// Stores the file `rel` of the kept folder open as `top` as an object.
     /// It is opened from its folder's handle as what it is, and that folder
     /// is reached from `top` through no symbolic link (`openDown`): what is
-    /// swapped for a link while the snapshot is taken is not read.
-    fn storeAt(s: *Store, arena: std.mem.Allocator, top: Io.Dir, reading: *Reading, rel: []const u8) !Stored {
+    /// swapped for a link while the snapshot is taken is not read. Its time
+    /// and permission bits are those of the very file that is read: another
+    /// may have taken its place since it was looked at.
+    fn storeAt(s: *Store, arena: std.mem.Allocator, top: Io.Dir, reading: *Reading, rel: []const u8) !StoredFile {
         if (s.take_hook) |hook| hook(rel);
         const dir = std.fs.path.dirnamePosix(rel) orelse "";
         if (reading.held == null or !std.mem.eql(u8, reading.dir, dir)) {
@@ -2013,8 +2020,10 @@ pub const Store = struct {
         if (builtin.os.tag == .windows and s.linkAt(reading.held.?.dir, name)) return error.LinkOnTheWay;
         var in = try reading.held.?.dir.openFile(s.io, name, .{ .follow_symlinks = false, .allow_directory = false });
         defer in.close(s.io);
-        if ((try in.stat(s.io)).kind != .file) return error.NotAFile;
-        return s.storeObject(arena, in);
+        const st = try in.stat(s.io);
+        if (st.kind != .file) return error.NotAFile;
+        const got = try s.storeObject(arena, in);
+        return .{ .sha = got.sha, .size = got.size, .new_bytes = got.new_bytes, .st = st };
     }
 
     /// Stores the open file `in` as an object: cloned where the file system
@@ -2676,7 +2685,7 @@ pub const Store = struct {
     /// not gone into.
     fn walk(s: *Store, arena: std.mem.Allocator, src: Source, top: Io.Dir) !Found {
         var found: Found = .{};
-        if (top.stat(s.io)) |st| found.mode = bitsOf(st) else |_| {}
+        found.mode = bitsOf(top.stat(s.io) catch return error.CantBeRead);
         var total: u64 = 0;
         try s.walkIn(arena, src, top, "", &found, &total);
         return found;
@@ -2730,9 +2739,14 @@ pub const Store = struct {
                         continue;
                     };
                     defer sub.close(s.io);
-                    if (has_exec) if (sub.stat(s.io)) |st| {
+                    if (has_exec) {
+                        // (without its bits it could be made again open to more)
+                        const st = sub.stat(s.io) catch {
+                            try found.skipped.append(arena, .{ .path = path, .why = "unreadable" });
+                            continue;
+                        };
                         try found.folders.append(arena, .{ .path = path, .mode = bitsOf(st).? });
-                    } else |_| {};
+                    }
                     try s.walkIn(arena, src, sub, path, found, total);
                     if (found.refused != null) return;
                 },
@@ -2760,8 +2774,7 @@ pub const Store = struct {
                         continue;
                     }
                     total.* += st.size;
-                    const exec = if (has_exec) st.permissions.toMode() & 0o111 != 0 else false;
-                    try found.files.append(arena, .{ .path = path, .size = st.size, .mtime = st.mtime.nanoseconds, .exec = exec, .mode = bitsOf(st) });
+                    try found.files.append(arena, .{ .path = path, .size = st.size, .mtime = st.mtime.nanoseconds, .exec = execOf(st), .mode = bitsOf(st) });
                     if (found.files.items.len > s.max_files) {
                         found.refused = try std.fmt.allocPrint(arena, "over {d} files", .{s.max_files});
                         return;
@@ -5773,6 +5786,39 @@ test "a_run_whose_after_was_refused_says_why_it_can_t_be_undone" {
     try t.expectEqualStrings("src", res.cut[0].name);
     try t.expectEqual(1, res.cut[0].before);
     try expectHas(try f.logText(), "\"event\":\"snapshot skipped\",\"folder\":\"src\",\"why\":\"over 1 files\",\"when\":\"after\",\"rid\":61");
+}
+
+/// Something else at work in the folder: `src/a.md` becomes another file,
+/// its owner's alone, once a take has looked at it and before it is read.
+const Replaced = struct {
+    var dir: ?Io.Dir = null;
+
+    fn hook(rel: []const u8) void {
+        if (!std.mem.eql(u8, rel, "a.md")) return;
+        const d = dir orelse return;
+        dir = null;
+        d.writeFile(t.io, .{ .sub_path = "src/other", .data = "a key", .flags = .{ .permissions = .fromMode(0o600) } }) catch return;
+        Io.Dir.rename(d, "src/other", d, "src/a.md", t.io) catch return;
+    }
+};
+
+test "a_file_that_becomes_another_while_a_snapshot_is_taken_is_kept_with_its_own_bits" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "for all");
+    try setMode(&f, "a.md", 0o644);
+    f.store.take_hook = Replaced.hook;
+    Replaced.dir = f.tmp.dir;
+    const taken = try f.take("");
+    f.store.take_hook = null;
+    try t.expect(Replaced.dir == null);
+    try f.tmp.dir.deleteFile(t.io, "src/a.md");
+    try expectNames(&.{"a.md"}, (try f.store.restore(a, f.source(), taken.id, .{})).written);
+    try t.expectEqualStrings("a key", try f.get("a.md"));
+    try t.expectEqual(0o600, try modeOf(&f, "a.md"));
 }
 
 test "a_snapshot_that_can_t_be_read_is_not_one_that_was_pruned" {
