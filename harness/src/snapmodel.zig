@@ -53,6 +53,9 @@ const disk = struct {
     /// How the stand-in for Windows' call that replaces a file ends, by turns.
     var ends: []const End = &.{.done};
     var n_ends: usize = 0;
+    /// A file of harness's own could not be deleted: that was the call that
+    /// failed.
+    var held_back = false;
     /// The next move back of an old file, or its deletion, is refused.
     var stuck = false;
     /// A new file can't be given the group of the old one.
@@ -117,6 +120,7 @@ const disk = struct {
         fail_n = 1;
         dead = false;
         fired = false;
+        held_back = false;
         met = "";
     }
 
@@ -176,7 +180,10 @@ const disk = struct {
         return base.vtable.dirCreateFile(u, d, p, o);
     }
     fn deleteFile(u: ?*anyopaque, d: Io.Dir, p: []const u8) Io.Dir.DeleteFileError!void {
-        change("unlink", p) catch |e| return as(Io.Dir.DeleteFileError, e);
+        change("unlink", p) catch |e| {
+            held_back = held_back or isTemp(p);
+            return as(Io.Dir.DeleteFileError, e);
+        };
         if (isAside(p) and wasStuck()) return error.AccessDenied;
         return base.vtable.dirDeleteFile(u, d, p);
     }
@@ -687,7 +694,9 @@ const Model = struct {
         for (s.keys(), s.values()) |p, e| {
             if (p.len == 0 or isTemp(p) and !sn.files.contains(p)) continue;
             if (e.kind == .file) if (sn.files.get(p)) |x| {
-                if (!std.mem.eql(u8, x.data, e.data)) return bad("take-content", "snapshot {d} has {s} with other words than '{s}'", .{ id, p, e.data });
+                // (what can't be read goes by its size and time: see the docs)
+                const unread = e.mode & 0o400 == 0 and x.data.len == e.data.len;
+                if (!unread and !std.mem.eql(u8, x.data, e.data)) return bad("take-content", "snapshot {d} has {s} with other words than '{s}'", .{ id, p, e.data });
                 if (x.mode != e.mode & 0o777) return bad("take-mode", "snapshot {d}: {s} has mode {o}, was {o}", .{ id, p, x.mode, e.mode });
                 continue;
             };
@@ -910,8 +919,12 @@ const Model = struct {
                 try told.asides.put(w.al(), p, if (std.mem.startsWith(u8, where, "src/")) where[4..] else where);
             }
             if (!alone) continue;
-            // nobody else is there
-            for ([_][]const u8{ "changed", "another file" }) |no| if (std.mem.startsWith(u8, x.why, no)) return bad("refuses-changed", "{s}: '{s}', and nobody was there", .{ p, x.why });
+            // nobody else is there (but a database's file that was moved aside
+            // is a change to the others)
+            const by_us = for (told.asides.keys()) |q| {
+                if (std.mem.eql(u8, groupOf(q), groupOf(p))) break true;
+            } else false;
+            if (!by_us) for ([_][]const u8{ "changed", "another file" }) |no| if (std.mem.startsWith(u8, x.why, no)) return bad("refuses-changed", "{s}: '{s}', and nobody was there", .{ p, x.why });
             // (one that can't be read is not looked at, and stays)
             const unread = if (s0.get(p)) |e| e.kind == .file and e.mode & 0o400 == 0 else false;
             if (w.opts.way == .usual and std.mem.eql(u8, x.why, "in use or not allowed") and !unread and !shut(s0, p)) return bad("refuses-allowed", "{s} is not put back, and nothing forbids it", .{p});
@@ -968,11 +981,10 @@ const Model = struct {
 
     /// Nothing of harness's own is left beside, but an old file: one the
     /// answer names, or one that could not be deleted, and then the next
-    /// snapshot does it. `broke`: the disk went on failing.
-    fn checkLeft(m: *Model, told: *const Told, s0: *const Tree, s1: *const Tree, broke: bool) !void {
-        _ = m;
+    /// snapshot does it.
+    fn checkLeft(told: *const Told, s0: *const Tree, s1: *const Tree) !void {
         for (s1.keys()) |p| {
-            if (!isTemp(p) or s0.contains(p) or broke) continue;
+            if (!isTemp(p) or s0.contains(p) or disk.held_back) continue;
             if (!isAside(p)) return bad("temporary-left", "{s} is left behind", .{p});
             if (placeTaken(s1, p)) continue;
             for (told.asides.values()) |x| {
@@ -1030,7 +1042,7 @@ const Model = struct {
             for (uf.theirs) |x| try theirs.put(a, try w.low(x.path[4..]), {});
             try m.failedOnes(&told, uf.failed, &s0, !hit);
         }
-        try m.checkLeft(&told, &s0, &s1, st.how == .fails and hit);
+        try checkLeft(&told, &s0, &s1);
         if (!hit) if (way_back > 0) try m.checkMark(way_back, true) else if (there.len > ids0.len) try m.checkMark(there[there.len - 1], false);
         const names = told.names.items;
         const first: ?Snap = if (way_back > 0) try w.snap(way_back) else null;
@@ -1135,7 +1147,7 @@ const Model = struct {
             try told.add(w, x.path);
         }
         try m.failedOnes(&told, res.failed, &s0, !hit);
-        try m.checkLeft(&told, &s0, &s1, st.how == .fails and hit);
+        try checkLeft(&told, &s0, &s1);
         if (!hit) try m.checkMark(res.before_id, res.written.len + res.deleted.len > 0 or res.begun);
         const names = told.names.items;
         const first = try w.snap(res.before_id);
@@ -1422,13 +1434,22 @@ const Sequence = struct {
         for (pick) |*x| x.* = if (caps) capitals[r.uintLessThan(usize, capitals.len)] else all_paths[r.uintLessThan(usize, all_paths.len)];
         var ends: [7]End = undefined;
         for (&ends) |*x| x.* = if (r.boolean()) .done else r.enumValue(End);
-        return .{ .steps = steps.items, .pick = pick, .opts = .{
-            .keep = ([_]u32{ 1, 2, 3, 5, 50, 50 })[r.uintLessThan(usize, 6)],
-            .pause = if (r.boolean()) 10 else 0,
-            .way = if (r.uintLessThan(u32, 5) < 2) .usual else r.enumValue(Way),
-            .ends = ends,
-            .caps = caps,
-        } };
+        const keep = ([_]u32{ 1, 2, 3, 5, 50, 50 })[r.uintLessThan(usize, 6)];
+        const pause: i96 = if (r.boolean()) 10 else 0;
+        const way: Way = if (r.uintLessThan(u32, 5) < 2) .usual else r.enumValue(Way);
+        return .{
+            .steps = steps.items,
+            .pick = pick,
+            .opts = .{
+                .keep = keep,
+                .pause = pause,
+                // (which bits a file ends with that had the other spelling's place
+                // is not the model's to say)
+                .way = if (caps and way == .no_group) .usual else way,
+                .ends = ends,
+                .caps = caps,
+            },
+        };
     }
 
     fn play(q: Sequence, steps: []const Step, root: []const u8, aloud: bool) !void {
