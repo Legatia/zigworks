@@ -238,12 +238,9 @@ that the run deleted, or put another file in the place of, comes back with the
 bits it had and with the group the system gives a new file, since a snapshot
 keeps no group. Its group bits are for that group then: 640 of `wheel` comes back
 as 640 of the folder's group on macOS, there mostly `staff`, which every account
-of the computer is in. On Windows the system puts the new file in the old one's
-place and keeps its own ACL; for that moment the old one is called
-`.harness-old-` and 16 hex digits. Where the new one can't take the place the
-old one goes back to it, and where that fails too the answer names it ("the old
-file was moved aside and could not be moved back; it is in notes/.harness-old-..."):
-no snapshot removes it while nothing stands in its place. Another name of the file (a hard link) keeps what it
+of the computer is in. On Windows the new file gets the old one's
+access list, attributes, creation time and other streams, and takes its place
+in one step. Another name of the file (a hard link) keeps what it
 had. Files snapshots don't keep (`skip` matches, `.git`,
 symbolic links, files over 100 MiB) are not undone, also when that came after
 the run ("Left as it is: notes/cache/ (left out by skip now)."), and nothing is
