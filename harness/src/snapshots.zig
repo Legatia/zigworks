@@ -538,7 +538,7 @@ pub const Store = struct {
         defer reading.close(s.io);
         for (found.files.items) |ff| {
             const old = before.get(ff.path);
-            if (old) |pf| if (pf.size == ff.size and pf.mtime == ff.mtime and ff.mtime < window and s.hasObject(arena, pf.sha)) {
+            if (old) |pf| if (pf.size == ff.size and pf.mtime == ff.mtime and ff.mtime < window and s.hasObject(arena, pf.sha, pf.size)) {
                 try files.append(arena, .{ .path = ff.path, .sha = pf.sha, .size = ff.size, .exec = ff.exec, .mtime = ff.mtime, .mode = ff.mode });
                 if (!sameBits(pf.mode, pf.exec, ff.mode, ff.exec)) changed += 1;
                 continue;
@@ -1979,10 +1979,12 @@ pub const Store = struct {
         return std.fs.path.join(arena, &.{ s.dir, "objects", sha[0..2], &sha });
     }
 
-    fn hasObject(s: *Store, arena: std.mem.Allocator, sha: [64]u8) bool {
+    /// Whether the store has object `sha`, of `size` bytes. (One that is
+    /// damaged and has another size is stored anew.)
+    fn hasObject(s: *Store, arena: std.mem.Allocator, sha: [64]u8, size: u64) bool {
         const p = s.objectPath(arena, sha) catch return false;
-        _ = Io.Dir.cwd().statFile(s.io, p, .{}) catch return false;
-        return true;
+        const st = Io.Dir.cwd().statFile(s.io, p, .{}) catch return false;
+        return st.size == size;
     }
 
     const Stored = struct { sha: [64]u8, size: u64, new_bytes: u64 };
@@ -2040,7 +2042,7 @@ pub const Store = struct {
         const cloned = if (s.clone) |c| c(s.io, in, tmp) catch false else false;
         const h = if (cloned) try hashFile(s.io, tmp) else try copyHashing(s.io, in, tmp);
         const dst = try s.objectPath(arena, h.sha);
-        if (s.hasObject(arena, h.sha)) return .{ .sha = h.sha, .size = h.size, .new_bytes = 0 };
+        if (s.hasObject(arena, h.sha, h.size)) return .{ .sha = h.sha, .size = h.size, .new_bytes = 0 };
         try Io.Dir.cwd().createDirPath(s.io, std.fs.path.dirname(dst).?);
         try Io.Dir.rename(Io.Dir.cwd(), tmp, Io.Dir.cwd(), dst, s.io);
         kept = true;
@@ -2234,7 +2236,7 @@ pub const Store = struct {
     fn fill(s: *Store, arena: std.mem.Allocator, out: Io.File, sha: [64]u8) !void {
         var in = try s.openKept(arena, sha);
         defer in.close(s.io);
-        try s.pour(in, out);
+        try s.pour(in, out, sha);
     }
 
     /// Opens the kept copy `sha`.
@@ -2242,15 +2244,20 @@ pub const Store = struct {
         return Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, sha), .{}) catch |e| if (e == error.FileNotFound) error.NotKept else e;
     }
 
-    fn pour(s: *Store, in: Io.File, out: Io.File) !void {
+    /// The same of the kept copy `sha`, open as `in`. error.CopyDamaged: it
+    /// is not what its name says any more, and so not what is to go back.
+    fn pour(s: *Store, in: Io.File, out: Io.File, sha: [64]u8) !void {
+        var h = Sha256.init(.{});
         var at: u64 = 0;
         var buf: [64 * 1024]u8 = undefined;
         while (true) {
             const got = try readSome(in, s.io, &buf);
             if (got == 0) break;
+            h.update(buf[0..got]);
             try s.write_out(s.io, out, buf[0..got], at);
             at += got;
         }
+        if (!std.mem.eql(u8, &std.fmt.bytesToHex(h.finalResult(), .lower), &sha)) return error.CopyDamaged;
     }
 
     /// Opens the plain file `name` in the open folder `dir` to write in it:
@@ -2326,14 +2333,14 @@ pub const Store = struct {
             if (narrow) |n| s.set_bits(s.io, out, n) catch |e| break :blk e;
             out.setLength(s.io, 0) catch |e| break :blk e;
             cut = true;
-            s.pour(in, out) catch |e| break :blk e;
+            s.pour(in, out, f.sha) catch |e| break :blk e;
             if (want) |m| s.bitsTo(out, m) catch |e| break :blk e;
         };
         done catch |e| {
             if (cut) {
                 const back: anyerror!void = blk: {
                     out.setLength(s.io, 0) catch |x| break :blk x;
-                    break :blk s.pour(back_in, out);
+                    break :blk s.pour(back_in, out, stood.sha);
                 };
                 back catch {
                     // a half stands there (never open to more than the file
@@ -3144,6 +3151,7 @@ pub fn whyNot(e: anyerror) []const u8 {
         error.NoSpaceLeft, error.DiskQuota => "the disk is full",
         error.CantBeRead => "it can't be read",
         error.NotKept => "its kept copy is gone",
+        error.CopyDamaged => "its kept copy is damaged",
         error.BadSnapshot => "its file is damaged",
         error.FileNotFound => "it is not there",
         error.ReadOnlyFileSystem => "the disk is read-only",
@@ -5912,6 +5920,38 @@ test "a_file_that_is_changed_after_the_snapshot_taken_first_is_left_as_it_is" {
         try t.expectEqualStrings("it changed meanwhile", r.failed[0].why);
         try t.expect(r.failed[0].remove);
         try t.expectEqualStrings("mine now", try f.get("made.md"));
+    }
+}
+
+test "a_kept_copy_that_is_damaged_is_never_put_back" {
+    for ([_]bool{ false, true }) |in_place| {
+        if (!posix and !in_place) continue;
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        f.store.in_place = in_place;
+        try f.put("a.md", "as it was before the run");
+        _ = try runSnap(&f, .before, 41, 0);
+        try f.put("a.md", "the run's");
+        _ = try runSnap(&f, .after, 41, 0);
+        const object = try keptAt(&f, "as it was before the run");
+        // other bytes, or fewer
+        for ([_][]const u8{ "as it was before the ruX", "as it was" }) |bytes| {
+            try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = object, .data = bytes });
+            const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+            try t.expectEqual(0, u.undone.len);
+            try t.expectEqualStrings("its kept copy is damaged", u.failed[0].why);
+            try t.expectEqual(0, u.snapshot);
+            try t.expectEqualStrings("the run's", try f.get("a.md"));
+        }
+        // a file with that content, when it is next kept, mends one that is
+        // too short
+        try f.put("b.md", "as it was before the run");
+        _ = try f.take("");
+        const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+        try expectNames(&.{"src/a.md"}, u.undone);
+        try t.expectEqualStrings("as it was before the run", try f.get("a.md"));
     }
 }
 
