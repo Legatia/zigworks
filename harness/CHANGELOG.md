@@ -239,6 +239,12 @@ under `harness-vVERSION`.
 - The Log's line of a `/stop` that ended a command a killed harness had left
   says so ("Stop · 1 command from before harness stopped ended"). It said
   "Stop: nothing was running" above "Command ended".
+- The Log has no error by the name the program has for it. "Not delivered ·
+  why: TelegramRefused" is "why: it answers with an error", "RateLimited" is
+  "it asked to wait", as under the answer on the desk; another one is in
+  its own words ("connection refused"). The log's lines of a message that
+  did not get through are written in those words now, and so is what the
+  agent is told of it.
 - "Nothing more of run 41 was undone." says "more" only where some of it was
   undone before.
 - Undo says "notes/e is a link now; not undone." of a file a run put a symbolic

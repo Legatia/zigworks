@@ -29777,14 +29777,30 @@ fn keyParts(key: []const u8) struct { kind: log_mod.Kind, name: []const u8 } {
     return .{ .kind = if (std.mem.startsWith(u8, key, "task:")) .task else .brief, .name = key[@min(colon + 1, key.len)..] };
 }
 
-/// Why a message did not get to the owner, in words for the log.
+/// Why a message did not get to the owner, in words for the log and for
+/// what is said of it: those the desk has for the same (`Still.words`),
+/// never an error's name.
 fn whyUndelivered(e: anyerror) []const u8 {
-    return switch (e) {
-        error.NotPaired => "not paired yet",
-        error.NoChannel => "nothing to send it through",
-        error.TelegramOff => "Telegram is off",
-        else => @errorName(e),
+    return switch (stillNot(e)) {
+        .unpaired => "not paired yet",
+        .no_channel => "nothing to send it through",
+        .off => "Telegram is off",
+        .wait => "it asked to wait",
+        .answers => "it answers with an error",
+        .unreached, .none => "it can't be reached",
     };
+}
+
+test "why_a_message_was_not_delivered_is_never_an_error_s_name" {
+    for ([_]anyerror{ error.TelegramRefused, error.RateLimited, error.WhatsAppRefused, error.ConnectionRefused, error.ConnectionClosed, error.Timeout, error.Unexpected, error.OutOfMemory, error.BadResponse, error.NotPaired, error.NoChannel, error.TelegramOff }) |e| {
+        const said = whyUndelivered(e);
+        try t.expect(std.mem.indexOfScalar(u8, said, ' ') != null);
+        try t.expect(std.mem.indexOf(u8, said, @errorName(e)) == null);
+    }
+    // as the desk says it under the answer
+    try t.expectEqualStrings("it answers with an error", whyUndelivered(error.TelegramRefused));
+    try t.expectEqualStrings("it can't be reached", whyUndelivered(error.ConnectionRefused));
+    try t.expectEqualStrings("Telegram is off", whyUndelivered(error.TelegramOff));
 }
 
 /// The same in the owner's words, of a post sent again.
@@ -34020,7 +34036,7 @@ test "an_undelivered_task_answer_is_sent_again_without_running_the_task_again" {
     f.core.fixed_now = t0 + 6 * 60;
     f.core.tick();
     waitIdle(f.core);
-    try t.expect(std.mem.indexOf(u8, try logText(&f), "\"name\":\"check\",\"event\":\"not delivered\",\"why\":\"ConnectionClosed\",\"tries\":2") != null);
+    try t.expect(std.mem.indexOf(u8, try logText(&f), "\"name\":\"check\",\"event\":\"not delivered\",\"why\":\"it can't be reached\",\"tries\":2") != null);
     f.rec.setFail(null);
     f.core.fixed_now = t0 + 12 * 60;
     f.core.tick();
@@ -34093,7 +34109,7 @@ test "a_chat_reply_that_did_not_get_through_is_kept_and_sent_later" {
     f.rec.setFail(null);
     try f.e.script(2, model.textReply("ok"));
     f.core.chatTurn("thanks");
-    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "not delivered now (ConnectionClosed); kept as item 1 and sent again later") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "not delivered now (it can't be reached); kept as item 1 and sent again later") != null);
     // its wait over, it goes
     f.core.fixed_now = util.nowSeconds(t.io) + 6 * 60;
     f.core.tick();

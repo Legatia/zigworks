@@ -3705,9 +3705,9 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'send', event: 'sent', text: '', after: 'Skipped: 5 mails.', to: 'main' }, 'Sent: Skipped: 5 mails. | Send'],
     [{ kind: 'send', event: 'sent', text: { bytes: 44 }, after: { bytes: 40 }, to: 'main' }, 'Sent: Private, 44 bytes\n· added by harness: Private, 40 bytes | Send'],
     // (a message that didn't get through: what became of it, and the item it is kept as)
-    [{ kind: 'send', event: 'kept', text: 'And bring the bowl.', bytes: 19, to: 'family', final: false, implicit: false, delivered: false, message: 0, parts: 0, why: 'ConnectionRefused', item: 12 }, 'Not sent yet: And bring the bowl · why: ConnectionRefused · to: family · item: 12 | Send'],
+    [{ kind: 'send', event: 'kept', text: 'And bring the bowl.', bytes: 19, to: 'family', final: false, implicit: false, delivered: false, message: 0, parts: 0, why: 'ConnectionRefused', item: 12 }, 'Not sent yet: And bring the bowl · why: connection refused · to: family · item: 12 | Send'],
     // (its first messages arrived: `rest` is what did not, in bytes)
-    [{ kind: 'send', event: 'kept', text: 'The whole list.', bytes: 9000, to: 'family', delivered: false, message: 5, parts: 1, rest: 4904, why: 'ConnectionRefused', item: 15 }, 'Sent in part: The whole list · why: ConnectionRefused · to: family · item: 15 | Send'],
+    [{ kind: 'send', event: 'kept', text: 'The whole list.', bytes: 9000, to: 'family', delivered: false, message: 5, parts: 1, rest: 4904, why: 'ConnectionRefused', item: 15 }, 'Sent in part: The whole list · why: connection refused · to: family · item: 15 | Send'],
     [{ kind: 'send', event: 'failed', text: 'The whole list.', bytes: 9000, to: 'main', delivered: false, message: 5, parts: 2, rest: 808, why: 'the chat is gone', item: 16 }, 'Sent in part: The whole list · why: the chat is gone · item: 16 | Send'],
     [{ kind: 'send', event: 'sent', text: 'The whole list.', bytes: 9000, to: 'main', delivered: true, message: 5, parts: 3, rest: 0 }, 'Sent: The whole list. | Send'],
     [{ kind: 'send', event: 'failed', text: 'Dinner at 7.', to: 'family', delivered: false, parts: 0, why: 'the chat is gone', item: 13 }, 'Failed: Dinner at 7 · why: the chat is gone · to: family · item: 13 | Send'],
@@ -3730,10 +3730,10 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'alert', event: 'rang', alert: 2, step: 1, to: '4711', placed: true }, 'Alert 2 rang · step: 1 · to: 4711 · placed: yes | Alert'],
     [{ kind: 'alert', event: 'escalated', alert: 2, member: 'anna', delivered: false, step: 2, why: 'no chat of hers is known' }, 'Alert 2 not delivered · member: anna · step: 2 · why: no chat of hers is known | Alert'],
     [{ kind: 'alert', event: 'announced', alert: 2, step: 1, is_error: true, output: 'no speaker' }, 'Alert 2 not announced · step: 1 · output: no speaker | Alert'],
-    [{ kind: 'workflow', event: 'told', instance: 'trips#3', step: 'tell', member: 'anna', delivered: false, why: 'ConnectionRefused' }, 'Workflow message not delivered: trips#3 · step: tell · member: anna · why: ConnectionRefused | Workflow'],
+    [{ kind: 'workflow', event: 'told', instance: 'trips#3', step: 'tell', member: 'anna', delivered: false, why: 'ConnectionRefused' }, 'Workflow message not delivered: trips#3 · step: tell · member: anna · why: connection refused | Workflow'],
     [{ kind: 'workflow', event: 'told done', instance: 'trips#3', step: 'tell', member: 'anna', delivered: false }, 'Workflow message not delivered: trips#3 · step: tell · member: anna | Workflow'],
     [{ kind: 'workflow', event: 'told', instance: 'trips#3', step: 'tell', member: 'anna', delivered: true }, 'Workflow told: trips#3 · step: tell · member: anna · delivered: yes | Workflow'],
-    [{ kind: 'chat', event: 'held before, sent', conversation: 'family', delivered: false, why: 'ConnectionRefused', item: 9 }, 'Still not sent · in family · why: ConnectionRefused · item: 9 | Chat'],
+    [{ kind: 'chat', event: 'held before, sent', conversation: 'family', delivered: false, why: 'ConnectionRefused', item: 9 }, 'Still not sent · in family · why: connection refused · item: 9 | Chat'],
     [{ kind: 'chat', event: 'held before, sent', item: 9, shown: false }, 'Still not sent · item: 9 | Chat'],
     [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'raw' }, 'Not delivered · why: the messenger refused it | Chat'],
     [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'house-search', what: 'raw' }, 'Not delivered · why: the messenger refused it · in House search | Chat'],
@@ -3752,7 +3752,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'file' }, 'Not delivered: a file · why: the messenger refused it | Chat'],
     [{ kind: 'chat', event: 'not delivered', why: 'the messenger refused it', conversation: 'main', what: 'pin' }, 'Not delivered: a pin · why: the messenger refused it | Chat'],
     [{ kind: 'config', event: 'away off', why: 'first_home' }, 'Away off · why: first home | Config'],
-    [{ kind: 'chat', event: 'away summary', delivered: false, why: 'ConnectionRefused', item: 9 }, 'Away summary not delivered · why: ConnectionRefused · item: 9 | Chat'],
+    [{ kind: 'chat', event: 'away summary', delivered: false, why: 'ConnectionRefused', item: 9 }, 'Away summary not delivered · why: connection refused · item: 9 | Chat'],
     [{ kind: 'inbox', event: 'answered', item: 3, title: title, answer: 'denied with your reason', key: 'text', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: denied with your reason · from the desk | Inbox'],
     [{ kind: 'config', event: 'ending' }, 'Harness stopping | Config'],
     [{ kind: 'config', event: 'goal added', name: 'garden', by: 'owner', agent: 'main', sha256: 'd6' }, 'Goal added: garden | Config · by you'],
@@ -3806,6 +3806,12 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'files', rid: 202, conversation: 'main', run: 'chat', event: 'folder looked at', folders: ['notes'], before: [9], files: ['unknown'], way: '/restore notes 9 puts the folder back' }, 'Folder looked at. /restore notes 9 puts the folder back · notes may differ from snapshot 9 | Files · Run 202 · chat'],
     // (the line of before 0.5.2, one for each folder: its fields by their names, and no run's own line)
     [{ kind: 'files', event: 'cut off', run: 202, folder: 'notes', before: 9, files: 'differ', way: true }, 'Cut off · folder: notes · before: 9 · files: differ · way: yes | Files · 202'],
+    // no error by the program's name for it: the desk's words where it has some (a log of before 0.5.2 has the names)
+    [{ kind: 'chat', event: 'not delivered', why: 'TelegramRefused', bytes: 13 }, 'Not delivered · why: it answers with an error · bytes: 13 | Chat'],
+    [{ kind: 'chat', event: 'desk echo not sent', why: 'RateLimited' }, 'Desk echo not sent · why: it asked to wait | Chat'],
+    [{ kind: 'chat', event: 'not delivered', why: 'it can\'t be reached', bytes: 13 }, 'Not delivered · why: it can\'t be reached · bytes: 13 | Chat'],
+    [{ kind: 'files', event: 'prune failed', why: 'NoSpaceLeft' }, 'Prune failed · why: no space left | Files'],
+    [{ kind: 'chat', event: 'not delivered', why: 'Telegram is off', bytes: 13 }, 'Not delivered · why: Telegram is off · bytes: 13 | Chat'],
     // /stop: "nothing was running" only when nothing was, also not a command a killed harness left
     [{ kind: 'chat', event: 'stop', chat_turn: false, background_runs: 0, client_requests: 0, queued_dropped: 0, still_ending: false, research: 0 }, 'Stop: nothing was running | Chat'],
     [{ kind: 'chat', event: 'stop', chat_turn: false, background_runs: 0, client_requests: 0, queued_dropped: 0, still_ending: false, research: 0, earlier_ended: 1, earlier_left: 0 }, 'Stop · 1 command from before harness stopped ended | Chat'],
@@ -3840,9 +3846,9 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'files', event: 'restore', folder: 'notes', id: 7, before_id: 9, written: 2, deleted: 1, going: [202, 205, 207] }, 'Restore · folder: notes · id: 7 · before id: 9 · written: 2 · deleted: 1 · runs 202, 205 and 207 had commands going there | Files'],
     [{ kind: 'files', event: 'restore', folder: 'notes', id: 7, before_id: 9, written: 2, deleted: 1, going: [] }, 'Restore · folder: notes · id: 7 · before id: 9 · written: 2 · deleted: 1 | Files'],
     // where outside text came from: a case and a job's report in the words of harness's question (src/outside.zig), all else as before
-    [{ kind: 'turn', rid: 260, run: 'chat', event: 'failed', why: 'ConnectionRefused', outside: ['case Boiler leaks', 'job 3', 'page a.example'], outside_more: 2 }, 'Failed · why: ConnectionRefused · outside: the case “Boiler leaks”, the report of job 3, page a.example, and 2 more | Turn · Run 260 · chat'],
+    [{ kind: 'turn', rid: 260, run: 'chat', event: 'failed', why: 'ConnectionRefused', outside: ['case Boiler leaks', 'job 3', 'page a.example'], outside_more: 2 }, 'Failed · why: connection refused · outside: the case “Boiler leaks”, the report of job 3, page a.example, and 2 more | Turn · Run 260 · chat'],
     [{ kind: 'turn', rid: 260, run: 'chat', event: 'summarised', turns: 4, outside: ['case הדוד'] }, 'Summarised · turns: 4 · outside: the case “הדוד” | Turn · Run 260 · chat'],
-    [{ kind: 'turn', rid: 260, run: 'chat', event: 'failed', why: 'ConnectionRefused', outside: ['page a.example', 'job', 'job Boiler', 'mail quoted'], outside_more: 2 }, 'Failed · why: ConnectionRefused · outside: page a.example, job, job Boiler, mail quoted · outside more: 2 | Turn · Run 260 · chat'],
+    [{ kind: 'turn', rid: 260, run: 'chat', event: 'failed', why: 'ConnectionRefused', outside: ['page a.example', 'job', 'job Boiler', 'mail quoted'], outside_more: 2 }, 'Failed · why: connection refused · outside: page a.example, job, job Boiler, mail quoted · outside more: 2 | Turn · Run 260 · chat'],
     [{ kind: 'gate', rid: 260, run: 'chat', tool: 'shell', arg: 'ls', decision: 'ask', outside: ['case Boiler leaks'] }, 'shell · decision: ask · arg: ls | Gate · Run 260 · chat'],
   ];
   for (const [l, said] of lines) eq(await say(l), said, l.kind + ' ' + (l.event || '') + ':');
@@ -3851,7 +3857,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['family item: 12', 1], ['cancelled', 1], ['withdrawn', 1], ['cut off', 5], ['cut off run 202', 1], ['run 202', 2], ['folder looked at', 1], ['/restore notes 9', 3], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 14], ['kept bowl', 1], ['item answered', 6], ['sent in part', 3], ['task done', 4], ['schedule done', 4], ['house search', 6], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 16], ['run 1', 4], ['gate notes/a.md', 2], ['command ended run 205', 4], ['run 205', 4], ['goal run garden', 6], ['rate limited', 2], ['channel asked to wait', 6], ['sent later', 4], ['links now', 1], ['had a command', 2], ['boiler leaks', 1], ['report of job 3', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['family item: 12', 1], ['cancelled', 1], ['withdrawn', 1], ['cut off', 5], ['cut off run 202', 1], ['run 202', 2], ['folder looked at', 1], ['/restore notes 9', 3], ['rang', 1], ['escalated', 0], ['announced', 1], ['workflow told', 1], ['failed', 15], ['kept bowl', 1], ['item answered', 6], ['sent in part', 3], ['task done', 4], ['schedule done', 4], ['house search', 6], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1], ['workflow waits', 3], ['run 15', 16], ['run 1', 4], ['gate notes/a.md', 2], ['command ended run 205', 4], ['run 205', 4], ['goal run garden', 6], ['rate limited', 2], ['channel asked to wait', 6], ['sent later', 4], ['links now', 1], ['had a command', 2], ['boiler leaks', 1], ['report of job 3', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });

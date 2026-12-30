@@ -96,6 +96,13 @@
   var waited = false;
 
   // between the facts of a line: the dot stays with what follows it when the line wraps
+  // Why a message did not get through, by the error's name in a log of
+  // before 0.5.2: the desk's words for it.
+  var WHY = {};
+  ["TelegramRefused", "WhatsAppRefused", "OutsideWindow", "MessagesRefused", "MayNotControlMessages", "MessageGone", "BadReply", "BadResponse", "TooLarge"].forEach(function (name) {
+    WHY[name] = "it answers with an error";
+  });
+  WHY.RateLimited = "it asked to wait";
   var SEP = " ·\u00a0";
   // the same before a paragraph of its own: folded, its line break is a blank
   var BELOW = "\n·\u00a0";
@@ -526,6 +533,14 @@
       if (typeof v === "number" && v > 1e9 && /(^|_)(at|until)$/.test(k)) v = new Date(v * 1000).toISOString();
       // (and some why in a word of the program's, "first_home")
       if (k === "why" && /^[a-z]+(_[a-z]+)+$/.test(v)) v = spaced(v);
+      // (or an error by the name the program has for it, "TelegramRefused":
+      // in the desk's words where it has some, else in its own words apart)
+      if (k === "why" && /^[A-Z][a-z0-9]+([A-Z][a-z0-9]+)+$/.test(v))
+        v =
+          WHY[v] ||
+          v
+            .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+            .toLowerCase();
       return v == null ? "" : words(v);
     }
     function take(k) {
