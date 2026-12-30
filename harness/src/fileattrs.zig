@@ -1,31 +1,32 @@
 //! What a file has beside its content and its permission bits: its owner
 //! and group, its extended attributes and its access list (ACL). A file
 //! that undo or restore puts back is a new one, renamed into the old one's
-//! place; `carry` gives it what the old one had, on macOS and Linux. (On
-//! Windows a file that is there is written in place, and keeps all of it.)
+//! place; `carry` gives it what the old one had, on macOS and Linux. On
+//! Windows `replace` puts it there, by a call that keeps the old one's ACL.
 const std = @import("std");
 const builtin = @import("builtin");
+const clone = @import("clone.zig");
 const Io = std.Io;
 const posix = std.posix;
 const linux = std.os.linux;
 const mac = builtin.os.tag == .macos;
 
 /// The signature of `carry`.
-pub const Fn = *const fn (gpa: std.mem.Allocator, io: Io, from: Io.File, to: Io.File) anyerror!void;
+pub const Fn = *const fn (gpa: std.mem.Allocator, io: Io, from: Io.File, to: Io.File) anyerror!bool;
 
 /// Gives the open file `to`, which harness made just now, the owner and
 /// group, the extended attributes and the access list of the open file
 /// `from`: no more and no less, so an access list that `to` has from its
-/// folder goes. error.NotAsItWas when one of them can't be had (a group the
-/// process isn't in, another account's file): `to` is not used then. Its
-/// permission bits are the caller's to set, after this (on Linux an access
-/// list brings its own).
-pub fn carry(gpa: std.mem.Allocator, io: Io, from: Io.File, to: Io.File) anyerror!void {
-    if (!mac and builtin.os.tag != .linux) return;
+/// folder goes. False: all but the group, which the process isn't in.
+/// error.NotAsItWas when another of them can't be had (another account's
+/// file): `to` is not used then. Its permission bits are the caller's to
+/// set, after this (on Linux an access list brings its own).
+pub fn carry(gpa: std.mem.Allocator, io: Io, from: Io.File, to: Io.File) anyerror!bool {
+    if (!mac and builtin.os.tag != .linux) return true;
     const own = try ids(from);
     const now = try ids(to);
-    if (own.uid != now.uid or own.gid != now.gid)
-        to.setOwner(io, if (own.uid != now.uid) own.uid else null, if (own.gid != now.gid) own.gid else null) catch return error.NotAsItWas;
+    if (own.uid != now.uid) to.setOwner(io, own.uid, null) catch return error.NotAsItWas;
+    const group = if (own.gid == now.gid) true else if (to.setOwner(io, null, own.gid)) true else |_| false;
     const all = try names(gpa, from);
     defer gpa.free(all);
     var it = std.mem.tokenizeScalar(u8, all, 0);
@@ -40,12 +41,48 @@ pub fn carry(gpa: std.mem.Allocator, io: Io, from: Io.File, to: Io.File) anyerro
         }
         set(to, name, value) catch |e| if (!systems(name)) return e;
     }
-    if (mac) return macList(from, to);
+    if (mac) {
+        try macList(from, to);
+        return group;
+    }
     if (std.mem.indexOf(u8, all, linux_list) == null) if (try get(gpa, to, linux_list)) |has| {
         gpa.free(has);
         if (linux.errno(linux.fremovexattr(to.handle, linux_list)) != .SUCCESS) return error.NotAsItWas;
     };
+    return group;
 }
+
+/// The signature of `replace`.
+pub const ReplaceFn = *const fn (a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8) anyerror!void;
+
+/// On Windows: puts the file `tmp` in the open folder `dir` in the place of
+/// its file `name`, which it keeps the ACL, the attributes and the other
+/// streams of. (Compiled and read against its documentation; the tests of it
+/// run on Windows in the CI alone.)
+pub const replace: ?ReplaceFn = if (builtin.os.tag == .windows) windowsReplace else null;
+
+/// ReplaceFileW. error.PlaceEmpty: the old file is gone from its place and
+/// `tmp` is still under its own name (1176; 1177: the old one has another
+/// name). Any other error: both are as they were.
+fn windowsReplace(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8) anyerror!void {
+    if (builtin.os.tag != .windows) return;
+    // (the call takes paths: that of the open folder, as it is now)
+    const at = try dir.realPathFileAlloc(io, ".", a);
+    const size = std.os.windows.PATH_MAX_WIDE + 8;
+    const old = try clone.longPath(try a.alloc(u16, size), try std.fs.path.join(a, &.{ at, name }));
+    const new = try clone.longPath(try a.alloc(u16, size), try std.fs.path.join(a, &.{ at, tmp }));
+    if (ReplaceFileW(old, new, null, 0, null, null).toBool()) return;
+    return switch (GetLastError()) {
+        1176, 1177 => error.PlaceEmpty,
+        5, 32, 33, 1175 => error.AccessDenied,
+        112 => error.NoSpaceLeft,
+        2, 3 => error.FileNotFound,
+        else => error.NotReplaced,
+    };
+}
+
+extern "kernel32" fn ReplaceFileW(replaced: [*:0]const u16, replacement: [*:0]const u16, backup: ?[*:0]const u16, flags: u32, exclude: ?*anyopaque, reserved: ?*anyopaque) callconv(.winapi) std.os.windows.BOOL;
+extern "kernel32" fn GetLastError() callconv(.winapi) u32;
 
 /// The access list of a file on Linux, as an extended attribute.
 const linux_list = "system.posix_acl_access";
@@ -164,11 +201,17 @@ fn macList(from: Io.File, to: Io.File) !void {
         .NOENT, .OPNOTSUPP => {},
         else => return error.NotAsItWas,
     }
-    const got = acl_get_fd_np(to.handle, acl_extended) orelse return;
+    try bare(to);
+}
+
+/// Takes the access list off an open file, on macOS.
+pub fn bare(f: Io.File) !void {
+    if (!mac) return;
+    const got = acl_get_fd_np(f.handle, acl_extended) orelse return;
     _ = acl_free(got);
     const empty = acl_init(1) orelse return error.OutOfMemory;
     defer _ = acl_free(empty);
-    if (acl_set_fd_np(to.handle, empty, acl_extended) != 0) return error.NotAsItWas;
+    if (acl_set_fd_np(f.handle, empty, acl_extended) != 0) return error.NotAsItWas;
 }
 
 /// Whether an open file has an access list.
@@ -207,11 +250,11 @@ test "a_new_file_takes_the_attributes_and_the_access_list_of_the_one_it_replaces
     defer old.close(t.io);
     var new = try tmp.dir.openFile(t.io, "new", .{ .mode = .read_write });
     defer new.close(t.io);
-    var bare = try tmp.dir.openFile(t.io, "bare", .{});
-    defer bare.close(t.io);
+    var plain = try tmp.dir.openFile(t.io, "bare", .{});
+    defer plain.close(t.io);
     // (a file system that keeps none: nothing to carry, and no failure)
     set(old, "user.harness.test", "a value") catch {
-        try carry(t.allocator, t.io, old, new);
+        _ = try carry(t.allocator, t.io, old, new);
         return error.SkipZigTest;
     };
     try set(old, "user.harness.empty", "");
@@ -223,7 +266,7 @@ test "a_new_file_takes_the_attributes_and_the_access_list_of_the_one_it_replaces
         t.allocator.free(r.stderr);
         try t.expect(r.term == .exited and r.term.exited == 0);
     }
-    try carry(t.allocator, t.io, old, new);
+    _ = try carry(t.allocator, t.io, old, new);
     const one = (try get(t.allocator, new, "user.harness.test")).?;
     defer t.allocator.free(one);
     try t.expectEqualStrings("a value", one);
@@ -233,6 +276,6 @@ test "a_new_file_takes_the_attributes_and_the_access_list_of_the_one_it_replaces
     if (!mac) return;
     try t.expect(try hasList(t.allocator, new));
     // from one without a list: the one it had goes
-    try carry(t.allocator, t.io, bare, new);
+    _ = try carry(t.allocator, t.io, plain, new);
     try t.expect(!try hasList(t.allocator, new));
 }

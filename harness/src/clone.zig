@@ -196,7 +196,7 @@ fn windowsCloneOf(io: Io, s: windows.HANDLE, dst: []const u8) anyerror!bool {
 }
 
 /// `path` for the wide APIs, `\\?\` before a drive path so long ones work.
-fn longPath(buf: []u16, path: []const u8) ![*:0]const u16 {
+pub fn longPath(buf: []u16, path: []const u8) ![*:0]const u16 {
     var n: usize = 0;
     const drive = path.len >= 3 and std.ascii.isAlphabetic(path[0]) and path[1] == ':' and (path[2] == '\\' or path[2] == '/');
     if (drive) {

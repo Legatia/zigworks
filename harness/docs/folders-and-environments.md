@@ -124,7 +124,7 @@ has it is 4, and only the whole folder goes back: /restore notes 4.", or "No
 snapshot of notes has new.md." A path that is neither there nor in a snapshot is
 told so ("There is no notse in the workspace, and no snapshot has it."). `/restore` is refused while a run is going or an app does something, it takes a
 snapshot first, writes back each file that differs (whole beside its
-place, then moved into it, on Windows in place; never
+place, then put in it; never
 through a symbolic link, with the permission bits it had then), deletes files the snapshot doesn't have (those
 it had left out stay, also what lies in a folder `skip` named then and
 doesn't now: "2 files the snapshot had left out stay."), and says what it wrote and deleted and the id that
@@ -139,15 +139,12 @@ copy that is damaged is not put back ("its kept copy is damaged"). A folder whos
 permission bits could not be set back is named with a `/` at its end. In a folder that takes no new file (read-only), a file that
 stands there is put back all the same, and so is a file of a folder that was
 read-only when the snapshot was taken: harness lets the folder's owner write in
-it for that moment and takes that back. Where the folder isn't yours to change,
-or a new file can't have the old one's group or attributes, and on Windows,
-it writes the file in place, and should that break off, puts back what stood
-there, or says "only a part of it was written" and overwrites that part at the
-next try. Killed while it writes, harness can leave a file `.harness-tmp-` and 16
+it for that moment and takes that back. A file in a folder that isn't yours to
+change, and one that a new file can't be like (another account's, or with an
+attribute or access list harness may not give), is not put back, and named with
+why. Killed while it writes, harness can leave a file `.harness-tmp-` and 16
 hex digits beside the place; the next snapshot, undo or restore there removes it,
-and it is never kept as yours. A file with a second name (a hard link) is never written in place,
-since the other name would get the content too: "Not put back: d/a.md (it is
-also linked from elsewhere)." One that was to be deleted and couldn't be is "Not removed:
+and it is never kept as yours. One that was to be deleted and couldn't be is "Not removed:
 sub/made (in use or not allowed)." A file that the snapshot taken first leaves out (a `skip` line
 added since, a file grown over 100 MiB, one that can't be read) is not written
 over, since no snapshot has what it holds now: "Left as they are: big.bin
@@ -212,10 +209,12 @@ it is the executable bit alone, and on Windows there are none. A folder that is
 there keeps the bits it has now. A file that is still there keeps its owner and
 group, its extended attributes and its access list as they are now; on macOS and
 Linux it is a new file in the old one's place, so its creation date, file flags
-such as "hidden" and its hard links are not kept. On Windows it is written in
-place, which keeps its own ACL; so a changed file with a hard link (pnpm's
-`node_modules` has them) is not put back there, and named: "Not put back: d/a.md
-(it is also linked from elsewhere)." Files snapshots don't keep (`skip` matches, `.git`,
+such as "hidden" are not kept. Where only its group can't be given (a file made in
+/tmp and moved here has the group `wheel` on macOS), it gets the one the system
+gives a new file, whose members may then do no more than everyone: 640 becomes
+600, 664 becomes 644. On Windows the system puts the new file in the old one's
+place and keeps its own ACL. Another name of the file (a hard link) keeps what it
+had. Files snapshots don't keep (`skip` matches, `.git`,
 symbolic links, files over 100 MiB) are not undone, also when that came after
 the run ("Left as it is: notes/cache/ (left out by skip now)."), and nothing is
 written through a symbolic link. Undo and `/restore` reach what they write,

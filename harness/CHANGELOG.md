@@ -198,12 +198,11 @@ under `harness-vVERSION`.
   that half for a change of yours and left it. Now the file stays as it was,
   and the next `/undo RUN` puts it back once there is room. A file in a
   read-only folder is still put back, as before, and one that is still there
-  keeps its owner and group, extended attributes and access list. On Windows,
-  where a new file would not have the old one's ACL, it is written in place as
-  before; a write that breaks off there puts back what stood there. A changed
-  file that has a second name there (a hard link) is no longer written, since
-  that would change the other one too: "Not put back: d/a.md (it is also
-  linked from elsewhere)."
+  keeps its owner and group, extended attributes and access list, on Windows
+  its own ACL. Another name of it (a hard link) keeps what it had; it was
+  written too. No file is written in place any more: one that a new file
+  can't be like (another account's), and one in a folder that isn't yours to
+  change, is "Not put back", with why.
 - Undo and `/restore` put a file back with the permission bits it had (Linux,
   macOS): a key that only you could read (600) came back readable by everyone
   on the machine (644), a read-only file writable. A folder that is made
