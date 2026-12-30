@@ -1717,8 +1717,11 @@ test "at_no_call_is_a_private_file_or_folder_open_to_others" {
         }
         try w.chmod("priv", 0o700);
         try w.chmod("d", 0o555);
+        try w.put("team", "for the group too");
+        try w.chmod("team", 0o640);
         _ = try w.take(.before, 1);
         // the run opens it all
+        try w.put("team", "changed");
         try w.put("key", "open to all");
         try w.chmod("key", 0o644);
         try w.remove("gone");
@@ -1738,6 +1741,8 @@ test "at_no_call_is_a_private_file_or_folder_open_to_others" {
         errdefer std.debug.print("{t}, {s}: {d} put back, {d} looks, {s}\n", .{ way, if (restore) "restore" else "undo", put_back, Look.n, Look.why });
         try t.expectEqualStrings("", Look.why);
         try t.expect(Look.n > 20 and Look.seen > 0);
-        try t.expectEqual(@as(usize, if (way == .not_ours) 2 else 4), put_back);
+        try t.expectEqual(@as(usize, if (way == .not_ours) 3 else 5), put_back);
+        // another group than it was for may do what all may
+        try t.expectEqual(@as(u16, if (way == .no_group) 0o600 else 0o640), (try w.scan("ws/src")).get("team").?.mode & 0o777);
     };
 }
