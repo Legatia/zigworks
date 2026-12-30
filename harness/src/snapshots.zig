@@ -1071,7 +1071,7 @@ pub const Store = struct {
         for (writes.items) |w| if (w.from != null) back.appendAssumeCapacity(w.path);
         // the folder itself, open: all that is taken away, made or written
         // is reached from it (with the folder gone it is made again)
-        var made: Back = .{ .modes = try b.modes(arena), .stood = &safe.files, .fdir = fdir };
+        var made: Back = .{ .modes = try b.modes(arena), .stood = &safe.files, .stood_at = now.header.time, .fdir = fdir };
         const gone = isGone(s.io, root);
         var top = s.openRoot(arena, name, root, &made) catch |e| {
             // (the errors it can end in differ by system)
@@ -1085,7 +1085,7 @@ pub const Store = struct {
         var begun = false;
         // what the run made goes first, so a file can become a folder
         for (writes.items) |w| if (w.from == null) {
-            s.deleteBack(arena, &cur, root, top, w.path, &was) catch |e| {
+            s.deleteBack(arena, &cur, root, top, w.path, &was, &made) catch |e| {
                 failed.appendAssumeCapacity(.{ .path = w.shown, .why = whyNot(e), .remove = true });
                 continue;
             };
@@ -1606,7 +1606,7 @@ pub const Store = struct {
         for (writes.items) |f| back.appendAssumeCapacity(f.path);
         // the folder itself, open: all that is deleted, made or written is
         // reached from it (gone, it is made again for what goes back)
-        var made: Back = .{ .modes = try target.modes(arena), .stood = &cur.files, .fdir = fdir };
+        var made: Back = .{ .modes = try target.modes(arena), .stood = &cur.files, .stood_at = now.header.time, .fdir = fdir };
         var top: ?Io.Dir = null;
         defer if (top) |d| d.close(s.io);
         defer s.seal(arena, top, &made);
@@ -1618,7 +1618,7 @@ pub const Store = struct {
         // what `id` has no place for goes first, so a file can become a folder
         var looks: Looks = .{};
         for (deletes.items) |p| {
-            s.deleteBack(arena, &looks, src.path, top.?, p, &was.files) catch |e| {
+            s.deleteBack(arena, &looks, src.path, top.?, p, &was.files, &made) catch |e| {
                 failed.appendAssumeCapacity(.{ .path = p, .why = whyNot(e), .remove = true });
                 continue;
             };
@@ -2077,15 +2077,30 @@ pub const Store = struct {
         return n;
     }
 
+    /// Whether the plain file `name` in the open folder `dir`, seen there as
+    /// `st`, is the one the snapshot taken first has at `rel`: written over
+    /// or deleted, only that snapshot has it. Told by its size and time; by
+    /// its content when they differ, or when it was written so late that
+    /// the time says nothing (as for a take).
+    fn asTaken(s: *Store, dir: Io.Dir, name: []const u8, rel: []const u8, st: Io.File.Stat, made: *const Back) !void {
+        const had = (if (made.stood) |x| x.get(rel) else null) orelse return error.ChangedMeanwhile;
+        const window: i128 = @as(i128, made.stood_at - 2) * std.time.ns_per_s;
+        if (st.size == had.size and st.mtime.nanoseconds == had.mtime and had.mtime < window) return;
+        var in = try s.openSeen(dir, name, st, .read_only);
+        defer in.close(s.io);
+        if (!std.mem.eql(u8, &(try hashOpen(s.io, in)).sha, &had.sha)) return error.ChangedMeanwhile;
+    }
+
     /// Deletes the file `rel` in the kept folder open as `top` (at `root`),
     /// never through a link on the way.
-    fn deleteBack(s: *Store, arena: std.mem.Allocator, looks: *Looks, root: []const u8, top: Io.Dir, rel: []const u8, snap: *const std.StringHashMapUnmanaged(File)) !void {
+    fn deleteBack(s: *Store, arena: std.mem.Allocator, looks: *Looks, root: []const u8, top: Io.Dir, rel: []const u8, snap: *const std.StringHashMapUnmanaged(File), made: *const Back) !void {
         if (try s.onNewDrive(arena, looks, root, rel, snap)) return error.NewDrive;
         const up = try s.openDown(arena, top, std.fs.path.dirnamePosix(rel) orelse "", null);
         defer up.close(s.io);
         const name = std.fs.path.basenamePosix(rel);
         const st = try up.dir.statFile(s.io, name, .{ .follow_symlinks = false });
         if (st.kind != .file) return error.NotAFile;
+        try s.asTaken(up.dir, name, rel, st, made);
         try up.dir.deleteFile(s.io, name);
     }
 
@@ -2132,6 +2147,7 @@ pub const Store = struct {
             else => return error.NotAFile,
         };
         const plain = if (there) |st| st.kind == .file else false;
+        if (plain) try s.asTaken(up.dir, name, f.path, there.?, made);
         if (plain and s.in_place) return s.writeInPlace(arena, up.dir, name, f, there.?, begun, made);
         s.writeBeside(arena, up.dir, name, f, there, begun) catch |e| {
             var err: anyerror = e;
@@ -2286,7 +2302,7 @@ pub const Store = struct {
     /// disk, or a kill, would leave a half that no one knows. It goes when
     /// the file is whole again.
     fn writeInPlace(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, name: []const u8, f: File, there: Io.File.Stat, begun: *bool, made: *Back) !void {
-        const stood = (if (made.stood) |st| st.get(f.path) else null) orelse return error.NotKept;
+        const stood = (if (made.stood) |st| st.get(f.path) else null) orelse return error.ChangedMeanwhile;
         var out = try s.openPlain(dir, name, there);
         defer out.close(s.io);
         // (both kept copies, open, before anything of the file is changed)
@@ -2446,6 +2462,8 @@ pub const Store = struct {
         late: std.ArrayList(Late) = .empty,
         /// The files as the snapshot taken first has them: what stood there.
         stood: ?*const std.StringHashMapUnmanaged(File) = null,
+        /// When that one was taken.
+        stood_at: i64 = 0,
         /// The folder's own place in the store (`begun` is kept there).
         fdir: []const u8 = "",
         /// The last file written in place broke off, and what stood there
@@ -3121,6 +3139,7 @@ pub fn whyNot(e: anyerror) []const u8 {
         error.NotAFile => "not a file",
         error.LinkedElsewhere => "it is also linked from elsewhere",
         error.NotTheSame => "another file stands there now",
+        error.ChangedMeanwhile => "it changed meanwhile",
         error.AccessDenied, error.PermissionDenied, error.FileBusy => "in use or not allowed",
         error.NoSpaceLeft, error.DiskQuota => "the disk is full",
         error.CantBeRead => "it can't be read",
@@ -3162,6 +3181,11 @@ const Hashed = struct { sha: [64]u8, size: u64 };
 fn hashFile(io: Io, path: []const u8) !Hashed {
     var f = try Io.Dir.cwd().openFile(io, path, .{ .follow_symlinks = false, .allow_directory = false });
     defer f.close(io);
+    return hashOpen(io, f);
+}
+
+/// The same of a file that was opened just now.
+fn hashOpen(io: Io, f: Io.File) !Hashed {
     var h = Sha256.init(.{});
     var size: u64 = 0;
     var buf: [64 * 1024]u8 = undefined;
@@ -5819,6 +5843,76 @@ test "a_file_that_becomes_another_while_a_snapshot_is_taken_is_kept_with_its_own
     try expectNames(&.{"a.md"}, (try f.store.restore(a, f.source(), taken.id, .{})).written);
     try t.expectEqualStrings("a key", try f.get("a.md"));
     try t.expectEqual(0o600, try modeOf(&f, "a.md"));
+}
+
+/// Something else at work in the folder: it writes `src/` `name` once the
+/// snapshot that is taken first has it (`place`, asked at its end), or at
+/// the first bytes that go back (`write`).
+const Meddled = struct {
+    var dir: ?Io.Dir = null;
+    var name: []const u8 = "";
+    var read = false;
+
+    fn meddle() void {
+        const d = dir orelse return;
+        dir = null;
+        d.writeFile(t.io, .{ .sub_path = name, .data = "mine now" }) catch {};
+    }
+    fn hook(rel: []const u8) void {
+        if (std.mem.endsWith(u8, name, rel)) read = true;
+    }
+    fn place(io: Io, p: []const u8, up: usize) ?Place {
+        if (read) meddle();
+        return placeOf(io, p, up);
+    }
+    fn write(io: Io, out: Io.File, bytes: []const u8, at: u64) anyerror!void {
+        meddle();
+        try writeOut(io, out, bytes, at);
+    }
+};
+
+test "a_file_that_is_changed_after_the_snapshot_taken_first_is_left_as_it_is" {
+    for ([_]bool{ false, true }) |in_place| {
+        if (!posix and !in_place) continue;
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        f.store.in_place = in_place;
+        try f.put("a.md", "1");
+        try f.put("b.md", "2");
+        const before = try runSnap(&f, .before, 41, 0);
+        try f.put("a.md", "the run's");
+        try f.put("b.md", "the run's");
+        try f.put("made.md", "the run's");
+        _ = try runSnap(&f, .after, 41, 0);
+        // one that is to be put back, while another is
+        f.store.write_out = Meddled.write;
+        Meddled.dir = f.tmp.dir;
+        Meddled.name = "src/b.md";
+        const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+        try expectNames(&.{ "src/a.md", "src/made.md" }, u.undone);
+        try t.expectEqual(1, u.failed.len);
+        try t.expectEqualStrings("src/b.md", u.failed[0].path);
+        try t.expectEqualStrings("it changed meanwhile", u.failed[0].why);
+        try t.expectEqualStrings("mine now", try f.get("b.md"));
+        f.store.write_out = writeOut;
+        // one that is to be removed
+        try f.put("made.md", "the run's");
+        f.store.take_hook = Meddled.hook;
+        f.store.place_of = Meddled.place;
+        Meddled.read = false;
+        Meddled.dir = f.tmp.dir;
+        Meddled.name = "src/made.md";
+        const r = try f.store.restore(a, f.source(), before.id, .{});
+        try t.expect(Meddled.dir == null);
+        try expectNames(&.{"b.md"}, r.written);
+        try t.expectEqual(0, r.deleted.len);
+        try t.expectEqual(1, r.failed.len);
+        try t.expectEqualStrings("it changed meanwhile", r.failed[0].why);
+        try t.expect(r.failed[0].remove);
+        try t.expectEqualStrings("mine now", try f.get("made.md"));
+    }
 }
 
 test "a_snapshot_that_can_t_be_read_is_not_one_that_was_pruned" {
