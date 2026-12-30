@@ -23268,7 +23268,10 @@ pub const Core = struct {
     /// What FOLDER names for the snapshot commands, or what to say when it
     /// names nothing they can take.
     fn snapSource(c: *Core, a: std.mem.Allocator, typed: []const u8) !SnapSource {
-        const folder = try folderTyped(a, typed);
+        // a folder may have the quotes in its name: as it is typed first
+        const plain = std.mem.trim(u8, typed, " \t\r\n");
+        const folder = if (c.namesFolder(a, plain) or (try c.snaps.list(a, plain)).len > 0) plain else try folderTyped(a, typed);
+        if (std.mem.trim(u8, folder, " \t\r\n").len == 0) return .{ .say = "No folder is named between the quotes." };
         const src = snapshots_mod.sourceFor(a, c.io, &c.snaps, c.workspace, c.folderRoles(), folder) catch |e| return .{ .say = switch (e) {
             error.NoSuchEnv => try std.fmt.allocPrint(a, "No environment {s}.", .{folder["env:".len..]}),
             error.OutsideWorkspace => try std.fmt.allocPrint(a, "{s} is {s}.", .{ folder, if (snapshots_mod.leadsNowhere(a, c.io, c.workspace, folder)) "a link that leads nowhere" else "outside the workspace" }),
@@ -23296,8 +23299,8 @@ pub const Core = struct {
 
     /// The words in quotes that `x` begins with, and where what follows
     /// them does: plain ones, or those a phone's keyboard puts in their
-    /// place (“my notes”, ‘my notes’, „my notes“). Null: none, or they
-    /// don't close.
+    /// place (“my notes”, ‘my notes’, „my notes“). They close where a word
+    /// ends, so not in `"my notes"/sub`. Null: none, or they don't close.
     fn inQuotes(x: []const u8) ?struct { name: []const u8, end: usize } {
         const Kind = struct { opens: []const u8, closes: []const []const u8 };
         for ([_]Kind{
@@ -23309,14 +23312,12 @@ pub const Core = struct {
         }) |k| {
             if (!std.mem.startsWith(u8, x, k.opens)) continue;
             const from = k.opens.len;
-            var at: ?usize = null;
-            var len: usize = 0;
-            for (k.closes) |mark| if (std.mem.indexOfPos(u8, x, from, mark)) |i| if (at == null or i < at.?) {
-                at = i;
-                len = mark.len;
+            for (from..x.len) |i| for (k.closes) |mark| {
+                const end = i + mark.len;
+                if (std.mem.startsWith(u8, x[i..], mark) and (end == x.len or std.mem.indexOfScalar(u8, " \t\r\n", x[end]) != null))
+                    return .{ .name = x[from..i], .end = end };
             };
-            const i = at orelse return null;
-            return .{ .name = x[from..i], .end = i + len };
+            return null;
         }
         return null;
     }
@@ -36665,6 +36666,39 @@ test "the_snapshot_commands_take_a_folder_s_name_with_spaces_and_in_quotes" {
     try t.expectEqualStrings("No folder no such in the workspace.", try f.core.command(a, "/snapshot \"no such\" label"));
     try expectHas(try f.core.command(a, "/snapshot"), "Use /snapshot FOLDER [LABEL]");
     try t.expectEqualStrings("Snapshot 1 of /: 4 files, 4 changed.", try f.core.command(a, "/snapshot / all of it"));
+}
+
+test "quotes_in_the_snapshot_commands_are_read_as_they_are_meant" {
+    if (builtin.os.tag == .windows) return; // (no name has a quote there)
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    for ([_][]const u8{ "\"q\"", "my notes", "my notes/sub", "it's" }) |name| try Io.Dir.cwd().createDirPath(t.io, try std.fs.path.join(a, &.{ f.core.workspace, name }));
+    for ([_][2][]const u8{
+        // a folder whose own name has the quotes
+        .{ "/snapshot \"q\"", "Snapshot 1 of \"q\": 0 files, 0 changed." },
+        .{ "/snapshot \"q\" now", "Snapshot 2 of \"q\": 0 files, 0 changed." },
+        .{ "/restore \"q\" 1", "Restored \"q\" to 1: nothing differed." },
+        .{ "/changes \"q\" 2", "No changes since 1." },
+        // a quote closes a name only where the word ends
+        .{ "/snapshot \"my notes\"/sub now", "No folder \"my in the workspace." },
+        .{ "/snapshot \"my notes\" /sub now", "Snapshot 1 of my notes: 0 files, 0 changed." },
+        .{ "/snapshot 'it's' now", "Snapshot 1 of it's: 0 files, 0 changed." },
+        // nothing in them
+        .{ "/snapshot \"\"", "No folder is named between the quotes." },
+        .{ "/snapshot \"\" label", "No folder is named between the quotes." },
+        .{ "/restore \"\" 1", "No folder is named between the quotes." },
+        .{ "/restore “” 1", "No folder is named between the quotes." },
+        .{ "/changes ' ' 1", "No folder is named between the quotes." },
+        .{ "/snapshots ''", "No folder is named between the quotes." },
+    }) |x| {
+        errdefer std.debug.print("{s}\n", .{x[0]});
+        try t.expectEqualStrings(x[1], try f.core.command(a, x[0]));
+    }
+    // gone, and with snapshots: still the one that is meant
+    try Io.Dir.cwd().deleteTree(t.io, try std.fs.path.join(a, &.{ f.core.workspace, "\"q\"" }));
+    try expectHas(try f.core.command(a, "/snapshots \"q\""), "Snapshots of \"q\":\n");
 }
 
 test "a_path_inside_a_folder_that_keeps_snapshots_is_told_that_whole_folders_go_back" {
