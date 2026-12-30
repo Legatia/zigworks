@@ -2366,13 +2366,14 @@ pub const Store = struct {
     /// puts it in its place. The file is a new one. It ends with the
     /// permission bits the snapshot has for it; where the snapshot has none
     /// (an older one), with those of the file it replaces and the snapshot's
-    /// executable bit. Until it is whole it is its owner's alone, so it is
-    /// never open to more than it was. Of a file it replaces it has the
-    /// owner, group, attributes and access list, before its first byte
-    /// (`fileattrs.carry`; error.NotAsItWas when it can't have them). Where
-    /// it is the group alone that can't be given (a file that was made in
-    /// /tmp and moved here), it has the one the system gives it, and that
-    /// may do no more than all others may.
+    /// executable bit. Until it is whole it is its owner's alone. Of a file
+    /// it replaces it has the owner, group, attributes and access list,
+    /// before its first byte (`fileattrs.carry`; error.NotAsItWas when it
+    /// can't have them). Where it is the group alone that can't be given (a
+    /// file that was made in /tmp and moved here), it has the one the system
+    /// gives it, and that may do no more than all others may, who are now
+    /// those of the old group too. Where no file is replaced the snapshot's
+    /// bits stay whole, for the group the system gives: a snapshot has none.
     fn writeBeside(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, f: File, there: ?Io.File.Stat, begun: *bool, made: *Back) !void {
         const name = std.fs.path.basenamePosix(f.path);
         const plain = if (there) |st| st.kind == .file else false;
@@ -2629,7 +2630,7 @@ pub const Store = struct {
 
     /// Makes the folder `name`, which is not there, in the open folder `in`
     /// and opens it. Where `made` has a mode for `rel`, its path in the
-    /// snapshot, it gets those bits, never open to more: set on the handle
+    /// snapshot, it gets those bits, at no time more: set on the handle
     /// of the folder that was made, never by its path.
     fn makeFolder(s: *Store, arena: std.mem.Allocator, made: *Back, in: Io.Dir, name: []const u8, rel: []const u8) !Io.Dir {
         if (has_exec) if (made.modes.get(rel)) |m| {

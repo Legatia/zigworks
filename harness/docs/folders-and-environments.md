@@ -229,7 +229,13 @@ such as "hidden" are not kept. Where only its group can't be given (a file made 
 /tmp and moved here has the group `wheel` on macOS), it gets the one the system
 gives a new file, whose members may then do no more than everyone: 640 becomes
 600, 664 becomes 644 (and the undo of an earlier run then finds it "changed
-since"). On Windows the system puts the new file in the old one's
+since"). The members of the group it had count as everyone then: with bits that
+gave that group less than everyone (604) they can do more than before. A file
+that the run deleted, or put another file in the place of, comes back with the
+bits it had and with the group the system gives a new file, since a snapshot
+keeps no group. Its group bits are for that group then: 640 of `wheel` comes back
+as 640 of the folder's group on macOS, there mostly `staff`, which every account
+of the computer is in. On Windows the system puts the new file in the old one's
 place and keeps its own ACL; for that moment the old one is called
 `.harness-old-` and 16 hex digits. Where the new one can't take the place the
 old one goes back to it, and where that fails too the answer names it ("the old

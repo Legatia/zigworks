@@ -213,10 +213,11 @@ under `harness-vVERSION`.
 - Undo and `/restore` put a file back with the permission bits it had (Linux,
   macOS): a key that only you could read (600) came back readable by everyone
   on the machine (644), a read-only file writable. A folder that is made
-  again gets its bits too. The file is never open to more than it was, also
-  not while it is written. A run that only changes a file's bits has changed
-  it, and Undo takes that back. Snapshots taken before this version know the
-  executable bit alone, as before.
+  again gets its bits too. While it is written the file is its owner's alone.
+  Its group can be another than it was, and then others can get at it: see
+  "Undo" in docs/folders-and-environments.md. A run that only changes a file's
+  bits has changed it, and Undo takes that back. Snapshots taken before this
+  version know the executable bit alone, as before.
 - Undo and `/restore` reach every file and folder they write, delete or set
   the mode of from the kept folder itself, one folder at a time, and follow no
   symbolic link on the way (Linux, macOS). They looked first and then went by
