@@ -147,7 +147,8 @@ change, and one that a new file can't be like (another account's, or with an
 attribute or access list harness may not give), is not put back, and named with
 why. Killed while it writes, harness can leave a file `.harness-tmp-` and 16
 hex digits beside the place; the next snapshot, undo or restore there removes it,
-and it is never kept as yours. One that was to be deleted and couldn't be is "Not removed:
+and it is never kept as yours. Killed while it has a read-only folder opened up,
+it leaves that folder writable for its owner. One that was to be deleted and couldn't be is "Not removed:
 sub/made (in use or not allowed)." A file that the snapshot taken first leaves out (a `skip` line
 added since, a file grown over 100 MiB, one that can't be read) is not written
 over, since no snapshot has what it holds now: "Left as they are: big.bin
@@ -211,15 +212,20 @@ reply names it. A folder the run removed is made again.
 A file comes back with the permission bits it had (a key that only you could
 read is yours alone again, from its first byte on; a read-only file is
 read-only), and so does a folder that is made again; a file whose bits alone
-changed counts as changed. From a snapshot taken before 0.5.2
+changed counts as changed. One that the run took every permission from (000)
+can't be read, so nobody knows whether it is as the run left it: "changed since;
+left as it is". From a snapshot taken before 0.5.2
 it is the executable bit alone, and on Windows there are none. A folder that is
 there keeps the bits it has now. A file that is still there keeps its owner and
-group, its extended attributes and its access list as they are now; on macOS and
+group, its extended attributes and its access list as they are now, so a list
+that the run put on a key stays on it and lets in whom it names; a file that is
+gone comes back without the list it had. On macOS and
 Linux it is a new file in the old one's place, so its creation date, file flags
 such as "hidden" are not kept. Where only its group can't be given (a file made in
 /tmp and moved here has the group `wheel` on macOS), it gets the one the system
 gives a new file, whose members may then do no more than everyone: 640 becomes
-600, 664 becomes 644. On Windows the system puts the new file in the old one's
+600, 664 becomes 644 (and the undo of an earlier run then finds it "changed
+since"). On Windows the system puts the new file in the old one's
 place and keeps its own ACL. Another name of the file (a hard link) keeps what it
 had. Files snapshots don't keep (`skip` matches, `.git`,
 symbolic links, files over 100 MiB) are not undone, also when that came after
@@ -268,7 +274,8 @@ and edits nothing. A run undone whole stays undone, whatever later undos do
 with the same files, until a `/restore` puts a folder back to a snapshot that
 has its changes (harness reads it in its log's last 4 MB). What an
 undone run had made does not come back with a later run's undo, in whatever
-order you press: when run 41 made a draft, run 42 removed it and run 41 is
+order you press, while run 41's own snapshots are kept (once they are pruned,
+nobody knows what it made): when run 41 made a draft, run 42 removed it and run 41 is
 undone, the undo of run 42 says "notes/draft.md was made by run 41, which is
 undone; not put back." and leaves it away; a file run 41 had changed goes
 back to what it was before run 41. A run whose undo found nothing left to
