@@ -35,7 +35,7 @@ const beside_digits = 16;
 /// octal follows.
 const folder_why = "dir ";
 /// The file in a folder's place in the store that names the files a write
-/// in place left half done (`Store.noteBegun`).
+/// in place may have left half done (`Store.noteBegun`).
 const begun_name = "begun";
 const has_exec = Io.File.Permissions.has_executable_bit;
 
@@ -886,7 +886,8 @@ pub const Store = struct {
         var links: std.ArrayList(Linked) = .empty;
         var theirs: std.ArrayList(Theirs) = .empty;
         const fdir = try s.folderDir(arena, name);
-        var marks = try s.begunIn(arena, fdir);
+        // (one that can't be read: a half is "changed since" then, and left)
+        const marks: Begun = s.begunIn(arena, fdir) catch |e| if (e == error.OutOfMemory) return error.OutOfMemory else .empty;
         const out_after = try mapsOf(arena, &.{}, af.skipped);
         for (keys.keys()) |key| {
             var members: std.ArrayList([]const u8) = .empty;
@@ -945,9 +946,7 @@ pub const Store = struct {
             if (!as_left and marks.count() > 0) {
                 as_left = for (members.items) |m| {
                     if (try s.standsAs(arena, &cur, root, m, &is)) continue;
-                    const mark = marks.get(m) orelse break false;
-                    const now = try s.nowCached(arena, &cur, root, m);
-                    if (now != .file or !std.mem.eql(u8, &now.file.sha, &mark)) break false;
+                    if (!s.isHalf(arena, &marks, m, try s.nowCached(arena, &cur, root, m))) break false;
                 } else true;
             }
             if (!as_left) {
@@ -1035,7 +1034,7 @@ pub const Store = struct {
                 try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = whyNot(e), .remove = true });
                 continue;
             };
-            s.clearBegun(arena, fdir, &marks, w.path);
+            s.clearBegun(arena, fdir, w.path);
             const shown = try shownPath(arena, base, w.path);
             try undone.append(arena, shown);
             try removed.append(arena, shown);
@@ -1053,7 +1052,7 @@ pub const Store = struct {
                 try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = try whyNotWhole(arena, e, &made) });
                 continue;
             };
-            s.clearBegun(arena, fdir, &marks, w.path);
+            s.clearBegun(arena, fdir, w.path);
             try undone.append(arena, try shownPath(arena, base, w.path));
         };
         if (left.items.len > n_left) res.left = try sorted(arena, left.items);
@@ -1446,7 +1445,7 @@ pub const Store = struct {
         const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (notThere(e)) .absent else .other;
         if (st.kind != .file) return .other;
         const h = hashFile(s.io, abs) catch return .other;
-        return .{ .file = .{ .sha = h.sha, .exec = if (has_exec) st.permissions.toMode() & 0o111 != 0 else false, .mode = bitsOf(st) } };
+        return .{ .file = .{ .sha = h.sha, .size = h.size, .exec = if (has_exec) st.permissions.toMode() & 0o111 != 0 else false, .mode = bitsOf(st) } };
     }
 
     /// Puts `src` back as at snapshot `id`. It takes a snapshot first, so
@@ -1535,7 +1534,6 @@ pub const Store = struct {
         // the folder itself, open: all that is deleted, made or written is
         // reached from it (gone, it is made again for what goes back)
         var made: Back = .{ .modes = try target.modes(arena), .stood = &cur.files, .fdir = fdir };
-        var marks = try s.begunIn(arena, fdir);
         var top: ?Io.Dir = null;
         defer if (top) |d| d.close(s.io);
         defer s.seal(arena, top, &made);
@@ -1554,7 +1552,7 @@ pub const Store = struct {
                 try failed.append(arena, .{ .path = p, .why = whyNot(e), .remove = true });
                 continue;
             };
-            s.clearBegun(arena, fdir, &marks, p);
+            s.clearBegun(arena, fdir, p);
             try deleted.append(arena, p);
         }
         var back: std.ArrayList([]const u8) = .empty;
@@ -1575,7 +1573,7 @@ pub const Store = struct {
                 try failed.append(arena, .{ .path = f.path, .why = try whyNotWhole(arena, e, &made) });
                 continue;
             };
-            s.clearBegun(arena, fdir, &marks, f.path);
+            s.clearBegun(arena, fdir, f.path);
             try written.append(arena, f.path);
         }
         const stays = try keptList(arena, &kept);
@@ -2035,7 +2033,7 @@ pub const Store = struct {
     fn writeBack(s: *Store, arena: std.mem.Allocator, top: Io.Dir, f: File, begun: *bool, made: *Back) !void {
         // (its kept copy first: without it nothing is made or touched)
         {
-            var in = Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, f.sha), .{}) catch |e| return if (e == error.FileNotFound) error.NotKept else e;
+            var in = try s.openKept(arena, f.sha);
             in.close(s.io);
         }
         const in_dir = std.fs.path.dirnamePosix(f.path) orelse "";
@@ -2132,9 +2130,14 @@ pub const Store = struct {
 
     /// Writes the kept copy `sha` into the open file `out`, from its start.
     fn fill(s: *Store, arena: std.mem.Allocator, out: Io.File, sha: [64]u8) !void {
-        var in = Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, sha), .{}) catch |e| return if (e == error.FileNotFound) error.NotKept else e;
+        var in = try s.openKept(arena, sha);
         defer in.close(s.io);
         try s.pour(in, out);
+    }
+
+    /// Opens the kept copy `sha`.
+    fn openKept(s: *Store, arena: std.mem.Allocator, sha: [64]u8) !Io.File {
+        return Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, sha), .{}) catch |e| if (e == error.FileNotFound) error.NotKept else e;
     }
 
     fn pour(s: *Store, in: Io.File, out: Io.File) !void {
@@ -2188,17 +2191,23 @@ pub const Store = struct {
     /// When nothing of its content was touched, its bits are put back and
     /// the file is as it was. A write that breaks off after the cut leaves
     /// half a file, so what stood there (as the snapshot taken first has
-    /// it, `made.stood`) is written back then, with its bits. Only where
-    /// that fails too is the half noted in the store (`noteBegun`): the
-    /// next undo knows it for harness's own and writes over it, the answer
-    /// says that only a part was written (`made.part`), and `begun` names
-    /// the way back.
+    /// it, `made.stood`; without that nothing is written) is written back
+    /// then, with its bits. Where that fails too, a half stands there: the
+    /// answer says that only a part was written (`made.part`), `begun` names
+    /// the way back, and the next undo knows it for harness's own and writes
+    /// over it, because the store has a note of it (`noteBegun`). The note
+    /// is made before the cut, while the disk takes it: afterwards a full
+    /// disk, or a kill, would leave a half that no one knows. It goes when
+    /// the file is whole again.
     fn writeInPlace(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, name: []const u8, f: File, there: Io.File.Stat, begun: *bool, made: *Back) !void {
+        const stood = (if (made.stood) |st| st.get(f.path) else null) orelse return error.NotKept;
         var out = try s.openPlain(dir, name, there);
         defer out.close(s.io);
-        // (its kept copy, open, before anything of the file is changed)
-        var in = Io.Dir.cwd().openFile(s.io, try s.objectPath(arena, f.sha), .{}) catch |e| return if (e == error.FileNotFound) error.NotKept else e;
+        // (both kept copies, open, before anything of the file is changed)
+        var in = try s.openKept(arena, f.sha);
         defer in.close(s.io);
+        var back_in = try s.openKept(arena, stood.sha);
+        defer back_in.close(s.io);
         // (as they are on the handle: what was seen there may have changed)
         const had = bitsOf(try out.stat(s.io));
         const want: ?Bits = f.mode orelse if (had) |h| withExec(h, f.exec) else null;
@@ -2207,12 +2216,12 @@ pub const Store = struct {
         // they can be is found out now, by setting those it has. Where they
         // can't, nothing is written.
         if (had) |h| if (narrow != null or (want != null and want.? != h)) try s.set_bits(s.io, out, h);
-        // (narrowed, and nothing else yet: on a failure they are as they were)
-        if (narrow) |n| try s.set_bits(s.io, out, n);
+        const half_before = try s.noteBegun(arena, made.fdir, f.path, &.{ f.sha, stood.sha });
         // From here on every failure is undone: the content first (what
         // stood there, as the snapshot taken first has it), then the bits.
         var cut = false;
         const done: anyerror!void = blk: {
+            if (narrow) |n| s.set_bits(s.io, out, n) catch |e| break :blk e;
             out.setLength(s.io, 0) catch |e| break :blk e;
             cut = true;
             s.pour(in, out) catch |e| break :blk e;
@@ -2220,17 +2229,15 @@ pub const Store = struct {
         };
         done catch |e| {
             if (cut) {
-                const old: ?File = if (made.stood) |st| st.get(f.path) else null;
-                const back: anyerror!void = if (old) |o| blk: {
+                const back: anyerror!void = blk: {
                     out.setLength(s.io, 0) catch |x| break :blk x;
-                    break :blk s.fill(arena, out, o.sha);
-                } else error.NotKept;
+                    break :blk s.pour(back_in, out);
+                };
                 back catch {
                     // a half stands there (never open to more than the file
-                    // was): said, noted for the next undo, and with a way back
+                    // was): said, noted already, and with a way back
                     begun.* = true;
                     made.part = true;
-                    s.noteBegun(arena, made.fdir, f.path, out) catch {};
                     return e;
                 };
             }
@@ -2238,8 +2245,11 @@ pub const Store = struct {
             if (had) |h| s.bitsTo(out, h) catch {
                 made.narrowed = true;
             };
+            // (when that is a half of an earlier try, its note stays)
+            if (!half_before) s.clearBegun(arena, made.fdir, f.path);
             return e;
         };
+        s.clearBegun(arena, made.fdir, f.path);
     }
 
     /// Sets the permission bits of the open file `out` to `bits`, where it
@@ -2252,59 +2262,93 @@ pub const Store = struct {
         try s.set_bits(s.io, out, bits);
     }
 
-    /// Notes that what stands at `rel` (the open file `out`) is the part
-    /// harness wrote when a write in place broke off: `fdir`/begun has a
-    /// line of it, its SHA-256 and its path.
-    fn noteBegun(s: *Store, arena: std.mem.Allocator, fdir: []const u8, rel: []const u8, out: Io.File) !void {
-        if (fdir.len == 0) return;
-        var h = Sha256.init(.{});
-        var at: u64 = 0;
-        var buf: [64 * 1024]u8 = undefined;
-        while (true) {
-            const got = try out.readPositionalAll(s.io, &buf, at);
-            if (got == 0) break;
-            h.update(buf[0..got]);
-            at += got;
-        }
+    /// The files of a folder that a write in place may have left half done,
+    /// by path, each with the kept copies (by SHA-256) it was being written
+    /// from: a half is a beginning of one of them (`isHalf`).
+    const Begun = std.StringArrayHashMapUnmanaged([]const [64]u8);
+
+    /// Notes, before the file at `rel` is cut, that a beginning of one of
+    /// `from` may stand there from now on: `fdir`/begun has a line for each,
+    /// the SHA-256 and the path. True: a half of it was noted before.
+    fn noteBegun(s: *Store, arena: std.mem.Allocator, fdir: []const u8, rel: []const u8, from: []const [64]u8) !bool {
+        if (fdir.len == 0) return error.NotKept;
         var marks = try s.begunIn(arena, fdir);
-        try marks.put(arena, rel, std.fmt.bytesToHex(h.finalResult(), .lower));
+        const before = marks.contains(rel);
+        for (from) |sha| try addBegun(arena, &marks, rel, sha);
         try s.writeBegun(arena, fdir, &marks);
+        return before;
     }
 
-    /// The files of a folder that a write in place left half done, by path:
-    /// what stands there when it is still harness's half (its SHA-256).
-    const Begun = std.StringArrayHashMapUnmanaged([64]u8);
+    fn addBegun(arena: std.mem.Allocator, marks: *Begun, rel: []const u8, sha: [64]u8) !void {
+        const got = try marks.getOrPut(arena, rel);
+        const had: []const [64]u8 = if (got.found_existing) got.value_ptr.* else &.{};
+        for (had) |x| if (std.mem.eql(u8, &x, &sha)) return;
+        got.value_ptr.* = try std.mem.concat(arena, [64]u8, &.{ had, &.{sha} });
+    }
+
+    /// Whether what stands at `rel` is a half that harness left there: the
+    /// beginning, and not all, of a kept copy it was being written from.
+    /// (Nothing is lost by taking it for that: the copy has all of it.)
+    fn isHalf(s: *Store, arena: std.mem.Allocator, marks: *const Begun, rel: []const u8, now: Now) bool {
+        if (now != .file) return false;
+        for (marks.get(rel) orelse return false) |sha| {
+            const got = s.beginning(arena, sha, now.file.size) catch continue;
+            if (std.mem.eql(u8, &(got orelse continue), &now.file.sha)) return true;
+        }
+        return false;
+    }
+
+    /// The SHA-256 of the first `n` bytes of kept copy `sha`; null: it has
+    /// no more than those.
+    fn beginning(s: *Store, arena: std.mem.Allocator, sha: [64]u8, n: u64) !?[64]u8 {
+        var in = try s.openKept(arena, sha);
+        defer in.close(s.io);
+        if ((try in.stat(s.io)).size <= n) return null;
+        var h = Sha256.init(.{});
+        var buf: [64 * 1024]u8 = undefined;
+        var left = n;
+        while (left > 0) {
+            const got = try readSome(in, s.io, buf[0..@intCast(@min(left, buf.len))]);
+            if (got == 0) return null;
+            h.update(buf[0..got]);
+            left -= got;
+        }
+        return std.fmt.bytesToHex(h.finalResult(), .lower);
+    }
 
     fn begunIn(s: *Store, arena: std.mem.Allocator, fdir: []const u8) !Begun {
         var out: Begun = .empty;
-        const text = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(arena, &.{ fdir, begun_name }), arena, .limited(16 << 20)) catch return out;
+        const text = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(arena, &.{ fdir, begun_name }), arena, .limited(16 << 20)) catch |e| return if (e == error.FileNotFound) out else e;
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |line| {
             if (line.len < 66 or line[64] != '\t') continue;
-            try out.put(arena, try util.unescapeField(arena, line[65..]), line[0..64].*);
+            try addBegun(arena, &out, try util.unescapeField(arena, line[65..]), line[0..64].*);
         }
         return out;
     }
 
     fn writeBegun(s: *Store, arena: std.mem.Allocator, fdir: []const u8, marks: *const Begun) !void {
         const path = try std.fs.path.join(arena, &.{ fdir, begun_name });
-        if (marks.count() == 0) return Io.Dir.cwd().deleteFile(s.io, path) catch {};
+        if (marks.count() == 0) return Io.Dir.cwd().deleteFile(s.io, path);
         var out: std.ArrayList(u8) = .empty;
-        for (marks.keys(), marks.values()) |rel, sha| {
+        for (marks.keys(), marks.values()) |rel, from| for (from) |sha| {
             try out.print(arena, "{s}\t", .{&sha});
             try util.escapeField(&out, arena, rel);
             try out.append(arena, '\n');
-        }
+        };
         try Io.Dir.cwd().createDirPath(s.io, fdir);
         const tmp = try std.fmt.allocPrint(arena, "{s}.tmp", .{path});
         try Io.Dir.cwd().writeFile(s.io, .{ .sub_path = tmp, .data = out.items, .flags = .{ .permissions = util.private_file } });
         try Io.Dir.rename(Io.Dir.cwd(), tmp, Io.Dir.cwd(), path, s.io);
     }
 
-    /// `rel` is whole again, or gone: no half of it is noted any more.
-    fn clearBegun(s: *Store, arena: std.mem.Allocator, fdir: []const u8, marks: *Begun, rel: []const u8) void {
+    /// `rel` is whole again, or gone: no half of it is noted any more. (A
+    /// note that can't be taken out stays. It says nothing of a whole file:
+    /// `isHalf`.)
+    fn clearBegun(s: *Store, arena: std.mem.Allocator, fdir: []const u8, rel: []const u8) void {
+        var marks = s.begunIn(arena, fdir) catch return;
         if (!marks.swapRemove(rel)) return;
-        s.writeBegun(arena, fdir, marks) catch {};
+        s.writeBegun(arena, fdir, &marks) catch {};
     }
 
     /// What goes back from one snapshot: its folders' modes (`Snap.modes`),
@@ -2635,7 +2679,7 @@ pub const Store = struct {
 /// A file as it is now: absent, a file, or something else.
 const Now = union(enum) {
     absent,
-    file: struct { sha: [64]u8, exec: bool, mode: ?Bits = null },
+    file: struct { sha: [64]u8, size: u64, exec: bool, mode: ?Bits = null },
     other,
 };
 
@@ -4798,6 +4842,80 @@ test "a_file_written_in_place_that_breaks_off_is_as_it_was_or_known_for_harness_
     const four = (try f.store.undo(a, 41, f.root, null)).folders[0];
     try expectNames(&.{"src/d/a.md"}, four.left);
     try t.expectEqualStrings("mine now", try f.get("d/a.md"));
+}
+
+/// A full disk that the store is on too: from the first write on, `dir`,
+/// the folder's own place in the store, takes no file either.
+const FullStore = struct {
+    var dir: ?Io.Dir = null;
+    var path: []const u8 = "";
+
+    fn write(io: Io, out: Io.File, bytes: []const u8, at: u64) anyerror!void {
+        if (dir) |d| {
+            dir = null;
+            try d.setFilePermissions(io, path, .fromMode(0o555), .{});
+        }
+        return FullAtFirst.write(io, out, bytes, at);
+    }
+};
+
+test "a_half_is_known_for_harness_s_own_whatever_becomes_of_the_store_and_of_other_files" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const place = try std.fmt.allocPrint(a, "store/folders/{s}", .{&folderKey("src")});
+    const was: []const u8 = "as it was before the run";
+    for ([_][]const u8{ "d/a.md", "d/b.md" }) |p| try f.put(p, was);
+    _ = try runSnap(&f, .before, 41, 0);
+    for ([_][]const u8{ "d/a.md", "d/b.md" }) |p| try f.put(p, "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    try setMode(&f, "d", 0o555);
+    defer setMode(&f, "d", 0o755) catch {};
+    f.store.no_lift = true;
+    // the disk is full, for the store as well: the write breaks off, and so
+    // does the way back. It was noted before anything was cut
+    f.store.write_out = FullStore.write;
+    FullStore.dir = f.tmp.dir;
+    FullStore.path = place;
+    FullAtFirst.after = 0;
+    FullAtFirst.fails = 2;
+    const one = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try f.tmp.dir.setFilePermissions(t.io, place, .fromMode(0o755), .{});
+    try t.expectEqual(2, one.failed.len);
+    try t.expectEqualStrings("the disk is full; only a part of it was written", one.failed[0].why);
+    try t.expect(!std.mem.eql(u8, was, try f.get("d/a.md")));
+    // (b.md could not be noted by then: it was not touched)
+    try t.expectEqualStrings("src/d/b.md", one.failed[1].path);
+    try t.expectEqualStrings("the run's", try f.get("d/b.md"));
+    const two = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{ "src/d/a.md", "src/d/b.md" }, two.undone);
+    try t.expectEqual(0, two.left.len);
+    for ([_][]const u8{ "d/a.md", "d/b.md" }) |p| try t.expectEqualStrings(was, try f.get(p));
+    // a half of b.md, then one of a.md while b.md is put back: the note of
+    // the one does not go with the other's
+    f.store.write_out = FullAtFirst.write;
+    for ([_][]const u8{ "d/a.md", "d/b.md" }) |p| try f.put(p, "the run's");
+    FullAtFirst.after = 1;
+    FullAtFirst.fails = 2;
+    try expectNames(&.{"src/d/a.md"}, (try f.store.undo(a, 41, f.root, null)).folders[0].undone);
+    try f.put("d/a.md", "the run's");
+    FullAtFirst.after = 0;
+    FullAtFirst.fails = 2;
+    try expectNames(&.{"src/d/b.md"}, (try f.store.undo(a, 41, f.root, null)).folders[0].undone);
+    const last = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/d/a.md"}, last.undone);
+    try t.expectEqualStrings(was, try f.get("d/a.md"));
+    try t.expect(f.gone(try std.fmt.allocPrint(a, "{s}/begun", .{place})));
+    // where it can't be noted, nothing is cut
+    try f.put("d/a.md", "the run's");
+    try f.tmp.dir.createDirPath(t.io, try std.fmt.allocPrint(a, "{s}/begun", .{place}));
+    const no = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(0, no.undone.len);
+    try t.expectEqual(1, no.failed.len);
+    try t.expectEqual(0, no.snapshot);
+    try t.expectEqualStrings("the run's", try f.get("d/a.md"));
 }
 
 /// A file whose permission bits can't be set at the `fails_at`th try (from
