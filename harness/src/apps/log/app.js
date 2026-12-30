@@ -97,12 +97,14 @@
 
   // between the facts of a line: the dot stays with what follows it when the line wraps
   // Why a message did not get through, by the error's name in a log of
-  // before 0.5.2: the desk's words for it.
+  // before 0.5.2: the desk's words for it. Names that other work has too (a
+  // model's answer, a voice note) mean this of a message alone (UNSENT).
   var WHY = {};
-  ["TelegramRefused", "WhatsAppRefused", "OutsideWindow", "MessagesRefused", "MayNotControlMessages", "MessageGone", "BadReply", "BadResponse", "TooLarge"].forEach(function (name) {
+  ["TelegramRefused", "WhatsAppRefused", "OutsideWindow", "MessagesRefused", "MayNotControlMessages", "MessageGone"].forEach(function (name) {
     WHY[name] = "it answers with an error";
   });
-  WHY.RateLimited = "it asked to wait";
+  var WHY_UNSENT = { BadReply: WHY.TelegramRefused, BadResponse: WHY.TelegramRefused, TooLarge: WHY.TelegramRefused, RateLimited: "it asked to wait" };
+  var UNSENT = /\bnot (delivered|sent|told|edited|posted|pinned)\b/;
   var SEP = " ·\u00a0";
   // the same before a paragraph of its own: folded, its line break is a blank
   var BELOW = "\n·\u00a0";
@@ -543,6 +545,7 @@
       if (k === "why" && /^[A-Z][a-z0-9]+([A-Z][a-z0-9]+)+$/.test(v))
         v =
           WHY[v] ||
+          ((l.delivered === false || UNSENT.test(event)) && WHY_UNSENT[v]) ||
           v
             .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
             .toLowerCase();

@@ -3813,6 +3813,9 @@ await check('log/app.js: every line says what it is about, by the names the desk
     // no error by the program's name for it: the desk's words where it has some (a log of before 0.5.2 has the names)
     [{ kind: 'chat', event: 'not delivered', why: 'TelegramRefused', bytes: 13 }, 'Not delivered · why: it answers with an error · bytes: 13 | Chat'],
     [{ kind: 'chat', event: 'desk echo not sent', why: 'RateLimited' }, 'Desk echo not sent · why: it asked to wait | Chat'],
+    // the same names of another event's error say nothing of a channel
+    [{ kind: 'chat', event: 'voice note not transcribed', why: 'TooLarge' }, 'Voice note not transcribed · why: too large | Chat'],
+    [{ kind: 'chat', event: 'photo not read', why: 'BadResponse' }, 'Photo not read · why: bad response | Chat'],
     [{ kind: 'chat', event: 'not delivered', why: 'it can\'t be reached', bytes: 13 }, 'Not delivered · why: it can\'t be reached · bytes: 13 | Chat'],
     [{ kind: 'files', event: 'prune failed', why: 'NoSpaceLeft' }, 'Prune failed · why: no space left | Files'],
     [{ kind: 'chat', event: 'not delivered', why: 'Telegram is off', bytes: 13 }, 'Not delivered · why: Telegram is off · bytes: 13 | Chat'],
