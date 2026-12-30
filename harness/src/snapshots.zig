@@ -746,61 +746,62 @@ pub const Store = struct {
         var unremoved: usize = 0;
         var refused: usize = 0;
         var why: std.ArrayList(u8) = .empty;
+        // From the first folder that is written in on no error ends this:
+        // what was done has to be told. So the lists have their room now,
+        // and a folder that can't be undone for an error is `refused`.
+        inline for (.{ &done, &pruned, &cut, &seen, &into }) |l| try l.ensureTotalCapacity(arena, pairs.len);
         for (pairs) |p| {
             if (only) |those| if (p.after != null and !holds(those, p.name)) {
                 if (p.changed == 0) continue;
                 out.already += p.changed;
-                try done.append(arena, .{ .name = p.name });
-                try seen.append(arena, p.name);
+                done.appendAssumeCapacity(.{ .name = p.name });
+                seen.appendAssumeCapacity(p.name);
                 continue;
             };
-            const fdir = try s.folderDir(arena, p.name);
-            const b: ?Snap = if (p.before) |id| s.load(arena, fdir, id) catch null else null;
-            const af: ?Snap = if (p.after) |id| s.load(arena, fdir, id) catch null else null;
-            if (b == null or af == null) {
-                if (b != null and p.after == null) try cut.append(arena, .{ .name = p.name, .before = p.before.?, .time = b.?.header.time }) else try pruned.append(arena, p.name);
-                try seen.append(arena, p.name);
-                continue;
-            }
-            // the runs undone before that ended in this folder before this one began
-            var earlier: std.ArrayList(Earlier) = .empty;
-            // and were undone after it had begun
-            for (undone_runs) |u| if (u.run != rid and u.at(p.name) >= p.before.?) for (try pairsIn(arena, table, u.run)) |q| {
-                if (!std.mem.eql(u8, q.name, p.name)) continue;
-                const q_after = q.after orelse continue;
-                if (q_after <= p.before.?) try earlier.append(arena, .{ .run = u.run, .before = q.before orelse continue, .after = q_after });
+            var as_before: usize = 0;
+            var uf = switch (s.undoPair(arena, table, rid, workspace, f, p, undone_runs, &as_before) catch |e| Pairs{ .undone = .{ .name = p.name, .refused = whyNot(e) } }) {
+                .nothing => {
+                    out.already += as_before;
+                    continue;
+                },
+                .cut => |x| {
+                    cut.appendAssumeCapacity(x);
+                    seen.appendAssumeCapacity(p.name);
+                    continue;
+                },
+                .pruned => {
+                    pruned.appendAssumeCapacity(p.name);
+                    seen.appendAssumeCapacity(p.name);
+                    continue;
+                },
+                .undone => |x| x,
             };
-            std.mem.sort(Earlier, earlier.items, {}, struct {
-                fn lt(_: void, x: Earlier, y: Earlier) bool {
-                    return x.after > y.after;
-                }
-            }.lt);
-            var uf = (try s.undoFolder(arena, rid, workspace, f, p.name, b.?, af.?, &out.already, earlier.items)) orelse continue;
-            uf.before = p.before.?;
+            out.already += as_before;
+            uf.before = p.before orelse 0;
             undone += uf.undone.len;
             theirs += uf.theirs.len;
-            if (uf.undone.len > 0) try into.append(arena, p.name);
+            if (uf.undone.len > 0) into.appendAssumeCapacity(p.name);
             left += uf.left.len;
             links += uf.links.len;
-            if (uf.links.len > 0) try notUndone(&why, arena, p.name, if (uf.links.len == 1) "1 is a link now" else try std.fmt.allocPrint(arena, "{d} are links now", .{uf.links.len}));
+            if (uf.links.len > 0) notUndone(&why, arena, p.name, if (uf.links.len == 1) "1 is a link now" else std.fmt.allocPrint(arena, "{d} are links now", .{uf.links.len}) catch "some are links now");
             kept += keptFiles(uf.kept);
             failed += uf.failed.len;
             for (uf.failed) |x| unremoved += @intFromBool(x.remove);
             if (uf.refused) |w| {
                 refused += 1;
-                try notUndone(&why, arena, p.name, w);
+                notUndone(&why, arena, p.name, w);
             }
-            try done.append(arena, uf);
-            try seen.append(arena, p.name);
+            done.appendAssumeCapacity(uf);
+            seen.appendAssumeCapacity(p.name);
         }
         out.folders = done.items;
         out.pruned = pruned.items;
         out.cut = cut.items;
         // (why there is no "after" is not known here: `Cut.why`)
-        for (pruned.items) |n| try notUndone(&why, arena, n, "its snapshots were pruned");
-        for (cut.items) |x| try notUndone(&why, arena, x.name, "no snapshot was taken after the run");
+        for (pruned.items) |n| notUndone(&why, arena, n, "its snapshots were pruned");
+        for (cut.items) |x| notUndone(&why, arena, x.name, "no snapshot was taken after the run");
         const where = if (into.items.len > 0) into.items else seen.items;
-        if (where.len > 0) line.folders = try std.mem.join(arena, ", ", where);
+        if (where.len > 0) line.folders = std.mem.join(arena, ", ", where) catch where[0];
         for ([_]*?usize{ &line.undone, &line.left, &line.links, &line.kept, &line.already, &line.theirs, &line.failed, &line.unremoved, &line.refused }, [_]usize{ undone, left, links, kept, out.already, theirs, failed, unremoved, refused }) |to, n| {
             if (n > 0) to.* = n;
         }
@@ -846,12 +847,48 @@ pub const Store = struct {
         return false;
     }
 
-    fn notUndone(why: *std.ArrayList(u8), arena: std.mem.Allocator, name: []const u8, reason: []const u8) !void {
-        try why.print(arena, "{s}{s}: {s}", .{ if (why.items.len > 0) "; " else "", if (std.mem.eql(u8, name, "/")) "the workspace" else name, reason });
+    /// (for the log's line alone, so what there is no room for is left out)
+    fn notUndone(why: *std.ArrayList(u8), arena: std.mem.Allocator, name: []const u8, reason: []const u8) void {
+        why.print(arena, "{s}{s}: {s}", .{ if (why.items.len > 0) "; " else "", if (std.mem.eql(u8, name, "/")) "the workspace" else name, reason }) catch {};
+    }
+
+    /// What came of one folder of the run: `nothing` was changed there, or
+    /// a snapshot of it is missing (`cut`: the "after").
+    const Pairs = union(enum) { nothing, cut: Cut, pruned, undone: UndoFolder };
+
+    /// The undo of the run's pair `p`. An error: nothing was changed.
+    fn undoPair(s: *Store, arena: std.mem.Allocator, table: []const Heads, rid: u64, workspace: []const u8, f: ?*const folders.Folders, p: Pair, undone_runs: []const UndoneRun, already: *usize) !Pairs {
+        const fdir = try s.folderDir(arena, p.name);
+        // (none: gone since its header was read, or never there)
+        var two: [2]?Snap = .{ null, null };
+        for ([_]?u64{ p.before, p.after }, &two) |which, *to| to.* = s.load(arena, fdir, which orelse continue) catch |e| switch (@as(anyerror, e)) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NoSuchSnapshot => null,
+            else => return .{ .undone = .{ .name = p.name, .refused = "its snapshots can't be read" } },
+        };
+        const b, const af = two;
+        if (b != null and p.after == null) return .{ .cut = .{ .name = p.name, .before = p.before.?, .time = b.?.header.time } };
+        if (b == null or af == null) return .pruned;
+        // the runs undone before that ended in this folder before this one
+        // began, and were undone after it had begun
+        var earlier: std.ArrayList(Earlier) = .empty;
+        for (undone_runs) |u| if (u.run != rid and u.at(p.name) >= p.before.?) for (try pairsIn(arena, table, u.run)) |q| {
+            if (!std.mem.eql(u8, q.name, p.name)) continue;
+            const q_after = q.after orelse continue;
+            if (q_after <= p.before.?) try earlier.append(arena, .{ .run = u.run, .before = q.before orelse continue, .after = q_after });
+        };
+        std.mem.sort(Earlier, earlier.items, {}, struct {
+            fn lt(_: void, x: Earlier, y: Earlier) bool {
+                return x.after > y.after;
+            }
+        }.lt);
+        return if (try s.undoFolder(arena, rid, workspace, f, p.name, b.?, af.?, already, earlier.items)) |uf| .{ .undone = uf } else .nothing;
     }
 
     /// The undo of one folder the run snapshotted; null when the run
-    /// changed no file in it.
+    /// changed no file in it. An error: nothing was changed there. From the
+    /// first file that is on its way back all that goes wrong is told in
+    /// what it returns.
     fn undoFolder(s: *Store, arena: std.mem.Allocator, rid: u64, workspace: []const u8, f: ?*const folders.Folders, name: []const u8, b: Snap, af: Snap, already: *usize, earlier: []Earlier) !?UndoFolder {
         const ch = try changesBetween(arena, null, b.files, af.files);
         if (ch.added.len + ch.changed.len + ch.removed.len == 0) return null;
@@ -889,7 +926,7 @@ pub const Store = struct {
         var keys: std.StringArrayHashMapUnmanaged(void) = .empty;
         for ([_][]const []const u8{ ch.added, ch.changed, ch.removed }) |paths| for (paths) |p| try keys.put(arena, groupOf(p, &was_all, &is_all), {});
         var cur: Looks = .{};
-        const Write = struct { key: []const u8, path: []const u8, from: ?File };
+        const Write = struct { key: []const u8, path: []const u8, from: ?File, shown: []const u8 };
         var writes: std.ArrayList(Write) = .empty;
         var left: std.ArrayList([]const u8) = .empty;
         var links: std.ArrayList(Linked) = .empty;
@@ -971,7 +1008,7 @@ pub const Store = struct {
                 } else try left.append(arena, try shownPath(arena, base, key));
                 continue;
             }
-            for (members.items) |m| if (!sameFile(based.get(m), is.get(m))) try writes.append(arena, .{ .key = key, .path = m, .from = based.get(m) });
+            for (members.items) |m| if (!sameFile(based.get(m), is.get(m))) try writes.append(arena, .{ .key = key, .path = m, .from = based.get(m), .shown = try shownPath(arena, base, m) });
         }
         res.left = try sorted(arena, left.items);
         std.mem.sort(Theirs, theirs.items, {}, struct {
@@ -1008,7 +1045,7 @@ pub const Store = struct {
             // (one the run took away isn't there: a look may find another,
             // whose name differs in its capitals)
             if (is.get(w.path) == null) continue;
-            if (stay.contains(w.key) or safe.files.contains(w.path) or s.thereNow(arena, root, w.path, null) == .none) continue;
+            if (stay.contains(w.key) or safe.files.contains(w.path) or try s.thereNow(arena, root, w.path, null) == .none) continue;
             try stay.put(arena, w.key, {});
             try s.keepAsIs(arena, &kept, base, w.key, w.path, &safe);
         }
@@ -1020,6 +1057,15 @@ pub const Store = struct {
         };
         writes.shrinkRetainingCapacity(n);
         if (n == 0) return res;
+        // (room for all there will be to tell: see above)
+        var undone: std.ArrayList([]const u8) = .empty;
+        var removed: std.ArrayList([]const u8) = .empty;
+        var failed: std.ArrayList(Failed) = .empty;
+        var back: std.ArrayList([]const u8) = .empty;
+        inline for (.{ &undone, &removed, &back }) |l| try l.ensureTotalCapacity(arena, n);
+        try left.ensureUnusedCapacity(arena, n);
+        try failed.ensureTotalCapacity(arena, 2 * n + 1);
+        for (writes.items) |w| if (w.from != null) back.appendAssumeCapacity(w.path);
         // the folder itself, open: all that is taken away, made or written
         // is reached from it (with the folder gone it is made again)
         var made: Back = .{ .modes = try b.modes(arena), .stood = &safe.files, .fdir = fdir };
@@ -1034,41 +1080,39 @@ pub const Store = struct {
         defer top.close(s.io);
         defer s.seal(arena, top, &made);
         var begun = false;
-        var undone: std.ArrayList([]const u8) = .empty;
-        var removed: std.ArrayList([]const u8) = .empty;
-        var failed: std.ArrayList(Failed) = .empty;
         // what the run made goes first, so a file can become a folder
         for (writes.items) |w| if (w.from == null) {
             s.deleteBack(arena, &cur, root, top, w.path, &was) catch |e| {
-                try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = whyNot(e), .remove = true });
+                failed.appendAssumeCapacity(.{ .path = w.shown, .why = whyNot(e), .remove = true });
                 continue;
             };
             s.clearBegun(arena, fdir, w.path);
-            const shown = try shownPath(arena, base, w.path);
-            try undone.append(arena, shown);
-            try removed.append(arena, shown);
+            undone.appendAssumeCapacity(w.shown);
+            removed.appendAssumeCapacity(w.shown);
         };
-        var back: std.ArrayList([]const u8) = .empty;
-        for (writes.items) |w| if (w.from != null) try back.append(arena, w.path);
-        try s.respell(arena, root, top, back.items);
+        s.respell(arena, root, top, back.items);
         for (writes.items) |w| if (w.from) |file| {
             // one made since, or a name in other capitals that stays
-            if (is.get(w.path) == null and s.thereNow(arena, root, w.path, null) != .none) {
-                try left.append(arena, try shownPath(arena, base, w.path));
+            const made_since = is.get(w.path) == null and (s.thereNow(arena, root, w.path, null) catch |e| {
+                failed.appendAssumeCapacity(.{ .path = w.shown, .why = whyNot(e) });
+                continue;
+            }) != .none;
+            if (made_since) {
+                left.appendAssumeCapacity(w.shown);
                 continue;
             }
             s.writeBack(arena, top, file, &begun, &made) catch |e| {
-                try failed.append(arena, .{ .path = try shownPath(arena, base, w.path), .why = try whyNotWhole(arena, e, &made) });
+                failed.appendAssumeCapacity(.{ .path = w.shown, .why = whyNotWhole(arena, e, &made) });
                 continue;
             };
             s.clearBegun(arena, fdir, w.path);
-            try undone.append(arena, try shownPath(arena, base, w.path));
+            undone.appendAssumeCapacity(w.shown);
         };
         s.seal(arena, top, &made);
-        try made.looseTo(arena, base, &failed);
-        if (left.items.len > n_left) res.left = try sorted(arena, left.items);
-        res.undone = try sorted(arena, undone.items);
-        res.removed = try sorted(arena, removed.items);
+        made.looseTo(arena, base, &failed);
+        if (left.items.len > n_left) res.left = sorted(arena, left.items) catch left.items;
+        res.undone = sorted(arena, undone.items) catch undone.items;
+        res.removed = sorted(arena, removed.items) catch removed.items;
         res.failed = failed.items;
         if (undone.items.len > 0 or begun) res.snapshot = first.id;
         return res;
@@ -1228,7 +1272,7 @@ pub const Store = struct {
         const bare = found.files.items.len + found.skipped.items.len == 0;
         var gone: usize = 0;
         for (was.values()) |x| {
-            const now = s.nowOf(arena, root, x.path);
+            const now = try s.nowOf(arena, root, x.path);
             if (sameAs(now, x)) continue;
             if (now != .absent or !bare) return .differ;
             gone += 1;
@@ -1307,7 +1351,7 @@ pub const Store = struct {
     /// found under a name it doesn't have is not there.
     fn nowCached(s: *Store, arena: std.mem.Allocator, looks: *Looks, root: []const u8, rel: []const u8) !Now {
         if (looks.now.get(rel)) |n| return n;
-        var n = s.nowOf(arena, root, rel);
+        var n = try s.nowOf(arena, root, rel);
         if (fold and n == .file and !try s.spelled(arena, looks, root, rel)) n = .absent;
         try looks.now.put(arena, rel, n);
         return n;
@@ -1396,8 +1440,13 @@ pub const Store = struct {
 
     /// The folders on the way to `paths` whose names differ in their
     /// capitals only, and that have nothing in them by now, go: `writeBack`
-    /// makes them anew, spelled as the files' paths are.
-    fn respell(s: *Store, arena: std.mem.Allocator, root: []const u8, top: Io.Dir, paths: []const []const u8) !void {
+    /// makes them anew, spelled as the files' paths are. One that can't be
+    /// taken away keeps its spelling: the files go into it all the same.
+    fn respell(s: *Store, arena: std.mem.Allocator, root: []const u8, top: Io.Dir, paths: []const []const u8) void {
+        s.respellAll(arena, root, top, paths) catch {};
+    }
+
+    fn respellAll(s: *Store, arena: std.mem.Allocator, root: []const u8, top: Io.Dir, paths: []const []const u8) !void {
         if (!fold) return;
         var looks: Looks = .{};
         var seen: std.StringHashMapUnmanaged(void) = .empty;
@@ -1450,9 +1499,9 @@ pub const Store = struct {
     /// What `rel` under `root` is now: absent, a file (its content's hash
     /// and executable bit), or something else (a folder, a symbolic link,
     /// or one on the way).
-    fn nowOf(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8) Now {
-        s.checkWay(arena, root, rel) catch |e| return if (notThere(e)) .absent else .other;
-        const abs = std.fs.path.join(arena, &.{ root, native(arena, rel) catch return .other }) catch return .other;
+    fn nowOf(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8) error{OutOfMemory}!Now {
+        s.checkWay(arena, root, rel) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else if (notThere(e)) .absent else .other;
+        const abs = try std.fs.path.join(arena, &.{ root, try native(arena, rel) });
         const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (notThere(e)) .absent else .other;
         if (st.kind != .file) return .other;
         const h = hashFile(s.io, abs) catch return .other;
@@ -1522,7 +1571,7 @@ pub const Store = struct {
                     }
                 } else if (cur.out(m) == null) {
                     if (want) |w| try writes.append(arena, w);
-                } else switch (s.thereNow(arena, src.path, m, want)) {
+                } else switch (try s.thereNow(arena, src.path, m, want)) {
                     .none => if (want) |w| try writes.append(arena, w),
                     .same => {},
                     .other => {
@@ -1542,6 +1591,16 @@ pub const Store = struct {
                 try s.keepAsIs(arena, &kept, "", key, m, &cur);
             } else try keptAdd(arena, &kept, key, if (std.mem.eql(u8, out_then.?, key)) "the snapshot had left it out" else try std.fmt.allocPrint(arena, "the snapshot had left out its {s}", .{std.fs.path.basenamePosix(out_then.?)}));
         }
+        // From the first file on no error ends this: all is told in what it
+        // returns. So the lists have their room now.
+        var written: std.ArrayList([]const u8) = .empty;
+        var deleted: std.ArrayList([]const u8) = .empty;
+        var failed: std.ArrayList(Failed) = .empty;
+        var back: std.ArrayList([]const u8) = .empty;
+        inline for (.{ &written, &back }) |l| try l.ensureTotalCapacity(arena, writes.items.len);
+        try deleted.ensureTotalCapacity(arena, deletes.items.len);
+        try failed.ensureTotalCapacity(arena, deletes.items.len + 2 * writes.items.len + 1);
+        for (writes.items) |f| back.appendAssumeCapacity(f.path);
         // the folder itself, open: all that is deleted, made or written is
         // reached from it (gone, it is made again for what goes back)
         var made: Back = .{ .modes = try target.modes(arena), .stood = &cur.files, .fdir = fdir };
@@ -1552,60 +1611,63 @@ pub const Store = struct {
             if (!gone) return e;
             return .{ .before_id = first.id, .written = &.{}, .deleted = &.{}, .failed = &.{}, .refused = try cantMake(arena, e) };
         };
-        var written: std.ArrayList([]const u8) = .empty;
-        var deleted: std.ArrayList([]const u8) = .empty;
-        var failed: std.ArrayList(Failed) = .empty;
         var begun = false;
         // what `id` has no place for goes first, so a file can become a folder
         var looks: Looks = .{};
         for (deletes.items) |p| {
             s.deleteBack(arena, &looks, src.path, top.?, p, &was.files) catch |e| {
-                try failed.append(arena, .{ .path = p, .why = whyNot(e), .remove = true });
+                failed.appendAssumeCapacity(.{ .path = p, .why = whyNot(e), .remove = true });
                 continue;
             };
             s.clearBegun(arena, fdir, p);
-            try deleted.append(arena, p);
+            deleted.appendAssumeCapacity(p);
         }
-        var back: std.ArrayList([]const u8) = .empty;
-        for (writes.items) |f| try back.append(arena, f.path);
-        if (top) |d| try s.respell(arena, src.path, d, back.items);
+        if (top) |d| s.respell(arena, src.path, d, back.items);
         for (writes.items) |f| {
             // one it neither kept nor named (another program made it since,
             // a name in another case)
-            if (!cur.files.contains(f.path)) switch (s.thereNow(arena, src.path, f.path, f)) {
+            if (!cur.files.contains(f.path)) switch (s.thereNow(arena, src.path, f.path, f) catch |e| {
+                failed.appendAssumeCapacity(.{ .path = f.path, .why = whyNot(e) });
+                continue;
+            }) {
                 .none => {},
                 .same => continue,
                 .other => {
-                    try s.keepAsIs(arena, &kept, "", f.path, f.path, &cur);
+                    s.keepAsIs(arena, &kept, "", f.path, f.path, &cur) catch failed.appendAssumeCapacity(.{ .path = f.path, .why = "not in the snapshot taken first" });
                     continue;
                 },
             };
             s.writeBack(arena, top.?, f, &begun, &made) catch |e| {
-                try failed.append(arena, .{ .path = f.path, .why = try whyNotWhole(arena, e, &made) });
+                failed.appendAssumeCapacity(.{ .path = f.path, .why = whyNotWhole(arena, e, &made) });
                 continue;
             };
             s.clearBegun(arena, fdir, f.path);
-            try written.append(arena, f.path);
+            written.appendAssumeCapacity(f.path);
         }
         s.seal(arena, top, &made);
-        try made.looseTo(arena, "", &failed);
-        const stays = try keptList(arena, &kept);
+        made.looseTo(arena, "", &failed);
+        const stays = keptList(arena, &kept) catch kept.values();
         s.logLine(.{ .event = "restore", .folder = src.name, .id = id, .before_id = first.id, .written = written.items.len, .deleted = deleted.items.len, .left = keptFiles(stays), .going = if (going.len > 0) going else null });
-        return .{ .before_id = first.id, .written = try sorted(arena, written.items), .deleted = try sorted(arena, deleted.items), .failed = failed.items, .begun = begun, .left_out = left_out, .kept = stays };
+        return .{ .before_id = first.id, .written = sorted(arena, written.items) catch written.items, .deleted = sorted(arena, deleted.items) catch deleted.items, .failed = failed.items, .begun = begun, .left_out = left_out, .kept = stays };
     }
 
     const There = enum { none, same, other };
 
     /// Whether a file is at `rel` under `root` now, and whether it is as
     /// `want` has it. A link, a folder and what is behind a link are no
-    /// file: `writeBack` sees to those, and nothing is lost by it.
-    fn thereNow(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8, want: ?File) There {
-        s.checkWay(arena, root, rel) catch return .none;
-        const abs = std.fs.path.join(arena, &.{ root, native(arena, rel) catch return .other }) catch return .other;
+    /// file: `writeBack` sees to those, and nothing is lost by it. What
+    /// can't be looked at counts as another file, never as none.
+    fn thereNow(s: *Store, arena: std.mem.Allocator, root: []const u8, rel: []const u8, want: ?File) error{OutOfMemory}!There {
+        s.checkWay(arena, root, rel) catch |e| return switch (@as(anyerror, e)) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.FileNotFound, error.NotDir, error.LinkOnTheWay, error.NotAFolder => .none,
+            else => .other,
+        };
+        const abs = try std.fs.path.join(arena, &.{ root, try native(arena, rel) });
         const st = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch |e| return if (notThere(e)) .none else .other;
         if (st.kind != .file) return .none;
         const w = want orelse return .other;
-        return if (st.size == w.size and sameAs(s.nowOf(arena, root, rel), w)) .same else .other;
+        return if (st.size == w.size and sameAs(try s.nowOf(arena, root, rel), w)) .same else .other;
     }
 
     /// Names in `kept` that the group `key` stays, because snapshot `cur`
@@ -2073,8 +2135,9 @@ pub const Store = struct {
                 if (now & 0o300 == 0o300) break :lift;
                 const as_kept = if (made.modes.get(in_dir)) |m| m == now else false;
                 if (!plain and !as_kept) break :lift;
+                made.roomForOne(arena) catch break :lift;
                 s.set_dir_bits(s.io, own, all | 0o300) catch break :lift;
-                defer s.set_dir_bits(s.io, own, all) catch made.keepsBits(arena, in_dir);
+                defer s.set_dir_bits(s.io, own, all) catch made.keepsBits(in_dir);
                 s.writeBeside(arena, up.dir, name, f, there, begun) catch |again| {
                     err = again;
                     break :lift;
@@ -2388,16 +2451,23 @@ pub const Store = struct {
         /// back (`looseTo` says so).
         loose: std.StringArrayHashMapUnmanaged(void) = .empty,
 
-        fn keepsBits(b: *Back, arena: std.mem.Allocator, path: []const u8) void {
-            b.loose.put(arena, path, {}) catch {};
+        /// Room in `loose` for one more, and for each of `late`: before
+        /// the bits of a folder are touched.
+        fn roomForOne(b: *Back, arena: std.mem.Allocator) !void {
+            try b.loose.ensureUnusedCapacity(arena, b.late.items.len + 1);
+        }
+
+        fn keepsBits(b: *Back, path: []const u8) void {
+            b.loose.putAssumeCapacity(path, {});
         }
 
         /// Names those folders among what `failed`; `base`: the kept folder
         /// as the paths there begin.
-        fn looseTo(b: *Back, arena: std.mem.Allocator, base: []const u8, failed: *std.ArrayList(Failed)) !void {
+        fn looseTo(b: *Back, arena: std.mem.Allocator, base: []const u8, failed: *std.ArrayList(Failed)) void {
             for (b.loose.keys()) |path| {
-                const shown = if (path.len > 0) try shownPath(arena, base, path) else if (base.len > 0) base else ".";
-                try failed.append(arena, .{ .path = try std.fmt.allocPrint(arena, "{s}/", .{shown}), .why = "its permission bits could not be set back" });
+                const above = if (base.len > 0 and path.len > 0) "/" else "";
+                const shown = std.fmt.allocPrint(arena, "{s}{s}{s}/", .{ if (base.len + path.len > 0) base else ".", above, path }) catch path;
+                failed.append(arena, .{ .path = shown, .why = "its permission bits could not be set back" }) catch return;
             }
         }
 
@@ -2472,6 +2542,9 @@ pub const Store = struct {
             // harness has to get in and write there: what it adds for that is
             // its owner's alone, and goes again in `seal`
             const open = m | 0o700;
+            const path = try arena.dupe(u8, rel);
+            try made.late.ensureUnusedCapacity(arena, 1);
+            try made.roomForOne(arena);
             try in.createDir(s.io, name, .fromMode(open));
             // (one that can't be given its bits is not left there: the next
             // try would take it for one that is there, and leave them)
@@ -2483,7 +2556,7 @@ pub const Store = struct {
             const from = modeBits(st) & 0o7000;
             // (the process's mask may have taken bits from it)
             try s.set_dir_bits(s.io, dir, from | open);
-            if (open != m) try made.late.append(arena, .{ .path = try arena.dupe(u8, rel), .mode = from | m, .inode = st.inode });
+            if (open != m) made.late.appendAssumeCapacity(.{ .path = path, .mode = from | m, .inode = st.inode });
             return dir;
         };
         try in.createDir(s.io, name, .default_dir);
@@ -2499,7 +2572,7 @@ pub const Store = struct {
         const dir = top orelse return;
         if (has_exec) {
             var i = made.late.items.len;
-            while (i > 0) : (i -= 1) s.sealOne(arena, dir, made.late.items[i - 1]) catch made.keepsBits(arena, made.late.items[i - 1].path);
+            while (i > 0) : (i -= 1) s.sealOne(arena, dir, made.late.items[i - 1]) catch made.keepsBits(made.late.items[i - 1].path);
         }
     }
 
@@ -2543,12 +2616,11 @@ pub const Store = struct {
 
     /// Why a file was not put back; with what `made.part` adds, once: only
     /// a part of it was written, in place.
-    fn whyNotWhole(arena: std.mem.Allocator, e: anyerror, made: *Back) ![]const u8 {
+    fn whyNotWhole(arena: std.mem.Allocator, e: anyerror, made: *Back) []const u8 {
         defer made.part = false;
         defer made.narrowed = false;
-        if (made.part) return std.fmt.allocPrint(arena, "{s}; only a part of it was written", .{whyNot(e)});
-        if (made.narrowed) return std.fmt.allocPrint(arena, "{s}; its permission bits are fewer now", .{whyNot(e)});
-        return whyNot(e);
+        const more = if (made.part) "only a part of it was written" else if (made.narrowed) "its permission bits are fewer now" else return whyNot(e);
+        return std.fmt.allocPrint(arena, "{s}; {s}", .{ whyNot(e), more }) catch more;
     }
 
     /// What is said of a folder `openRoot` couldn't make.
@@ -5701,6 +5773,106 @@ test "a_run_whose_after_was_refused_says_why_it_can_t_be_undone" {
     try t.expectEqualStrings("src", res.cut[0].name);
     try t.expectEqual(1, res.cut[0].before);
     try expectHas(try f.logText(), "\"event\":\"snapshot skipped\",\"folder\":\"src\",\"why\":\"over 1 files\",\"when\":\"after\",\"rid\":61");
+}
+
+test "a_snapshot_that_can_t_be_read_is_not_one_that_was_pruned" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "1");
+    const before = try runSnap(&f, .before, 41, 0);
+    try f.put("a.md", "2");
+    _ = try runSnap(&f, .after, 41, 0);
+    // its first line is whole, what follows isn't
+    const text = try f.snapText("src", before.id);
+    const end = std.mem.indexOfScalar(u8, text, '\n').? + 1;
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "store/folders/{s}/{d}", .{ &folderKey("src"), before.id }), .data = try std.mem.concat(a, u8, &.{ text[0..end], "torn" }) });
+    const u = try f.store.undo(a, 41, f.root, null);
+    try t.expectEqual(0, u.pruned.len);
+    try t.expectEqualStrings("its snapshots can't be read", u.folders[0].refused.?);
+    try t.expectEqualStrings("2", try f.get("a.md"));
+}
+
+test "an_undo_or_a_restore_that_ends_in_an_error_has_changed_nothing_and_else_all_is_told" {
+    // memory runs out at each step in turn, the first time and from then on
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const dirs = [_][]const u8{ "src", "web" };
+    const names = [_][]const u8{ "made.md", "changed.md", "sub/gone.md" };
+    const state = struct {
+        /// As before the run, or as it left it.
+        fn put(fx: *Fx, before: bool) !void {
+            const al = fx.arena.allocator();
+            for (dirs) |d| for (names, 0..) |name, i| {
+                const p = try std.fs.path.join(al, &.{ d, name });
+                try fx.tmp.dir.createDirPath(t.io, std.fs.path.dirname(p).?);
+                if (i == if (before) @as(usize, 0) else 2) {
+                    fx.tmp.dir.deleteFile(t.io, p) catch |e| if (e != error.FileNotFound) return e;
+                } else try fx.tmp.dir.writeFile(t.io, .{ .sub_path = p, .data = if (before) "before" else "the run's" });
+            };
+            // (only the run's two snapshots stay)
+            for (dirs) |d| {
+                const fdir = try fx.store.folderDir(al, d);
+                for (try fx.store.ids(al, fdir)) |id| if (id > 2) fx.store.deleteSnapshot(al, fdir, id);
+            }
+        }
+        /// Whether file `i` of `d` is as before the run.
+        fn back(fx: *Fx, d: []const u8, i: usize) !bool {
+            const al = fx.arena.allocator();
+            const text = fx.tmp.dir.readFileAlloc(t.io, try std.fs.path.join(al, &.{ d, names[i] }), al, .unlimited) catch |e| if (e == error.FileNotFound) return i == 0 else return e;
+            const before = std.mem.eql(u8, text, "before");
+            // (whole, the one or the other)
+            try t.expect(before or std.mem.eql(u8, text, "the run's"));
+            return before;
+        }
+        fn has(list: []const []const u8, d: []const u8, name: []const u8, whole: bool) bool {
+            for (list) |x| if (std.mem.endsWith(u8, x, name) and (!whole or std.mem.startsWith(u8, x, d))) return true;
+            return false;
+        }
+    };
+    try state.put(&f, true);
+    for (dirs) |d| _ = try runSnapOf(&f, d, .before, 41);
+    try state.put(&f, false);
+    for (dirs) |d| _ = try runSnapOf(&f, d, .after, 41);
+    for ([_][2]bool{ .{ true, false }, .{ false, false }, .{ true, true }, .{ false, true } }) |way| {
+        const undo, const in_place = way;
+        f.store.in_place = in_place;
+        var n: usize = 0;
+        while (true) : (n += 1) {
+            errdefer std.debug.print("{s}{s}, allocation {d}\n", .{ if (undo) "undo" else "restore", if (in_place) " in place" else "", n });
+            try state.put(&f, false);
+            var arena: std.heap.ArenaAllocator = .init(t.allocator);
+            defer arena.deinit();
+            var failing: t.FailingAllocator = .init(arena.allocator(), .{ .fail_index = n });
+            if (undo) {
+                if (f.store.undo(failing.allocator(), 41, f.root, null)) |u| {
+                    for (dirs) |d| for (names, 0..) |name, i| {
+                        const uf = for (u.folders) |x| {
+                            if (std.mem.eql(u8, x.name, d)) break x;
+                        } else return error.TestUnexpectedResult;
+                        if (try state.back(&f, d, i)) try t.expect(state.has(uf.undone, d, name, true)) else {
+                            const told = for (uf.failed) |x| {
+                                if (std.mem.endsWith(u8, x.path, name)) break true;
+                            } else uf.refused != null;
+                            try t.expect(told);
+                        }
+                    };
+                } else |_| for (dirs) |d| for (0..names.len) |i| try t.expect(!try state.back(&f, d, i));
+            } else if (f.store.restore(failing.allocator(), f.source(), 1, .{})) |r| {
+                for (names, 0..) |name, i| if (r.refused == null) {
+                    if (try state.back(&f, "src", i)) try t.expect(state.has(r.written, "", name, false) or state.has(r.deleted, "", name, false)) else {
+                        const told = for (r.failed) |x| {
+                            if (std.mem.eql(u8, x.path, name)) break true;
+                        } else false;
+                        try t.expect(told);
+                    }
+                };
+            } else |_| for (0..names.len) |i| try t.expect(!try state.back(&f, "src", i));
+            if (!failing.has_induced_failure) break;
+        }
+    }
 }
 
 test "an_undo_s_line_says_what_was_not_undone_and_why" {
