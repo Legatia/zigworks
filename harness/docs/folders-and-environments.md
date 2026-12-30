@@ -81,7 +81,14 @@ get them.
 the number given): one before a run's first call that can change it (a
 `write_file` in it, or any `shell` command, since harness can't see what
 a command changes) and one when that run ends; a helper's changes count
-for the run that delegated it. You take one with `/snapshot FOLDER
+for the run that delegated it. The count is of versions: a snapshot that
+found something changed since the one before it, or one you or the agent
+took. A run that changed nothing in the folder takes no place, and its two
+snapshots go when it ends (`/undo` of it says "Run 41 changed no files in
+folders that keep snapshots."; the folder's newest snapshot stays, whatever
+it is). So a run that changed files can be undone until 50 newer versions
+of that folder are there, however many runs only looked: the snapshot taken
+before it is kept with the one taken after it. You take one with `/snapshot FOLDER
 [LABEL]`, and the agent with its `snapshot` tool, of any workspace
 folder. A folder inside one
 that keeps snapshots can't set its own.

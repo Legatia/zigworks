@@ -213,6 +213,13 @@ under `harness-vVERSION`.
   now says "notes/draft.md was made by run 41, which is undone; not put
   back." A file the undone run had changed goes back to what it was before
   that run. The other order was right already.
+- A folder's "newest 50" snapshots are 50 versions of it now. Every run with
+  a command took two snapshots of every folder that keeps them, changed or
+  not, and each took a place: after 25 such runs (a schedule every 15
+  minutes: six hours) a run that had changed files was "too old to undo",
+  and `/snapshots` listed 50 rows "0 changed". A run that changed nothing
+  in a folder now keeps none there, and the snapshot before a run stays as
+  long as the one after it.
 - "Nothing more of run 41 was undone." says "more" only where some of it was
   undone before.
 - Undo says "notes/e is a link now; not undone." of a file a run put a symbolic

@@ -7227,6 +7227,10 @@ pub const Core = struct {
             res.once = true;
         };
         if (log) |*l| try c.readCut(a, rid, &res, l);
+        // (a run that changed nothing keeps no snapshots; the log has them)
+        if (!res.found) if (log) |*l| if (l.snaps.changedNothing(rid)) {
+            res.found = true;
+        };
         if (res.folders.len > 0) _ = c.snaps.prune(a, c.folderRoles()) catch {};
         // a group reads the outcome too: counts and folders, not file names
         const outcome = try undo_mod.outcomeFor(a, rid, res, pressed, c.isShared(conv));
@@ -25433,6 +25437,22 @@ pub const Core = struct {
             return null;
         }
 
+        /// Whether the log has run `rid`'s snapshots, and each "after" of it
+        /// found nothing changed since its "before", taken just before it.
+        fn changedNothing(u: *const RunSnaps, rid: u64) bool {
+            var any = false;
+            for (u.list.items) |x| {
+                if (x.when != .after or x.rid != rid) continue;
+                if (x.files != 0) return false;
+                const b = for (u.list.items) |y| {
+                    if (y.when == .before and y.rid == x.rid and std.mem.eql(u8, y.folder, x.folder)) break y;
+                } else return false;
+                if (b.id + 1 != x.id) return false;
+                any = true;
+            }
+            return any;
+        }
+
         /// The runs that count as undone now: taken back whole, or with
         /// nothing left to take back when their undo was asked for, and no
         /// restore since brought their changes again. What they had made of
@@ -36483,6 +36503,35 @@ test "three_runs_on_one_file_undone_in_any_order_leave_the_folder_as_before_them
     }
 }
 
+test "runs_that_change_nothing_in_a_folder_don_t_push_out_the_one_that_did" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = 4\n");
+    try runInNotes(&f, notes, 41, &.{.{ "old.md", "new" }}); // 1, 2
+    // 25 runs with a command that leaves the folder alone, old snapshots
+    // going after each as after a run
+    for (100..125) |rid| {
+        try runInNotes(&f, notes, rid, &.{});
+        _ = try f.core.snaps.prune(a, f.core.folderRoles());
+    }
+    // the list is the folder's versions and the newest snapshot
+    const list = try f.core.command(a, "/snapshots notes");
+    try t.expectEqual(4, std.mem.count(u8, list, "\n"));
+    try expectHas(list, "\n1  ");
+    try expectHas(list, "\n2  ");
+    try expectHas(list, "\n52  ");
+    // such a run says what is so
+    try t.expectEqualStrings("Run 110 changed no files in folders that keep snapshots.", try f.core.command(a, "/undo 110"));
+    try expectHas(try f.core.command(a, "/undo 999"), "Nothing kept for run 999: ");
+    // the first snapshot is there to go back to, and run 41 can be undone
+    try t.expectEqualStrings("No changes since 2.", try f.core.command(a, "/changes notes 52"));
+    try expectHas(try f.core.command(a, "/undo 41"), "Undid run 41: put back notes/old.md.");
+    try expectHas(try f.core.command(a, "/restore notes 2"), "Restored notes to 2: wrote old.md.");
+    try expectHas(try f.core.command(a, "/restore notes 1"), "Restored notes to 1: wrote old.md.");
+}
+
 test "nothing_more_of_a_run_was_undone_only_where_some_of_it_was" {
     var f: Fix = undefined;
     try f.initAlone("", "");
@@ -36900,11 +36949,13 @@ test "undo_is_refused_while_a_run_goes_and_when_too_old" {
     try t.expect(std.mem.startsWith(u8, try f.core.command(a, try std.fmt.allocPrint(a, "/undo {d}", .{u.rid})), "Not now: a run is going."));
     _ = f.core.bg_active.fetchSub(1, .acq_rel);
     try t.expect(isIn(&f, notes, "a.md"));
-    // too old: notes keeps one snapshot, so a run's "before" goes when it ends
-    _ = try withNotes(&f, "[notes]\nsnapshots = 1\n");
+    // too old: over the size that all snapshots may have the oldest go, a
+    // run's "before" among them (by a folder's count it stays with its "after")
     try f.e.script(3, model.toolReply("tu_2", "write_file", "{\"path\":\"notes/o.md\",\"content\":\"o\"}"));
     try f.e.script(4, model.textReply("Wrote o."));
     f.core.chatTurn("write o");
+    f.core.snaps.total_mb = 0;
+    _ = try f.core.snaps.prune(a, f.core.folderRoles());
     // its reply still says what it changed, with Undo
     const o = try undoButtonOf(&f, "Wrote o.\n\nChanged 1 file in notes/.");
     f.core.handleCallbackText(42, 42, 0, o.msg, o.data, "Wrote o.\n\nChanged 1 file in notes/.");
@@ -60747,15 +60798,19 @@ test "desk_alone_what_a_task_skipped_stands_in_its_result_after_a_restart_too" {
 
 /// Harness stopped and started again, the desk alone attached. With
 /// `killed` as if its process was killed when the log (`.log`) and
-/// state/inbox (`.inbox`) were as given, and without the file `.gone`.
-fn reopenAlone(f: *Fix, killed: ?struct { log: []const u8, inbox: []const u8, gone: []const u8 = "" }) !void {
+/// state/inbox (`.inbox`) were as given, without the file `.gone`, and
+/// with the file `.stays` as it was then (a run's "before": the stop here
+/// lets the run end, and a run that changed nothing keeps no snapshots).
+fn reopenAlone(f: *Fix, killed: ?struct { log: []const u8, inbox: []const u8, gone: []const u8 = "", stays: []const u8 = "" }) !void {
     const a = f.e.arena.allocator();
+    const stayed: ?[]const u8 = if (killed) |k| if (k.stays.len > 0) try Io.Dir.cwd().readFileAlloc(t.io, k.stays, a, .unlimited) else null else null;
     f.core.close();
     if (killed) |k| {
         const p = try Paths.init(a, f.home);
         try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.log, .data = k.log });
         try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.home, "state", "inbox" }), .data = k.inbox });
         if (k.gone.len > 0) try Io.Dir.cwd().deleteFile(t.io, k.gone);
+        if (stayed) |text| try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = k.stays, .data = text });
         // (it named the last line of the log as it was, now cut)
         Io.Dir.cwd().deleteFile(t.io, p.status) catch {};
     }
@@ -61350,7 +61405,7 @@ fn killedThen(f: *Fix, folder: []const u8, then: enum { stays, goes, emptied }) 
             if (dir.ptr != f.core.workspace.ptr) try cwd.createDirPath(t.io, dir);
         },
     }
-    try reopenAlone(f, .{ .log = log, .inbox = "", .gone = try snapshotFile(f, folder, run.id + 1) });
+    try reopenAlone(f, .{ .log = log, .inbox = "", .gone = try snapshotFile(f, folder, run.id + 1), .stays = try snapshotFile(f, folder, run.id) });
     return run;
 }
 
@@ -61680,7 +61735,7 @@ test "desk_alone_a_run_a_kill_cut_off_has_one_line_in_the_log_with_its_number" {
     const two = try lastBefore(&f);
     const site = (try f.core.snaps.take(a, (try f.core.snapSource(a, "site")).src, .{ .when = .before, .by = .{ .rid = two.rid, .conversation = "main" } })).id;
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.workspace, "site", "x.md" }), .data = "x" });
-    try reopenAlone(&f, .{ .log = try logText(&f), .inbox = "", .gone = try snapshotFile(&f, "notes", two.id + 1) });
+    try reopenAlone(&f, .{ .log = try logText(&f), .inbox = "", .gone = try snapshotFile(&f, "notes", two.id + 1), .stays = try snapshotFile(&f, "notes", two.id) });
     try expectHas(try logText(&f), try std.fmt.allocPrint(a, "\"rid\":{d},\"conversation\":\"main\",\"run\":\"chat\",\"event\":\"cut off\",\"why\":\"harness stopped\",\"folders\":[\"notes\",\"site\"],\"before\":[{d},{d}],\"files\":[\"differ\",\"differ\"],\"way\":\"/restore notes {d} and /restore site {d} put the folders back\",\"prev\":", .{ two.rid, two.id, site, two.id, site }));
     // one the owner stopped, and one harness's own end did: they have their
     // last line
@@ -65077,8 +65132,9 @@ test "an_undo_of_one_file_changed_since_keeps_its_button_until_it_is_too_old" {
     try t.expectEqual(0, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg})));
     try t.expectEqual(0, std.mem.count(i64, f.rec.cleared.items, &.{u.msg}));
     try t.expectEqual(id, try deskButtonsMsg(&f, "main", "\"buttons\":[\"Undo\"]"));
-    // its snapshots gone, no press can undo it: the message says so, the button goes
-    _ = try withNotes(&f, "[notes]\nsnapshots = 1\n");
+    // its snapshots gone (over the size all may have), no press can undo it:
+    // the message says so, the button goes
+    f.core.snaps.total_mb = 0;
     _ = try f.core.snaps.prune(a, f.core.folderRoles());
     try t.expectEqualStrings("{\"ok\":true}", try pressDesk(&f, id, 0));
     const h = deskCall(&f, .GET, "history", "conv=main", "").body;

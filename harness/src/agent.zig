@@ -16611,7 +16611,9 @@ test "a_runs_final_post_says_what_it_changed" {
     const after_at = std.mem.indexOf(u8, lt, "\"event\":\"snapshot\",\"folder\":\"site\",\"id\":2,\"when\":\"after\"").?;
     const sent_at = std.mem.indexOf(u8, lt, "\"text\":\"done\"").?;
     try t.expect(after_at < sent_at);
-    for ([_][]const u8{ "notes", "site", "other" }) |name| try t.expectEqual(2, (try st.list(a, name)).len);
+    for ([_][]const u8{ "notes", "site" }) |name| try t.expectEqual(2, (try st.list(a, name)).len);
+    // (a folder the run changed nothing in keeps no pair: its newest stays)
+    try t.expectEqual(1, (try st.list(a, "other")).len);
     // a turn that changes nothing says nothing of it
     try f.e.script(7, model.toolReply("tu_7", "send", "{\"text\":\"nothing new\",\"final\":true}"));
     const r2 = try f.say("anything?");

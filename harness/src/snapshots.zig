@@ -1469,9 +1469,10 @@ pub const Store = struct {
     }
 
     /// Keeps each folder's newest snapshots (its section's `snapshots`,
-    /// else 50; `f` null: 50), then drops the oldest while the objects
-    /// named exceed `total_mb` (each folder keeps its newest), then deletes
-    /// the objects and temporary files nothing names.
+    /// else 50; `f` null: 50; which count and which go: `surplus`), then
+    /// drops the oldest while the objects named exceed `total_mb` (each
+    /// folder keeps its newest), then deletes the objects and temporary
+    /// files nothing names.
     pub fn prune(s: *Store, arena: std.mem.Allocator, f: ?*const folders.Folders) !Pruned {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
@@ -1489,13 +1490,13 @@ pub const Store = struct {
                 const known = try s.ids(arena, fdir);
                 if (known.len == 0) continue;
                 const newest = s.header(arena, fdir, known[known.len - 1]) catch continue;
-                const n = keepFor(f, newest.folder);
-                var first: usize = 0;
-                while (known.len - first > n) : (first += 1) {
-                    s.deleteSnapshot(arena, fdir, known[first]);
-                    out.snapshots += 1;
-                }
-                for (known[first..]) |id| {
+                const goes = try s.surplus(arena, fdir, known, keepFor(f, newest.folder));
+                for (known, goes) |id, gone| {
+                    if (gone) {
+                        s.deleteSnapshot(arena, fdir, id);
+                        out.snapshots += 1;
+                        continue;
+                    }
                     const snap = s.load(arena, fdir, id) catch continue;
                     try kept.append(arena, .{ .fdir = fdir, .id = id, .time = snap.header.time, .newest = id == known[known.len - 1], .files = snap.files });
                 }
@@ -1539,6 +1540,73 @@ pub const Store = struct {
         out.objects = try s.deleteUnnamed(arena, &refs);
         if (out.snapshots + out.objects > 0) s.logLine(.{ .event = "prune", .snapshots = out.snapshots, .objects = out.objects });
         return out;
+    }
+
+    /// Which of a folder's snapshots `known` (oldest first) go when it keeps
+    /// `n`. The count is of versions, not of runs: a run that changed
+    /// nothing there (its "after", its "before" and all between them found
+    /// nothing changed since the one before) takes no place, and its pair
+    /// goes. Of the rest the newest `n` that count stay: one taken by hand
+    /// or by the tool, and one that found something changed. With them stay
+    /// all that are newer than the oldest of those, and the "before" of each
+    /// "after" that stays, so that a run with changes can be undone until
+    /// `n` newer versions are there. The newest of all always stays: the
+    /// next one's number goes on from it.
+    fn surplus(s: *Store, arena: std.mem.Allocator, fdir: []const u8, known: []const u64, n: usize) ![]const bool {
+        const heads = try arena.alloc(?Header, known.len);
+        for (known, heads) |id, *h| h.* = s.header(arena, fdir, id) catch null;
+        const goes = try arena.alloc(bool, known.len);
+        @memset(goes, false);
+        const last = known.len - 1;
+        // each "after" with its run's "before" (as `pairsIn`)
+        const before_of = try arena.alloc(?usize, known.len);
+        @memset(before_of, null);
+        var open: std.AutoHashMapUnmanaged(u64, usize) = .empty;
+        for (heads, 0..) |head, i| {
+            const h = head orelse continue;
+            if (h.rid == 0) continue;
+            switch (h.when) {
+                .before => try open.put(arena, if (h.parent > 0) h.parent else h.rid, i),
+                .after => if (open.fetchRemove(h.rid)) |kv| {
+                    before_of[i] = kv.value;
+                },
+                .hand, .tool => {},
+            }
+        }
+        for (heads, 0..) |head, i| {
+            const h = head orelse continue;
+            if (h.when != .after or h.rid == 0 or h.changed != 0) continue;
+            // (its "before" gone: it says nothing by itself)
+            const b = before_of[i] orelse {
+                goes[i] = i != last;
+                continue;
+            };
+            const same = for (heads[b..i]) |x| {
+                if ((x orelse break false).changed != 0) break false;
+            } else true;
+            if (!same) continue;
+            goes[b] = true;
+            goes[i] = i != last;
+        }
+        var counted: usize = 0;
+        var cut: usize = 0;
+        var i = known.len;
+        while (i > 0) : (i -= 1) {
+            if (goes[i - 1]) continue;
+            // (one whose first line can't be read counts, as each did)
+            if (heads[i - 1]) |h| if (h.rid > 0 and h.changed == 0 and (h.when == .before or h.when == .after)) continue;
+            counted += 1;
+            if (counted < n) continue;
+            cut = i - 1;
+            break;
+        }
+        for (goes[0..cut]) |*g| g.* = true;
+        for (before_of, 0..) |b, k| {
+            const at = b orelse continue;
+            if (!goes[k] and at < cut and heads[k].?.changed != 0) goes[at] = false;
+        }
+        goes[last] = false;
+        return goes;
     }
 
     /// Deletes every snapshot of `name` (an environment that was removed);
@@ -2705,6 +2773,75 @@ test "old_snapshots_and_their_objects_are_deleted" {
     const last = try f.store.list(a, "src");
     try t.expectEqual(1, last.len);
     try t.expectEqual(3, last[0].id);
+}
+
+test "a_run_that_changed_nothing_takes_no_place_among_the_snapshots_kept" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const fs = try folders.parse(a, "[src]\nsnapshots = 3\n");
+    const ids = struct {
+        fn of(fx: *Fx, want: []const u64) !void {
+            const got = try fx.store.list(fx.arena.allocator(), "src");
+            errdefer {
+                std.debug.print("snapshots:", .{});
+                for (got) |x| std.debug.print(" {d}", .{x.id});
+                std.debug.print("\n", .{});
+            }
+            try t.expectEqual(want.len, got.len);
+            for (want, got) |w, g| try t.expectEqual(w, g.id);
+        }
+    };
+    try f.put("a.md", "1");
+    // run 41 changes a file: 1, 2
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("a.md", "2");
+    _ = try runSnap(&f, .after, 41, 0);
+    // ten runs that only look, old snapshots going after each as after a run
+    for (50..60) |rid| {
+        _ = try runSnap(&f, .before, rid, 0);
+        try t.expectEqual(0, (try runSnap(&f, .after, rid, 0)).changed);
+        _ = try f.store.prune(a, &fs);
+    }
+    // none of them stands in the way of run 41: only the newest is there,
+    // so that the next one's number goes on from it
+    try ids.of(&f, &.{ 1, 2, 22 });
+    try t.expectEqual(1, (try f.store.undoable(a, &.{41})).len);
+    // one taken by hand has its place, changed or not; a run that is going
+    // (no "after" yet) keeps its "before"
+    try t.expectEqual(23, (try f.take("mine")).id);
+    try t.expectEqual(24, (try runSnap(&f, .before, 60, 0)).id);
+    _ = try f.store.prune(a, &fs);
+    try ids.of(&f, &.{ 1, 2, 23, 24 });
+    // two runs at once that change nothing: neither pair stays
+    _ = try runSnap(&f, .before, 61, 0);
+    _ = try runSnap(&f, .after, 60, 0);
+    _ = try runSnap(&f, .after, 61, 0);
+    _ = try f.store.prune(a, &fs);
+    try ids.of(&f, &.{ 1, 2, 23, 27 });
+    // the count is of versions: with three newer ones run 41's go, and each
+    // "after" that stays has its "before"
+    for (70..72) |rid| {
+        _ = try runSnap(&f, .before, rid, 0);
+        try f.put("a.md", try std.fmt.allocPrint(a, "{d}", .{rid}));
+        _ = try runSnap(&f, .after, rid, 0);
+        _ = try f.store.prune(a, &fs);
+    }
+    // (the one by hand, and runs 70 and 71)
+    try ids.of(&f, &.{ 23, 28, 29, 30, 31 });
+    try t.expectEqual(0, (try f.store.undoable(a, &.{41})).len);
+    try t.expectEqual(2, (try f.store.undoable(a, &.{ 70, 71 })).len);
+    // a run that found the folder changed by hand, and changed nothing: its
+    // "before" is a version, and its pair stays whole
+    try f.put("a.md", "by hand");
+    try t.expectEqual(1, (try runSnap(&f, .before, 80, 0)).changed);
+    _ = try runSnap(&f, .after, 80, 0);
+    _ = try f.store.prune(a, &fs);
+    try ids.of(&f, &.{ 28, 29, 30, 31, 32, 33 });
+    const u = try f.store.undo(a, 80, f.root, &fs);
+    try t.expect(u.found);
+    try t.expectEqual(0, u.folders.len + u.cut.len + u.pruned.len);
 }
 
 test "restore_puts_back_deletes_added_files_and_can_be_undone" {
@@ -3994,8 +4131,12 @@ test "a_run_whose_snapshots_were_pruned_is_too_old" {
     _ = try runSnap(&f, .before, 41, 0);
     try f.put("a.md", "2");
     _ = try runSnap(&f, .after, 41, 0);
+    // (by its count a folder keeps the "before" of an "after" that stays;
+    // over the size, the oldest go)
     const fs = try folders.parse(a, "[src]\nsnapshots = 1\n");
-    _ = try f.store.prune(a, &fs);
+    try t.expectEqual(0, (try f.store.prune(a, &fs)).snapshots);
+    f.store.total_mb = 0;
+    try t.expectEqual(1, (try f.store.prune(a, &fs)).snapshots);
     const u = try f.store.undo(a, 41, f.root, &fs);
     try t.expect(u.found);
     try expectNames(&.{"src"}, u.pruned);
