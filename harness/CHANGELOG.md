@@ -248,7 +248,8 @@ under `harness-vVERSION`.
   it can't be made: "the folder is gone and can't be made: not allowed".
 - A run undone whole stays undone. After a later `/undo` of the run before it,
   a further one put its files back; it says "Run 42's changes are undone
-  already." now, until a `/restore` takes the undo back.
+  already." now, until a `/restore` takes the undo back, also one that was cut
+  off after its first files.
 - What an undone run had made no longer comes back with a later run's undo.
   Run 41 made a draft, run 42 removed it: Undo under run 41, then under run
   42, put the draft back, and no undo took it away again. The undo of run 42

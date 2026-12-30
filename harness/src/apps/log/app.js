@@ -721,7 +721,7 @@
       rest = is.stands;
       sentence = true;
       left = { conversation: left.conversation };
-    } else if (id === "files restore") {
+    } else if (/^files restore( begun)?$/.test(id)) {
       ["left", "kept"].forEach(drop);
       if (Array.isArray(left.going) && !left.going.length) delete left.going;
     } else if (id === "chat rate limited") of = left.wait_s == null ? "" : take("wait_s") + TIE + "s";
@@ -799,7 +799,7 @@
       if (k === "conversation") {
         if (left[k] !== "main") add("in " + place(left[k]), false);
       } else if (id === "files restore" && (k === "left" || k === "kept")) add(uncopied(left[k]), false);
-      else if (id === "files restore" && k === "going" && Array.isArray(left[k])) add(commanded(left[k]), false);
+      else if (/^files restore( begun)?$/.test(id) && k === "going" && Array.isArray(left[k])) add(commanded(left[k]), false);
       else if (k === "outside" && from) add("outside: " + from, false);
       else if (k === "via" && VIA[left[k]]) add(VIA[left[k]], false);
       else if (l.kind === "inbox" && k === "rest") add("only the first part was delivered", false);

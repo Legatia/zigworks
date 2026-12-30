@@ -1607,6 +1607,8 @@ pub const Store = struct {
             if (!gone) return e;
             return .{ .before_id = first.id, .written = &.{}, .deleted = &.{}, .failed = &.{}, .refused = try cantMake(arena, e) };
         };
+        // (cut off, it has no other line: a run it brings back is not undone)
+        if (top != null) s.logLine(.{ .event = "restore begun", .folder = src.name, .id = id, .before_id = first.id, .going = if (going.len > 0) going else null });
         var begun = false;
         // what `id` has no place for goes first, so a file can become a folder
         var looks: Looks = .{};

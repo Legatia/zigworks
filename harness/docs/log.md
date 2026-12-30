@@ -121,8 +121,9 @@ it was taken, label, files, changed, bytes stored, and the run's rid,
 definition and who started it), `snapshot skipped` (folder, why, when
 and the run's rid; both have the run's `conversation`, and a helper's the
 `parent`, the run it worked for),
-`restore` (folder, id, the id that undoes it, files written and
-deleted, and in `going` the runs of a killed harness that had a command
+`restore begun` (before a restore's first file) and `restore` (at its end:
+folder, id, the id that undoes it, files written and
+deleted; in both, in `going`, the runs of a killed harness that had a command
 going there), `undo` (the `run`, its `folders`, and how many files were put back:
 `undone`; were changed since: `left`; have content no snapshot keeps: `kept`;
 were as before the run `already`; were what a run undone before had made of

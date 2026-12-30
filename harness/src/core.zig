@@ -25700,7 +25700,7 @@ pub const Core = struct {
                     .files = std.math.cast(usize, Unanswered.num(v, "changed")) orelse 0,
                     .conv = jv.str(jv.get(v, "conversation")) orelse "",
                 }) catch {};
-            } else if (eql(u8, ev, "restore")) {
+            } else if (eql(u8, ev, "restore begun") or eql(u8, ev, "restore")) {
                 const got: Restored = .{ .folder = folder, .id = Unanswered.num(v, "id"), .first = Unanswered.num(v, "before_id"), .going = jv.arr(jv.get(v, "going")) orelse &.{} };
                 for (u.gone.items) |*g| if (u.hasAgain(g, folder, got.id)) g.back.append(u.a, folder) catch {};
                 for (u.settled.items) |*g| if (u.hasAgain(g, folder, got.id)) g.back.append(u.a, folder) catch {};
@@ -36928,6 +36928,24 @@ test "a_run_undone_whole_stays_undone_whatever_later_undos_did_until_a_restore" 
     try reopenAlone(&f, null);
     try t.expectEqualStrings(undone, try f.core.command(a, "/undo 42"));
     try expectHas(try f.core.command(a, "/undo 43"), "Nothing kept for run 43: ");
+}
+
+test "a_restore_that_was_cut_off_brings_a_run_back_too" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try runInNotes(&f, notes, 41, &.{ .{ "n1.md", "one" }, .{ "n2.md", "two" } }); // 1, 2
+    try expectHas(try f.core.command(a, "/undo 41"), "Undid run 41: "); // 3
+    try expectHas(try f.core.command(a, "/restore notes 3"), "Restored notes to 3: ");
+    // killed after its first file: the log has no line of what it did
+    const log = try logText(&f);
+    const end = std.mem.lastIndexOf(u8, log, "\"event\":\"restore\",").?;
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ notes, "n2.md" }));
+    try reopenAlone(&f, .{ .log = log[0 .. std.mem.lastIndexOfScalar(u8, log[0..end], '\n').? + 1], .inbox = "" });
+    try expectHas(try f.core.command(a, "/undo 41"), "Undid run 41: removed notes/n1.md.");
+    try t.expect(!isIn(&f, notes, "n1.md"));
 }
 
 test "what_an_undone_run_had_made_does_not_come_back_with_a_later_run_s_undo" {
