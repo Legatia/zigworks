@@ -2268,7 +2268,7 @@ pub const Store = struct {
         try s.asTaken(up.dir, name, rel, st, made);
         try s.othersStill(arena, up.dir, rel, made);
         try s.stillThere(up.dir, name, st);
-        if (fileattrs.remove) |remove| try remove(arena, s.io, up.dir, name, st) else try up.dir.deleteFile(s.io, name);
+        if (fileattrs.remove) |remove| try remove(s.gpa, s.io, up.dir, name, st) else try up.dir.deleteFile(s.io, name);
         made.done.putAssumeCapacity(rel, {});
     }
 
@@ -2320,7 +2320,7 @@ pub const Store = struct {
         };
         const plain = if (there) |st| st.kind == .file else false;
         if (plain) try s.asTaken(up.dir, name, f.path, there.?, made);
-        s.writeBeside(arena, up.dir, f, there, begun, made) catch |e| {
+        s.writeBeside(up.dir, f, there, begun, made) catch |e| {
             if (!has_exec or !notAllowed(e)) return e;
             var own = s.stepInto(up.dir, ".", true) catch return e;
             defer own.close(s.io);
@@ -2333,7 +2333,7 @@ pub const Store = struct {
             try made.roomForOne(arena);
             s.set_dir_bits(s.io, own, all | 0o300) catch return e;
             defer s.set_dir_bits(s.io, own, all) catch made.keepsBits(in_dir);
-            return s.writeBeside(arena, up.dir, f, there, begun, made);
+            return s.writeBeside(up.dir, f, there, begun, made);
         };
     }
 
@@ -2353,7 +2353,11 @@ pub const Store = struct {
     /// gives it, and that may do no more than all others may, who are now
     /// those of the old group too. Where no file is replaced the snapshot's
     /// bits stay whole, for the group the system gives: a snapshot has none.
-    fn writeBeside(s: *Store, arena: std.mem.Allocator, dir: Io.Dir, f: File, there: ?Io.File.Stat, begun: *bool, made: *Back) !void {
+    fn writeBeside(s: *Store, dir: Io.Dir, f: File, there: ?Io.File.Stat, begun: *bool, made: *const Back) !void {
+        // (what one file needs is given back before the next)
+        var one: std.heap.ArenaAllocator = .init(s.gpa);
+        defer one.deinit();
+        const arena = one.allocator();
         const name = std.fs.path.basenamePosix(f.path);
         const plain = if (there) |st| st.kind == .file else false;
         const old: ?Io.File = if (has_exec and plain) try s.openSeen(dir, name, there.?) else null;
@@ -5213,6 +5217,31 @@ test "a_file_that_does_not_get_into_its_place_leaves_the_old_one_there_and_nothi
         try t.expectEqual(is, (try f.tmp.dir.statFile(t.io, "src/a.md", .{})).inode);
         try expectNames(&.{"a.md"}, try namesInSrc(&f));
     }
+}
+
+test "what_one_file_needs_is_given_back_before_the_next" {
+    const Way = struct {
+        /// (as much as Windows' way needs for a file's other streams)
+        fn replace(al: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8, _: Io.File.Stat) anyerror!void {
+            @memset(try al.alloc(u8, 64 * 1024), 0);
+            try Io.Dir.rename(dir, tmp, dir, name, io);
+        }
+    };
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const n = 40;
+    for ([_][]const u8{ "1", "2" }, [_]When{ .before, .after }) |data, when| {
+        for (0..n) |i| try f.put(try std.fmt.allocPrint(a, "{d}.md", .{i}), data);
+        _ = try runSnap(&f, when, 41, 0);
+    }
+    f.store.replace = Way.replace;
+    var undos: std.heap.ArenaAllocator = .init(t.allocator);
+    defer undos.deinit();
+    const u = (try f.store.undo(undos.allocator(), 41, f.root, null)).folders[0];
+    try t.expectEqual(n, u.undone.len);
+    try t.expect(undos.queryCapacity() < n * 32 * 1024);
 }
 
 test "a_file_put_back_on_windows_keeps_its_own_access_list" {

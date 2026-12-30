@@ -109,6 +109,7 @@ pub const remove: ?RemoveFn = if (builtin.os.tag == .windows) windowsRemove else
 fn windowsRemove(a: std.mem.Allocator, io: Io, dir: Io.Dir, name: []const u8, was: Io.File.Stat) anyerror!void {
     if (builtin.os.tag != .windows) return;
     const wide = try std.unicode.wtf8ToWtf16LeAlloc(a, name);
+    defer a.free(wide);
     const old = try win.hold(io, dir.handle, wide, win.DELETE | win.look);
     defer windows.CloseHandle(old);
     try win.still(io, old, was);
