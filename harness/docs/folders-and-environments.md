@@ -135,7 +135,9 @@ it for that moment and takes that back. Where the folder isn't yours to change,
 or a new file can't have the old one's group or attributes, and on Windows,
 it writes the file in place, and should that break off, puts back what stood
 there, or says "only a part of it was written" and overwrites that part at the
-next try. A file with a second name (a hard link) is never written in place,
+next try. Killed while it writes, harness can leave a file `.harness-tmp-` and 16
+hex digits beside the place; the next snapshot, undo or restore there removes it,
+and it is never kept as yours. A file with a second name (a hard link) is never written in place,
 since the other name would get the content too: "Not put back: d/a.md (it is
 also linked from elsewhere)." One that was to be deleted and couldn't be is "Not removed:
 sub/made (in use or not allowed)." A file that the snapshot taken first leaves out (a `skip` line

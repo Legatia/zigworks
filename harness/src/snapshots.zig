@@ -28,8 +28,9 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 
 const fold = builtin.os.tag == .macos or builtin.os.tag == .windows;
 /// How the name begins that a file has while it is written back, beside
-/// its place (`Store.writeBack`), followed by 16 hex digits.
+/// its place (`Store.writeBack`), followed by `beside_digits` hex digits.
 const beside_prefix = ".harness-tmp-";
+const beside_digits = 16;
 /// How the reason of a folder's line in a snapshot begins; its mode in
 /// octal follows.
 const folder_why = "dir ";
@@ -45,6 +46,13 @@ const has_exec = Io.File.Permissions.has_executable_bit;
 /// names the object by that, so a helper never hashes. (By the open file,
 /// never by its path: a path could lead through a link.)
 pub const CloneFn = *const fn (io: Io, src: Io.File, dst: []const u8) anyerror!bool;
+
+/// Whether `name` is one `Store.writeBeside` gives a file while it writes.
+fn isBeside(name: []const u8) bool {
+    if (name.len != beside_prefix.len + beside_digits or !std.mem.startsWith(u8, name, beside_prefix)) return false;
+    for (name[beside_prefix.len..]) |c| if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) return false;
+    return true;
+}
 
 /// This platform's clone helper, where one is built (clone.zig: FICLONE on
 /// Linux, block cloning on Windows, fclonefileat on macOS); null: every
@@ -2054,7 +2062,7 @@ pub const Store = struct {
         const known = f.mode orelse had;
         var rnd: [8]u8 = undefined;
         s.io.random(&rnd);
-        var beside: [beside_prefix.len + 16]u8 = undefined;
+        var beside: [beside_prefix.len + beside_digits]u8 = undefined;
         @memcpy(beside[0..beside_prefix.len], beside_prefix);
         beside[beside_prefix.len..].* = std.fmt.bytesToHex(rnd, .lower);
         const tmp: []const u8 = &beside;
@@ -2498,7 +2506,13 @@ pub const Store = struct {
     /// snapshot does not know of would be taken for one a run made. When it
     /// is the kept folder's own entries that can't be read, there is no
     /// snapshot (error.CantBeRead), not a part of one.
+    ///
+    /// A file that harness was writing back when it was killed
+    /// (`isBeside`) is no one's: it is deleted, by the folder's handle and
+    /// once the folder is read, or named as left out where it can't be. (One
+    /// process at a time holds the store, so none is being written now.)
     fn walkIn(s: *Store, arena: std.mem.Allocator, src: Source, dir: Io.Dir, rel: []const u8, found: *Found, total: *u64) !void {
+        var ours: std.ArrayList([]const u8) = .empty;
         var it = dir.iterate();
         while (true) {
             const read_on: anyerror!?Io.Dir.Entry = if (s.unseen(.list, rel)) error.InputOutput else it.next(s.io);
@@ -2506,7 +2520,7 @@ pub const Store = struct {
                 if (rel.len == 0) return error.CantBeRead;
                 try found.skipped.append(arena, .{ .path = rel, .why = "unreadable" });
                 return;
-            }) orelse return;
+            }) orelse break;
             const path = if (rel.len == 0) try arena.dupe(u8, entry.name) else try std.fmt.allocPrint(arena, "{s}/{s}", .{ rel, entry.name });
             const name = std.fs.path.basenamePosix(path);
             const kind = if (entry.kind != .unknown) entry.kind else (s.lookAt(dir, name, path) catch {
@@ -2539,6 +2553,10 @@ pub const Store = struct {
                 },
                 .sym_link => try found.skipped.append(arena, .{ .path = path, .why = "link" }),
                 .file => {
+                    if (isBeside(name)) {
+                        try ours.append(arena, path);
+                        continue;
+                    }
                     if (try skippedBy(arena, src, path, name)) {
                         try found.skipped.append(arena, .{ .path = path, .why = "skip" });
                         continue;
@@ -2570,6 +2588,15 @@ pub const Store = struct {
                 },
                 else => try found.skipped.append(arena, .{ .path = path, .why = "other" }),
             }
+        }
+        for (ours.items) |path| {
+            const name = std.fs.path.basenamePosix(path);
+            // (a plain file, by a look of its own; a link put there since is
+            // none, and is never gone through)
+            if (s.lookAt(dir, name, path)) |st| {
+                if (st.kind == .file) if (dir.deleteFile(s.io, name)) continue else |_| {};
+            } else |e| if (e == error.FileNotFound) continue;
+            try found.skipped.append(arena, .{ .path = path, .why = "temporary" });
         }
     }
 };
@@ -4491,6 +4518,61 @@ test "a_file_put_back_keeps_the_group_the_attributes_and_the_access_list_of_the_
         // no more than the old one had: nothing from the folder
         try t.expect(!try fileattrs.hasList(a, new));
     }
+}
+
+test "a_file_harness_left_half_written_beside_its_place_is_removed_and_never_taken_for_the_owner_s" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const left = beside_prefix ++ "0123456789abcdef";
+    try f.put("a.md", "1");
+    try f.put("sub/b.md", "2");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("a.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    // harness was killed while it wrote: here, in a folder, and in the run
+    try f.put(left, "1 as it wa");
+    try f.put("sub/" ++ left, "2 as it wa");
+    // names that are not quite so are the owner's, and so is a folder
+    try f.put(beside_prefix ++ "0123456789abcdeg", "mine");
+    try f.put(beside_prefix ++ "ABCDEF0123456789", "mine");
+    try f.put("sub/" ++ beside_prefix ++ "0123456789abcdef0", "mine");
+    try f.put("dir/" ++ left ++ "/c.md", "mine");
+    try f.tmp.dir.createDirPath(t.io, "outside");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "outside/" ++ left, .data = "theirs" });
+    if (posix) {
+        try f.tmp.dir.symLink(t.io, "../outside", "src/link", .{ .is_directory = true });
+        try f.tmp.dir.createDirPath(t.io, "src/dir2");
+        try f.tmp.dir.symLink(t.io, "../../outside/" ++ left, "src/dir2/" ++ left, .{});
+    }
+    const taken = try f.take("");
+    // the owner's four new ones and the two there were
+    try t.expectEqual(6, taken.files);
+    try t.expectEqual(4, taken.changed);
+    try t.expect(f.gone("src/" ++ left));
+    try t.expect(f.gone("src/sub/" ++ left));
+    try t.expectEqualStrings("mine", try f.get("dir/" ++ left ++ "/c.md"));
+    try t.expect(!f.gone("outside/" ++ left));
+    if (posix) try t.expect(!f.gone("src/dir2/" ++ left));
+    // an undo does not name it, and takes it away before it writes
+    try f.put(left, "1 as it wa");
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/a.md"}, u.undone);
+    try t.expectEqual(0, u.left.len + u.failed.len + u.kept.len);
+    try t.expect(f.gone("src/" ++ left));
+    if (!posix) return;
+    // one that can't be removed is in no snapshot as a file either, and is
+    // named there as left out
+    try f.put("ro/c.md", "3");
+    _ = try f.take("");
+    try f.put("ro/" ++ left, "3 as");
+    try setMode(&f, "ro", 0o555);
+    defer setMode(&f, "ro", 0o755) catch {};
+    const still = try f.take("");
+    try t.expectEqual(0, still.changed);
+    try t.expect(!f.gone("src/ro/" ++ left));
+    try expectHas(try f.snapText("src", still.id), "-\ttemporary\tro/" ++ left ++ "\n");
 }
 
 /// A file whose group or attributes harness may not give to another.
