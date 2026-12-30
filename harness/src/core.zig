@@ -638,6 +638,8 @@ const RunFlag = struct {
     flag: *std.atomic.Value(bool),
     agent: []const u8,
     parent: ?*std.atomic.Value(bool) = null,
+    /// A call harness makes itself (`registerCall`), of no run.
+    call: bool = false,
 };
 
 /// A run going, as the desk's status card shows it.
@@ -9974,13 +9976,31 @@ pub const Core = struct {
         c.registerUnder(flag, agent_name, null);
     }
 
-    /// A run delegated by the run whose flag is `parent`: stopped with it.
-    fn registerUnder(c: *Core, flag: *std.atomic.Value(bool), agent_name: []const u8, parent: ?*std.atomic.Value(bool)) void {
+    /// The same for a call harness makes itself, outside any run: a
+    /// trigger's poll, a look for mail, a read of the calendar.
+    fn registerCall(c: *Core, flag: *std.atomic.Value(bool)) void {
+        c.addFlag(.{ .flag = flag, .agent = "", .call = true });
+    }
+
+    fn callsGoing(c: *Core) usize {
         c.runs_mutex.lockUncancelable(c.io);
         defer c.runs_mutex.unlock(c.io);
-        c.run_flags.append(c.gpa, .{ .flag = flag, .agent = agent_name, .parent = parent }) catch {};
-        if (c.stop.load(.acquire)) flag.store(true, .release);
-        if (parent) |pf| if (pf.load(.acquire)) flag.store(true, .release);
+        var n: usize = 0;
+        for (c.run_flags.items) |f| n += @intFromBool(f.call);
+        return n;
+    }
+
+    /// A run delegated by the run whose flag is `parent`: stopped with it.
+    fn registerUnder(c: *Core, flag: *std.atomic.Value(bool), agent_name: []const u8, parent: ?*std.atomic.Value(bool)) void {
+        c.addFlag(.{ .flag = flag, .agent = agent_name, .parent = parent });
+    }
+
+    fn addFlag(c: *Core, f: RunFlag) void {
+        c.runs_mutex.lockUncancelable(c.io);
+        defer c.runs_mutex.unlock(c.io);
+        c.run_flags.append(c.gpa, f) catch {};
+        if (c.stop.load(.acquire)) f.flag.store(true, .release);
+        if (f.parent) |pf| if (pf.load(.acquire)) f.flag.store(true, .release);
     }
 
     fn unregister(c: *Core, flag: *std.atomic.Value(bool)) void {
@@ -11374,7 +11394,7 @@ pub const Core = struct {
         // the owner typed it: there is nobody else to ask
         try c.log.write(.gate, false, .{ .tool = "mcp", .decision = "allow", .why = if (d.action == .allow) d.why else "your own command (/say)", .arg = arg });
         var flag: std.atomic.Value(bool) = .init(false);
-        c.register(&flag, "");
+        c.registerCall(&flag);
         defer c.unregister(&flag);
         const said = c.hereSay(a, text, false, &flag);
         try c.log.write(.tool, false, .{ .tool = m.def.name, .arg = arg, .is_error = !said.ok, .output = said.text, .bytes = said.text.len });
@@ -12925,21 +12945,60 @@ pub const Core = struct {
 
     const nothing_running = "Nothing was running.";
 
-    /// What a stop found going.
-    const Stopped = struct { chat_turn: bool, background_runs: u32, client_requests: u32, queued_dropped: usize, still_ending: bool, research: usize };
+    /// What a stop found going. `app_acts`: calls the owner's apps made;
+    /// `other_calls`: harness's own, outside any run (`registerCall`);
+    /// `live_session`: one was ended.
+    const Stopped = struct { chat_turn: bool, background_runs: u32, client_requests: u32, app_acts: u32, other_calls: usize, live_session: bool, queued_dropped: usize, still_ending: bool, research: usize };
+
+    /// A stop's line in the log. Of what was seldom there before 0.5.2 only
+    /// what is so: an app's acts and harness's own calls, a live session,
+    /// and the commands a killed harness had left (ended, and not).
+    const StopLine = struct {
+        event: []const u8 = "stop",
+        chat_turn: bool,
+        background_runs: u32,
+        client_requests: u32,
+        queued_dropped: usize,
+        still_ending: bool,
+        research: usize,
+        app_acts: ?u32 = null,
+        other_calls: ?usize = null,
+        live_session: ?bool = null,
+        earlier_ended: ?usize = null,
+        earlier_left: ?usize = null,
+
+        pub const leave_out_null = {};
+
+        fn of(was: Stopped) StopLine {
+            return .{
+                .chat_turn = was.chat_turn,
+                .background_runs = was.background_runs,
+                .client_requests = was.client_requests,
+                .queued_dropped = was.queued_dropped,
+                .still_ending = was.still_ending,
+                .research = was.research,
+                .app_acts = if (was.app_acts > 0) was.app_acts else null,
+                .other_calls = if (was.other_calls > 0) was.other_calls else null,
+                .live_session = if (was.live_session) true else null,
+            };
+        }
+    };
 
     pub fn stopAll(c: *Core) []const u8 {
-        const was = c.stopNow();
-        c.log.write(.chat, false, .{ .event = "stop", .chat_turn = was.chat_turn, .background_runs = was.background_runs, .client_requests = was.client_requests, .queued_dropped = was.queued_dropped, .still_ending = was.still_ending, .research = was.research }) catch {};
+        const was = c.stopNow(false);
+        c.log.write(.chat, false, StopLine.of(was)) catch {};
         return stopSaid(was);
     }
 
     /// Stops everything that is running; the log's line is the caller's.
-    fn stopNow(c: *Core) Stopped {
+    /// `live`: a live session was ended with it.
+    fn stopNow(c: *Core, live: bool) Stopped {
         const chat_busy = c.busy.load(.acquire);
         const bg = c.bg_active.load(.acquire);
         // the proxy's clients' requests (their calls wait for an approval)
         const clients = c.proxy_active.load(.acquire);
+        const acts = c.app_active.load(.acquire);
+        const calls = c.callsGoing();
         var dropped: usize = 0;
         {
             c.queue_mutex.lockUncancelable(c.io);
@@ -12955,17 +13014,22 @@ pub const Core = struct {
         // by the clock: a 20 ms sleep lasts longer than that on Windows
         const until = Io.Clock.awake.now(c.io).nanoseconds + @as(i96, c.stop_wait_ms) * std.time.ns_per_ms;
         // a research run is not waited for: its report of what was kept follows
-        while ((c.busy.load(.acquire) or c.bg_active.load(.acquire) -| c.researchCount() > 0 or c.proxy_active.load(.acquire) > 0) and Io.Clock.awake.now(c.io).nanoseconds < until) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
+        while ((c.stillEnding() or c.proxy_active.load(.acquire) > 0) and Io.Clock.awake.now(c.io).nanoseconds < until) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
         // Commands and their processes end at once, and a model call under
         // way has its request closed (within about 0.1 s). Something that
         // still has not ended: the owner is not kept waiting for it, and is
         // told (the run's stop flag stays set, so nothing follows it).
-        const still = c.busy.load(.acquire) or c.bg_active.load(.acquire) -| c.researchCount() > 0;
-        return .{ .chat_turn = chat_busy, .background_runs = bg, .client_requests = clients, .queued_dropped = dropped, .still_ending = still, .research = research_n };
+        return .{ .chat_turn = chat_busy, .background_runs = bg, .client_requests = clients, .app_acts = acts, .other_calls = calls, .live_session = live, .queued_dropped = dropped, .still_ending = c.stillEnding(), .research = research_n };
+    }
+
+    /// Whether something that a stop ends still goes (but for research,
+    /// whose report follows, and the proxy's clients).
+    fn stillEnding(c: *Core) bool {
+        return c.busy.load(.acquire) or c.bg_active.load(.acquire) -| c.researchCount() > 0 or c.app_active.load(.acquire) > 0 or c.callsGoing() > 0;
     }
 
     fn stopSaid(was: Stopped) []const u8 {
-        if (!was.chat_turn and was.background_runs == 0 and was.client_requests == 0 and was.queued_dropped == 0) return nothing_running;
+        if (!was.chat_turn and !was.live_session and was.queued_dropped == 0 and was.background_runs + was.client_requests + was.app_acts + was.other_calls == 0) return nothing_running;
         const report = " The research report of what was kept will come here.";
         if (was.still_ending) {
             const said = "Stopped. Something already under way is still ending; what it gives back is dropped and nothing it asked for runs.";
@@ -12978,16 +13042,18 @@ pub const Core = struct {
     /// of. Its line in the log counts them, so that it says "nothing was
     /// running" only when nothing was. What it says: what became of this
     /// harness's runs, then of each such command.
-    fn stopLeft(c: *Core, a: std.mem.Allocator, conv: []const u8) ![]const u8 {
-        const was = c.stopNow();
+    fn stopLeft(c: *Core, a: std.mem.Allocator, conv: []const u8, live: bool) ![]const u8 {
+        const was = c.stopNow(live);
         const said = stopSaid(was);
         const got = c.commands.end(a);
-        var ended: usize = 0;
-        for (got) |x| ended += @intFromBool(x.how == .ended);
-        if (got.len == 0)
-            c.log.write(.chat, false, .{ .event = "stop", .chat_turn = was.chat_turn, .background_runs = was.background_runs, .client_requests = was.client_requests, .queued_dropped = was.queued_dropped, .still_ending = was.still_ending, .research = was.research }) catch {}
-        else
-            c.log.write(.chat, false, .{ .event = "stop", .chat_turn = was.chat_turn, .background_runs = was.background_runs, .client_requests = was.client_requests, .queued_dropped = was.queued_dropped, .still_ending = was.still_ending, .research = was.research, .earlier_ended = ended, .earlier_left = got.len - ended }) catch {};
+        var line: StopLine = .of(was);
+        if (got.len > 0) {
+            var ended: usize = 0;
+            for (got) |x| ended += @intFromBool(x.how == .ended);
+            line.earlier_ended = ended;
+            line.earlier_left = got.len - ended;
+        }
+        c.log.write(.chat, false, line) catch {};
         if (got.len == 0) return said;
         var out: std.ArrayList(u8) = .empty;
         // (something was running, or may be: the commands named below)
@@ -13094,9 +13160,13 @@ pub const Core = struct {
         // a server being started again ends its start
         c.mcp_keeper_stop.store(true, .release);
         _ = c.stopAll();
+        // nothing harness started outlives it: each run and each call has
+        // ended its commands by the time it is over. (Research too, which
+        // /stop leaves its report to write: harness writes it, as in close)
+        c.researchStop(true);
         // servers being started end their starts at the stop; then all go
         var waited: u32 = 0;
-        while ((c.mcp_starting.load(.acquire) or c.polling.load(.acquire)) and waited < 3000) : (waited += 20) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
+        while ((c.mcp_starting.load(.acquire) or c.polling.load(.acquire) or c.runsGoing()) and waited < 3000) : (waited += 20) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
         c.killMcp();
         // what the desk left for the channels has 2 s to get there, and no
         // wait they ask for
@@ -15055,7 +15125,7 @@ pub const Core = struct {
             };
         }
         var flag: std.atomic.Value(bool) = .init(false);
-        c.register(&flag, "");
+        c.registerCall(&flag);
         defer c.unregister(&flag);
         for (keys.items) |key| {
             const zero = std.mem.indexOfScalar(u8, key, 0).?;
@@ -15109,7 +15179,7 @@ pub const Core = struct {
         var client = try c.modelClient(c.cfg.model.model, c.cfg.model.max_tokens);
         defer client.deinit();
         var flag: std.atomic.Value(bool) = .init(false);
-        c.register(&flag, "");
+        c.registerCall(&flag);
         defer c.unregister(&flag);
         var run = c.runAs(&client, try std.fmt.allocPrint(a, "poll {s}", .{name}), .{ .by = try std.fmt.allocPrint(a, "trigger:{s}", .{name}), .agent = "" }, &flag);
         var reads: ListedReads = .{ .run = &run, .core = c, .label = try std.fmt.allocPrint(a, "trigger {s}", .{name}), .to = tr.to };
@@ -16862,12 +16932,13 @@ pub const Core = struct {
         return n;
     }
 
-    /// `/stop` with no name stops a live session too.
-    fn liveStopWith(c: *Core, a: std.mem.Allocator) void {
+    /// `/stop` with no name stops a live session too: whether one was on.
+    fn liveStopWith(c: *Core, a: std.mem.Allocator) bool {
         const s = c.liveNow();
-        if (!s.on) return;
-        _ = c.liveAsk(a, s.server.get(), std.fmt.allocPrint(a, "{{\"desk\":{f},\"end\":true}}", .{std.json.fmt(s.desk.get(), .{})}) catch return);
+        if (!s.on) return false;
+        _ = c.liveAsk(a, s.server.get(), std.fmt.allocPrint(a, "{{\"desk\":{f},\"end\":true}}", .{std.json.fmt(s.desk.get(), .{})}) catch return false);
         c.liveEnded("you said /stop");
+        return true;
     }
 
     /// Calls the server's `desk_live` with `input`: harness itself, never
@@ -16882,7 +16953,7 @@ pub const Core = struct {
     fn liveCall(c: *Core, a: std.mem.Allocator, server: []const u8, tool: []const u8, input: []const u8) ?mcp.Result {
         const srv = c.liveServer(server) orelse return null;
         var flag: std.atomic.Value(bool) = .init(false);
-        c.register(&flag, "");
+        c.registerCall(&flag);
         defer c.unregister(&flag);
         const logged: []const u8 = if (std.mem.eql(u8, tool, "desk_type")) "(typed text, not kept)" else input;
         const res = srv.call(a, tool, input, &flag, 30_000, 16 * 1024) catch |e| {
@@ -19365,7 +19436,7 @@ pub const Core = struct {
             c.mail_job.watch_len = n;
         }
         var flag: std.atomic.Value(bool) = .init(false);
-        c.register(&flag, "");
+        c.registerCall(&flag);
         defer c.unregister(&flag);
         // told as mail arrives: once per server start
         const sub_key = try std.fmt.allocPrint(a, "{s}\x00{s}", .{ ms.server, uri });
@@ -20006,7 +20077,7 @@ pub const Core = struct {
         };
         c.diary.next_read.store(now_s + 300, .release);
         var flag: std.atomic.Value(bool) = .init(false);
-        c.register(&flag, "");
+        c.registerCall(&flag);
         defer c.unregister(&flag);
         const res = srv.readResource(a, "cal://upcoming", &flag, 60_000, 4 << 20) catch |e| {
             c.log.write(.chat, false, .{ .event = "diary not read", .why = @errorName(e) }) catch {};
@@ -20308,7 +20379,7 @@ pub const Core = struct {
         c.away.presence_next.store(c.now() + 600, .release);
         const srv = c.serverNamed("home") orelse return;
         var flag: std.atomic.Value(bool) = .init(false);
-        c.register(&flag, "");
+        c.registerCall(&flag);
         defer c.unregister(&flag);
         const sub_key = "home\x00home://presence";
         const subscribed = blk: {
@@ -20546,7 +20617,7 @@ pub const Core = struct {
         c.log.write(.gate, false, .{ .run = "away", .by = away_mod.who, .tool = "mcp", .decision = @tagName(d.action), .why = d.why, .arg = arg }) catch {};
         if (d.action != .allow) return null;
         var flag: std.atomic.Value(bool) = .init(false);
-        c.register(&flag, "");
+        c.registerCall(&flag);
         defer c.unregister(&flag);
         const res = mt.server.call(a, tool, input, &flag, 30_000, 64 * 1024) catch |e| {
             c.log.write(.tool, false, .{ .run = "away", .by = away_mod.who, .tool = tool, .arg = input, .is_error = true, .output = @errorName(e) }) catch {};
@@ -20985,7 +21056,7 @@ pub const Core = struct {
     fn tripsFromMail(c: *Core, a: std.mem.Allocator, seen: []const []const u8) !TravelMail {
         const srv = c.serverNamed("mail") orelse return .{};
         var flag: std.atomic.Value(bool) = .init(false);
-        c.register(&flag, "");
+        c.registerCall(&flag);
         defer c.unregister(&flag);
         const sub_key = "mail\x00mail://mine/new";
         const subscribed = blk: {
@@ -22295,8 +22366,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/join")) return "That code is for the person joining: they send /join CODE to the bot from their own account.";
         if (eql(u8, cmd, "/stop")) {
             // everything: a live session on a desktop too
-            if (rest.len == 0) c.liveStopWith(a);
-            return if (rest.len == 0) c.stopLeft(a, conv) else c.stopAgent(a, rest);
+            return if (rest.len == 0) c.stopLeft(a, conv, c.liveStopWith(a)) else c.stopAgent(a, rest);
         }
         if (eql(u8, cmd, "/new")) {
             c.resetContext(conv);
@@ -35308,7 +35378,8 @@ test "a_live_session_covers_its_own_desktop_and_conversation_and_ends_when_its_s
     _ = try f.core.commandIn(a, "main", "/live stop");
     // /stop stops everything, a live session too
     try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Live on mine with Demo");
-    _ = try f.core.commandIn(a, "main", "/stop");
+    try t.expectEqualStrings("Stopped everything that was running.", try f.core.commandIn(a, "main", "/stop"));
+    try expectHas(try logText(&f), "\"queued_dropped\":0,\"still_ending\":false,\"research\":0,\"live_session\":true,");
     try expectHas(try f.core.commandIn(a, "main", "/live"), "No live session. The last one ended: you said /stop.");
     // two servers that both say they have live sessions: none is picked
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[desk]\ncommand = \"{s}\" --mcp --desk\nreads = hints\n[other]\ncommand = \"{s}\" --mcp --desk\n", .{ fake, fake }) });
@@ -45962,6 +46033,83 @@ test "stop_ends_app_acts_and_runs" {
     try t.expectEqual(0, f.core.itemsWaiting());
 }
 
+/// An app's act that runs `command` in the workspace, allowed: its id,
+/// once the file `began` there has something in it.
+fn actGoing(f: *Fix, command: []const u8) !u64 {
+    const a = f.e.arena.allocator();
+    try installApp(f, "notes", "[app]\nname = notes\nacts = shell\n", &.{.{ "index.html", "x" }});
+    const id = try jobId(f, appCall(f, "notes", .POST, "act", "", try std.fmt.allocPrint(a, "{{\"tool\":\"shell\",\"input\":{{\"command\":{f}}}}}", .{std.json.fmt(command, .{})})));
+    _ = try waitJob(f, "notes", "act", id, "asked");
+    try waitInbox(f, "\"by\":\"app:notes\"");
+    try f.press("once");
+    const began = try std.fs.path.join(a, &.{ f.core.workspace, "began" });
+    var waited: u32 = 0;
+    while (std.mem.trim(u8, fileText(f, began), " \r\n").len == 0) : (waited += 20) {
+        if (waited > 8000) return error.TestTimedOut;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+    return id;
+}
+
+test "stop_says_that_it_stopped_an_apps_command" {
+    if (builtin.os.tag == .windows) return;
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const id = try actGoing(&f, "echo $$ > began; sleep 30");
+    try t.expectEqualStrings("Stopped everything that was running.", try f.core.command(a, "/stop"));
+    // it is over by then, and the log's line counts it
+    try t.expectEqual(0, f.core.app_active.load(.acquire));
+    try expectHas(try waitJob(&f, "notes", "act", id, "done"), "[stopped by the owner]");
+    try expectHas(try logText(&f), "\"queued_dropped\":0,\"still_ending\":false,\"research\":0,\"app_acts\":1,\"prev\"");
+    // nothing goes any more: the line is as it always was
+    try t.expectEqualStrings("Nothing was running.", try f.core.command(a, "/stop"));
+    try expectHas(try logText(&f), "\"queued_dropped\":0,\"still_ending\":false,\"research\":0,\"prev\"");
+}
+
+test "nothing_an_app_started_outlives_harness" {
+    if (builtin.os.tag == .windows) return;
+    for (0..5) |_| {
+        var f: Fix = undefined;
+        try f.init("", "", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        _ = try actGoing(&f, "echo $$ > began; sleep 30");
+        const pid = try std.fmt.parseInt(i64, std.mem.trim(u8, fileText(&f, try std.fs.path.join(a, &.{ f.core.workspace, "began" })), " \n"), 10);
+        f.core.endBySignal("SIGTERM");
+        // (main ends the process right after this)
+        try t.expectEqual(0, f.core.app_active.load(.acquire));
+        try t.expect(commands_mod.look(t.io, a, pid) == .none);
+        const lt = try logText(&f);
+        try expectHas(lt, "[harness stopped]");
+        try expectHas(lt, "\"app_acts\":1,");
+    }
+}
+
+test "stop_counts_what_harness_asks_for_itself" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // a trigger's poll or a look for mail: a call under way, ended by its flag
+    const Call = struct {
+        fn go(c: *Core) void {
+            var flag: std.atomic.Value(bool) = .init(false);
+            c.registerCall(&flag);
+            defer c.unregister(&flag);
+            while (!flag.load(.acquire)) c.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        }
+    };
+    const th = try std.Thread.spawn(.{}, Call.go, .{f.core});
+    defer th.join();
+    var waited: u32 = 0;
+    while (!f.core.runsGoing() and waited < 5000) : (waited += 5) t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    try t.expectEqualStrings("Stopped everything that was running.", try f.core.command(a, "/stop"));
+    try t.expect(!f.core.runsGoing());
+    try expectHas(try logText(&f), "\"research\":0,\"other_calls\":1,\"prev\"");
+}
+
 test "app_run_within_limits" {
     var f: Fix = undefined;
     try f.init("[apps]\nruns_per_hour = 2\n", "", "");
@@ -51156,7 +51304,7 @@ const Errands = struct {
         defer arena.deinit();
         const a = arena.allocator();
         var flag: std.atomic.Value(bool) = .init(false);
-        c.register(&flag, "");
+        c.registerCall(&flag);
         defer c.unregister(&flag);
         readMail(c, a, &flag);
         readPages(c, a, &flag);

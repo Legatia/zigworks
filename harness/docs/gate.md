@@ -333,7 +333,8 @@ member's or a room's call, or another agent's call through the proxy
 
 `/stop` stops everything at once: the running turn (a model call under
 way too: its request is closed), any shell command and everything it
-started, and background runs. (On Windows, which has no
+started, background runs, what an app does, a live session, and harness's
+own calls (a trigger's poll, a look for mail). (On Windows, which has no
 process groups, each shell command, MCP server and browser runs in a job
 object of its own, so what it started ends with it, harness's own end
 included.) On Linux and macOS a run's command goes on when harness itself
@@ -347,7 +348,8 @@ nothing. A command that this harness was itself started from (it ended
 harness and started it again) is left too, since its end would be harness'
 own: "This harness was started from it, so /stop leaves it." `/new` starts a fresh
 conversation; memory stays. Ctrl-C or a kill (SIGINT, SIGTERM; on Windows
-Ctrl-C or closing the console) does what `/stop` does, logs it, and ends
+Ctrl-C or closing the console) and `harness stop` do what `/stop` does, wait
+for all of that to end (3 seconds at most), log it, and end
 harness; another instance can start at once.
 
 Shell commands get only `PATH`, `HOME`, `LANG` and `TERM` (on Windows also

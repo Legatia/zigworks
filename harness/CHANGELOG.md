@@ -270,6 +270,11 @@ under `harness-vVERSION`.
 - The Log's line of a `/stop` that ended a command a killed harness had left
   says so ("Stop · 1 command from before harness stopped ended"). It said
   "Stop: nothing was running" above "Command ended".
+- `harness stop`, Ctrl-C and a kill (SIGTERM) end a command that an app
+  started, and wait for its end. On Linux and macOS it went on after harness.
+  `/stop` ended it and said "Nothing was running.", as it did of a live
+  session, a trigger's poll and a look for mail; it says that it stopped them
+  now, and so does the Log.
 - The Log has no error by the name the program has for it. "Not delivered ·
   why: TelegramRefused" is "why: it answers with an error", "RateLimited" is
   "it asked to wait", as under the answer on the desk; another one is in

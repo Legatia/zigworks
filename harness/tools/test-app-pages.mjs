@@ -3824,6 +3824,8 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'chat', event: 'stop', chat_turn: false, background_runs: 0, client_requests: 0, queued_dropped: 0, still_ending: false, research: 0, earlier_ended: 1, earlier_left: 0 }, 'Stop · 1 command from before harness stopped ended | Chat'],
     [{ kind: 'chat', event: 'stop', chat_turn: false, background_runs: 0, client_requests: 0, queued_dropped: 0, still_ending: false, research: 0, earlier_ended: 2, earlier_left: 1 }, 'Stop · 2 commands from before harness stopped ended · 1 command from before harness stopped not ended | Chat'],
     [{ kind: 'chat', event: 'stop', chat_turn: true, background_runs: 0, client_requests: 0, queued_dropped: 0, still_ending: false, research: 0, earlier_ended: 0, earlier_left: 1 }, 'Stop · 1 command from before harness stopped not ended · chat turn: yes | Chat'],
+    // an app's act, a call of harness's own and a live session are something too
+    [{ kind: 'chat', event: 'stop', chat_turn: false, background_runs: 0, client_requests: 0, queued_dropped: 0, still_ending: false, research: 0, app_acts: 2, other_calls: 1, live_session: true }, 'Stop · app acts: 2 · other calls: 1 · live session: yes | Chat'],
     // a command a killed harness left, that /stop ended or couldn't (it has the run's number alone)
     [{ kind: 'chat', event: 'command ended', run: 205, conversation: 'main', why: null }, 'Command ended | Chat · Run 205'],
     [{ kind: 'chat', event: 'command not ended', run: 205, conversation: 'house-search', why: 'still going after it was ended' }, 'Command not ended · in House search · why: still going after it was ended | Chat · Run 205'],

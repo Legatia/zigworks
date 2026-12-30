@@ -17,7 +17,9 @@ A command that a run of a killed harness left has a line of kind `chat` once
 `/stop` tried to end it: `command ended`, or `command not ended` with `why`
 (both with the `run` that left it and its `conversation`). The `stop` line
 of that `/stop` counts them: `earlier_ended` and `earlier_left` (not there
-when no such command was). `harness log
+when no such command was). It also has, where there were any, `app_acts` (what
+apps were doing), `other_calls` (harness's own, such as a trigger's poll) and
+`live_session`. `harness log
 session` gives it with that run, as it does an undo of its changes.
 A message that waits in line has a line of kind `chat` of its own,
 `queued` (`conversation`, `text`; none in a private conversation): the
