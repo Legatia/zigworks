@@ -82,10 +82,7 @@ pub const replace: ?ReplaceFn = if (builtin.os.tag == .windows) windowsReplace e
 fn windowsReplace(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8, was: Io.File.Stat) anyerror!void {
     if (builtin.os.tag != .windows) return;
     const wide = try std.unicode.wtf8ToWtf16LeAlloc(a, name);
-    // Open so that nobody writes in it from here on: a program that has it
-    // open for writing is a sharing violation, one that wants to is refused.
-    var old: ?windows.HANDLE = win.open(dir.handle, wide, win.read, .{ .READ = true, .DELETE = true }, .OPEN) catch |e|
-        return if (e == error.FileNotFound) error.ChangedMeanwhile else e;
+    var old: ?windows.HANDLE = try win.hold(io, dir.handle, wide, win.read);
     defer if (old) |h| windows.CloseHandle(h);
     try win.still(io, old.?, was);
     const all: windows.FILE.SHARE = .{ .READ = true, .WRITE = true, .DELETE = true };
@@ -112,9 +109,7 @@ pub const remove: ?RemoveFn = if (builtin.os.tag == .windows) windowsRemove else
 fn windowsRemove(a: std.mem.Allocator, io: Io, dir: Io.Dir, name: []const u8, was: Io.File.Stat) anyerror!void {
     if (builtin.os.tag != .windows) return;
     const wide = try std.unicode.wtf8ToWtf16LeAlloc(a, name);
-    // (closed to writers from here on, as in `windowsReplace`)
-    const old = win.open(dir.handle, wide, win.DELETE | win.look, .{ .READ = true, .DELETE = true }, .OPEN) catch |e|
-        return if (e == error.FileNotFound) error.ChangedMeanwhile else e;
+    const old = try win.hold(io, dir.handle, wide, win.DELETE | win.look);
     defer windows.CloseHandle(old);
     try win.still(io, old, was);
     // As `Io.Dir.deleteFile` does it: the name goes at once, a read-only
@@ -249,6 +244,29 @@ const win = struct {
         return if (rc == .SUCCESS) h else failed(rc);
     }
 
+    /// Opens the file `name` so that nobody writes in it from here on: a
+    /// program that has it open for writing is a sharing violation, one that
+    /// wants to is refused.
+    fn hold(io: Io, dir: windows.HANDLE, name: []const u16, access: u32) !windows.HANDLE {
+        var tries: u6 = 0;
+        while (true) : (tries += 1) {
+            return open(dir, name, access, .{ .READ = true, .DELETE = true }, .OPEN) catch |e| {
+                if (e == error.FileNotFound) return error.ChangedMeanwhile;
+                if (e != error.FileBusy or tries == last_try) return e;
+                pause(io, tries);
+                continue;
+            };
+        }
+    }
+
+    /// A virus scanner, the indexer or a sync program may have a file open
+    /// just now: what is refused for that is tried again, 63 ms in all.
+    const last_try = 6;
+
+    fn pause(io: Io, tries: u6) void {
+        Io.sleep(io, .fromMilliseconds(@as(i64, 1) << tries), .awake) catch {};
+    }
+
     /// Whether the open file `f` is still the one seen as `was`.
     fn still(io: Io, f: windows.HANDLE, was: Io.File.Stat) !void {
         const st = try (Io.File{ .handle = f, .flags = .{ .nonblocking = false } }).stat(io);
@@ -279,17 +297,17 @@ const win = struct {
             switch (rc) {
                 .SUCCESS => return true,
                 .INVALID_PARAMETER, .INVALID_INFO_CLASS, .NOT_SUPPORTED, .INVALID_DEVICE_REQUEST => return false,
-                // (a virus scanner or the indexer may have it open just now)
-                .ACCESS_DENIED, .SHARING_VIOLATION => if (tries == 6) return error.AccessDenied,
+                .ACCESS_DENIED, .SHARING_VIOLATION => if (tries == last_try) return error.AccessDenied,
                 else => return failed(rc),
             }
-            Io.sleep(io, .fromMilliseconds(@as(i64, 1) << tries), .awake) catch {};
+            pause(io, tries);
         }
     }
 
     fn failed(rc: windows.NTSTATUS) anyerror {
         return switch (rc) {
-            .ACCESS_DENIED, .SHARING_VIOLATION, .FILE_LOCK_CONFLICT, .CANNOT_DELETE, .DELETE_PENDING, .USER_MAPPED_FILE => error.AccessDenied,
+            .SHARING_VIOLATION => error.FileBusy,
+            .ACCESS_DENIED, .FILE_LOCK_CONFLICT, .CANNOT_DELETE, .DELETE_PENDING, .USER_MAPPED_FILE => error.AccessDenied,
             .OBJECT_NAME_NOT_FOUND, .OBJECT_PATH_NOT_FOUND => error.FileNotFound,
             .FILE_IS_A_DIRECTORY => error.IsDir,
             .DISK_FULL => error.NoSpaceLeft,
@@ -627,4 +645,34 @@ test "what_an_editor_saves_while_the_rename_is_tried_again_is_not_replaced_on_wi
     try t.expect(saved > 0);
     // (a save right between the last look and the rename is one call's width)
     try t.expect(lost <= 1);
+}
+
+test "a_file_that_a_scanner_has_open_for_a_moment_is_replaced_and_removed_on_windows" {
+    const put = replace orelse return;
+    const Scanner = struct {
+        fn run(dir: Io.Dir, has: *std.atomic.Value(bool)) void {
+            const all: windows.FILE.SHARE = .{ .READ = true, .WRITE = true, .DELETE = true };
+            const f = win.open(dir.handle, &.{'x'}, win.read | win.write, all, .OPEN);
+            has.store(true, .release);
+            Io.sleep(t.io, .fromMilliseconds(15), .awake) catch {};
+            windows.CloseHandle(f catch return);
+        }
+    };
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "x", .data = "old" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "new", .data = "new" });
+    for ([_]bool{ false, true }) |goes| {
+        const was = try tmp.dir.statFile(t.io, "x", .{});
+        var has: std.atomic.Value(bool) = .init(false);
+        const thread = try std.Thread.spawn(.{}, Scanner.run, .{ tmp.dir, &has });
+        defer thread.join();
+        while (!has.load(.acquire)) {}
+        try if (goes) remove.?(a, t.io, tmp.dir, "x", was) else put(a, t.io, tmp.dir, "new", "x", was);
+        if (!goes) try t.expectEqualStrings("new", try tmp.dir.readFileAlloc(t.io, "x", a, .unlimited));
+    }
+    try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "x", .{}));
 }
