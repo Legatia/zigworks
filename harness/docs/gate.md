@@ -349,7 +349,7 @@ harness and started it again) is left too, since its end would be harness'
 own: "This harness was started from it, so /stop leaves it." `/new` starts a fresh
 conversation; memory stays. Ctrl-C or a kill (SIGINT, SIGTERM; on Windows
 Ctrl-C or closing the console) and `harness stop` do what `/stop` does, wait
-for all of that to end (3 seconds at most), log it, and end
+a few seconds at most for all of that to end, log it, and end
 harness; another instance can start at once.
 
 Shell commands get only `PATH`, `HOME`, `LANG` and `TERM` (on Windows also
