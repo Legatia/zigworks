@@ -2247,7 +2247,18 @@ pub const Store = struct {
         const st = try up.dir.statFile(s.io, name, .{ .follow_symlinks = false });
         if (st.kind != .file) return error.NotAFile;
         try s.asTaken(up.dir, name, rel, st, made);
+        try s.stillThere(up.dir, name, st);
         try up.dir.deleteFile(s.io, name);
+    }
+
+    /// Once more, right before what stood at `name` in the open folder `dir`
+    /// (`seen`) is deleted or another file takes its place: what was typed
+    /// into it, or moved there, since that look is in no snapshot. (Between
+    /// this look and the next call nothing can tell.)
+    fn stillThere(s: *Store, dir: Io.Dir, name: []const u8, seen: Io.File.Stat) !void {
+        const now = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch return error.ChangedMeanwhile;
+        if (now.kind != seen.kind or now.inode != seen.inode or now.size != seen.size) return error.ChangedMeanwhile;
+        if (now.mtime.nanoseconds != seen.mtime.nanoseconds or untouchedSince(now) != untouchedSince(seen)) return error.ChangedMeanwhile;
     }
 
     /// Writes file `f` of a snapshot back into the kept folder open as
@@ -2350,13 +2361,7 @@ pub const Store = struct {
                 try s.bitsTo(out, if (group) want else want & (0o707 | (want & 0o007) << 3));
             }
         }
-        // Once more, right before: what was typed into it while the copy was
-        // written is in no snapshot. (Between this look and the next call
-        // nothing can tell.)
-        if (there) |st| if (st.kind != .directory) {
-            const now = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch return error.ChangedMeanwhile;
-            if (now.kind != st.kind or now.inode != st.inode or now.size != st.size or now.mtime.nanoseconds != st.mtime.nanoseconds) return error.ChangedMeanwhile;
-        };
+        if (there) |st| if (st.kind != .directory) try s.stillThere(dir, name, st);
         if (there) |st| switch (st.kind) {
             .directory => {
                 try s.deleteEmpty(arena, dir, name);
@@ -5987,6 +5992,92 @@ test "a_file_that_is_changed_after_the_snapshot_taken_first_is_left_as_it_is" {
     try t.expectEqualStrings("changed meanwhile; left as it is", r.failed[0].why);
     try t.expect(r.failed[0].remove);
     try t.expectEqualStrings("mine now", try f.get("made.md"));
+}
+
+/// Something else that acts once a file of `src/` was read to its end after
+/// snapshot `after` was there: between the look at its content and what is
+/// done by it. (An Io, so the store has no hook for it.)
+const ReadOut = struct {
+    var base: Io = undefined;
+    var vt: Io.VTable = undefined;
+    var dir: ?Io.Dir = null;
+    var inode: Io.File.INode = 0;
+    var after: [64]u8 = undefined;
+    var after_len: usize = 0;
+    var act: *const fn (Io.Dir) anyerror!void = undefined;
+
+    fn arm(f: *Fx, read: []const u8, id: u64, what: *const fn (Io.Dir) anyerror!void) !void {
+        base = t.io;
+        vt = base.vtable.*;
+        vt.operate = operate;
+        f.store.io = .{ .userdata = base.userdata, .vtable = &vt };
+        dir = f.tmp.dir;
+        inode = (try f.tmp.dir.statFile(t.io, read, .{})).inode;
+        after_len = (try std.fmt.bufPrint(&after, "store/folders/{s}/{d}", .{ &folderKey("src"), id })).len;
+        act = what;
+    }
+    fn operate(u: ?*anyopaque, op: Io.Operation) Io.Cancelable!Io.Operation.Result {
+        const r = try base.vtable.operate(u, op);
+        const d = dir orelse return r;
+        if (op != .file_read_streaming) return r;
+        const at_end = if (r.file_read_streaming) |n| n == 0 else |e| e == error.EndOfStream;
+        const st = base.vtable.fileStat(u, op.file_read_streaming.file) catch return r;
+        if (!at_end or st.inode != inode) return r;
+        _ = d.statFile(base, after[0..after_len], .{}) catch return r;
+        dir = null;
+        act(d) catch {};
+        return r;
+    }
+
+    /// As an editor saves: beside its place, and then moved into it.
+    fn save(d: Io.Dir) anyerror!void {
+        try d.writeFile(t.io, .{ .sub_path = "src/saving", .data = "mine now" });
+        try d.rename("src/saving", d, "src/made.md", t.io);
+    }
+    /// Other words, as many, and the time it had: the system's own time of
+    /// the change alone tells. (On Linux that goes in steps of some ms.)
+    fn quiet(d: Io.Dir) anyerror!void {
+        const st = try d.statFile(t.io, "src/made.md", .{});
+        try t.io.sleep(.fromMilliseconds(20), .awake);
+        try d.writeFile(t.io, .{ .sub_path = "src/made.md", .data = "mine now" });
+        try setModified(d, "src/made.md", st.mtime);
+    }
+};
+
+test "what_is_saved_over_a_file_while_an_undo_removes_it_stays" {
+    try savedOver(false);
+}
+
+test "what_is_saved_over_a_file_while_a_restore_removes_it_stays" {
+    try savedOver(true);
+}
+
+fn savedOver(restore: bool) !void {
+    for ([_]*const fn (Io.Dir) anyerror!void{ ReadOut.save, ReadOut.quiet }) |act| {
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        try f.put("a.md", "1");
+        const before = try runSnap(&f, .before, 41, 0);
+        try f.put("made.md", "the runs");
+        const last = try runSnap(&f, .after, 41, 0);
+        try ReadOut.arm(&f, "src/made.md", last.id + 1, act);
+        const failed = if (restore) got: {
+            const r = try f.store.restore(a, f.source(), before.id, .{});
+            try t.expectEqual(0, r.deleted.len);
+            break :got r.failed;
+        } else got: {
+            const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+            try t.expectEqual(0, u.undone.len);
+            break :got u.failed;
+        };
+        try t.expect(ReadOut.dir == null);
+        try t.expectEqualStrings("mine now", try f.get("made.md"));
+        try t.expectEqual(1, failed.len);
+        try t.expect(failed[0].remove);
+        try t.expectEqualStrings("changed meanwhile; left as it is", failed[0].why);
+    }
 }
 
 test "an_edit_made_while_that_very_file_goes_back_stays" {

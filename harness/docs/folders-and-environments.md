@@ -136,7 +136,9 @@ disk) stays as it was, or stays away, and is named with why: "Not put back:
 big.bin (the disk is full)."; the same `/restore`, or `/undo RUN`, puts it back
 once there is room. One that something else changed or made after that first snapshot,
 while the files were written, stays too ("changed while it was being put back;
-left as it is"; harness looks right before it puts the old file in its place, and
+left as it is", or "changed meanwhile; left as it is" of one that was to be
+deleted; harness looks right before it puts the old file in its place and right
+before it deletes one, and
 what changes within that one moment is not seen), and a kept
 copy that is damaged is not put back ("its kept copy is damaged"). A folder whose
 permission bits could not be set back is named with a `/` at its end. In a folder that takes no new file (read-only), a file that

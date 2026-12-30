@@ -227,11 +227,12 @@ under `harness-vVERSION`.
   files as the folder's, and Undo or `/restore` wrote them into it.
 - Undo and `/restore` leave a file that something else changed or made while
   they were at work: "Not put back: notes/b.md (changed while it was being put
-  back; left as it is)." It was written over, and no snapshot had it. Harness
-  looks once more right before it puts the old file in its place; only what
-  changes between that look and the next call is not seen. A kept copy that is damaged is not put
-  back either, and an error in one folder no longer ends them without a word
-  of what they did in the others.
+  back; left as it is)." It was written over, or deleted when Undo was to
+  remove it, and no snapshot had it. Harness looks once more right before it
+  puts the old file in its place and right before it removes one; only what
+  changes between that look and the next call is not seen. A kept copy that is
+  damaged is not put back either, and an error in one folder no longer ends
+  them without a word of what they did in the others.
 - The clean-up after each run no longer deletes kept copies because a snapshot
   could not be read at that moment (too many files open, a disk's error). It
   took all that snapshot names for unused. Until it can be read no copy is
