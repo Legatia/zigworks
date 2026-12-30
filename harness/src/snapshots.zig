@@ -1689,53 +1689,40 @@ pub const Store = struct {
     /// drops the oldest while the objects named exceed `total_mb` (each
     /// folder keeps its newest), then deletes the objects and temporary
     /// files nothing names. While something of the store can't be read, it
-    /// isn't known what is named: no object goes then.
+    /// isn't known what is named: no object goes then, so none is dropped
+    /// for the size either; the folders that can be read keep their count,
+    /// and the log says what can't.
     pub fn prune(s: *Store, arena: std.mem.Allocator, f: ?*const folders.Folders) !Pruned {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
         var out: Pruned = .{};
-        const root = try std.fs.path.join(arena, &.{ s.dir, "folders" });
         const Kept = struct { fdir: []const u8, id: u64, time: i64, newest: bool, files: []const File };
         var kept: std.ArrayList(Kept) = .empty;
-        var unread = false;
-        if (Io.Dir.cwd().openDir(s.io, root, .{ .iterate = true })) |d_const| {
-            var d = d_const;
-            defer d.close(s.io);
-            var it = d.iterate();
-            while (try it.next(s.io)) |e| {
-                if (e.kind != .directory) continue;
-                const fdir = try std.fs.path.join(arena, &.{ root, e.name });
-                const known = try s.ids(arena, fdir);
-                if (known.len == 0) continue;
-                // (its name, from the newest that can be read)
-                var i = known.len;
-                const name = while (i > 0) : (i -= 1) {
-                    break (s.header(arena, fdir, known[i - 1]) catch continue).folder;
-                } else "";
-                const goes = try s.surplus(arena, fdir, known, keepFor(f, name));
-                for (known, goes) |id, gone| {
-                    if (gone and s.deleteSnapshot(arena, fdir, id)) {
-                        out.snapshots += 1;
-                        continue;
-                    }
-                    const snap = s.load(arena, fdir, id) catch |err| switch (@as(anyerror, err)) {
-                        error.OutOfMemory => return error.OutOfMemory,
-                        error.NoSuchSnapshot => continue,
-                        // (damaged: what can still be read of it is named)
-                        error.BadSnapshot => Snap{ .header = .{}, .files = try s.legible(arena, fdir, id), .skipped = &.{} },
-                        else => {
-                            unread = true;
-                            continue;
-                        },
-                    };
-                    try kept.append(arena, .{ .fdir = fdir, .id = id, .time = snap.header.time, .newest = id == known[known.len - 1], .files = snap.files });
+        var unread: std.ArrayList([]const u8) = .empty;
+        for (try s.allKnown(arena, &unread)) |k| {
+            const goes = try surplus(arena, k.heads, keepFor(f, k.name));
+            for (k.ids, goes) |id, gone| {
+                if (gone and s.deleteSnapshot(arena, k.fdir, id)) {
+                    out.snapshots += 1;
+                    continue;
                 }
+                const snap = s.load(arena, k.fdir, id) catch |err| switch (@as(anyerror, err)) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.NoSuchSnapshot => continue,
+                    // (damaged: what can still be read of it is named)
+                    error.BadSnapshot => Snap{ .header = .{}, .files = try s.legible(arena, k.fdir, id), .skipped = &.{} },
+                    else => {
+                        try unread.append(arena, try unreadName(arena, k.fdir, id, k.name));
+                        continue;
+                    },
+                };
+                try kept.append(arena, .{ .fdir = k.fdir, .id = id, .time = snap.header.time, .newest = id == k.ids[k.ids.len - 1], .files = snap.files });
             }
-        } else |e| if (e != error.FileNotFound) {
-            unread = true;
         }
-        if (unread) {
-            if (out.snapshots > 0) s.logLine(.{ .event = "prune", .snapshots = out.snapshots, .objects = out.objects });
+        const cap = @as(u64, s.total_mb) * (1 << 20);
+        if (unread.items.len > 0) {
+            const over: ?[]const u8 = if (s.heldBytes(arena) > cap) "over the size limit until they can be read" else null;
+            s.logLine(.{ .event = "prune", .snapshots = out.snapshots, .objects = out.objects, .unread = try std.mem.join(arena, ", ", unread.items), .why = over });
             return out;
         }
         // the objects the snapshots left name, and how many name each
@@ -1752,7 +1739,6 @@ pub const Store = struct {
                 total += file.size;
             }
         };
-        const cap = @as(u64, s.total_mb) * (1 << 20);
         if (total > cap) {
             std.mem.sort(Kept, kept.items, {}, struct {
                 fn lt(_: void, x: Kept, y: Kept) bool {
@@ -1777,9 +1763,83 @@ pub const Store = struct {
         return out;
     }
 
-    /// Which of a folder's snapshots `known` (oldest first) go when it keeps
-    /// `n`. The count is of versions, not of runs: a run that changed
-    /// nothing there (its "after", its "before" and all between them found
+    /// What of the store can't be read now, by its path in the data folder.
+    pub fn unreadable(s: *Store, arena: std.mem.Allocator) ![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        _ = try s.allKnown(arena, &out);
+        return out.items;
+    }
+
+    /// A folder's snapshots, oldest first, and the first line of each (null:
+    /// damaged). `name`: as the newest that can be read has it.
+    const Known = struct { name: []const u8, fdir: []const u8, ids: []const u64, heads: []const ?Header };
+
+    /// The folders with snapshots. One that can't be read, or has a snapshot
+    /// that can't, is not among them; what can't be is added to `unread`.
+    fn allKnown(s: *Store, arena: std.mem.Allocator, unread: *std.ArrayList([]const u8)) ![]const Known {
+        var out: std.ArrayList(Known) = .empty;
+        const root = try std.fs.path.join(arena, &.{ s.dir, "folders" });
+        var d = Io.Dir.cwd().openDir(s.io, root, .{ .iterate = true }) catch |e| {
+            if (e != error.FileNotFound) try unread.append(arena, "snapshots/folders");
+            return out.items;
+        };
+        defer d.close(s.io);
+        var it = d.iterate();
+        while (it.next(s.io) catch x: {
+            try unread.append(arena, "snapshots/folders");
+            break :x null;
+        }) |e| {
+            if (e.kind != .directory) continue;
+            const fdir = try std.fs.path.join(arena, &.{ root, e.name });
+            const known = s.ids(arena, fdir) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                try unread.append(arena, try unreadName(arena, fdir, null, ""));
+                continue;
+            };
+            if (known.len == 0) continue;
+            var name: []const u8 = "";
+            var bad: std.ArrayList(u64) = .empty;
+            const heads = try arena.alloc(?Header, known.len);
+            for (known, heads) |id, *h| {
+                h.* = s.header(arena, fdir, id) catch |err| switch (@as(anyerror, err)) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.NoSuchSnapshot, error.BadSnapshot => null,
+                    else => x: {
+                        try bad.append(arena, id);
+                        break :x null;
+                    },
+                };
+                if (h.*) |x| name = x.folder;
+            }
+            for (bad.items) |id| try unread.append(arena, try unreadName(arena, fdir, id, name));
+            if (bad.items.len == 0) try out.append(arena, .{ .name = name, .fdir = fdir, .ids = known, .heads = heads });
+        }
+        return out.items;
+    }
+
+    fn unreadName(arena: std.mem.Allocator, fdir: []const u8, id: ?u64, name: []const u8) ![]const u8 {
+        const key = std.fs.path.basename(fdir);
+        const n = id orelse return std.fmt.allocPrint(arena, "snapshots/folders/{s}", .{key});
+        if (name.len == 0) return std.fmt.allocPrint(arena, "snapshots/folders/{s}/{d}", .{ key, n });
+        return std.fmt.allocPrint(arena, "snapshots/folders/{s}/{d} ({s})", .{ key, n, name });
+    }
+
+    /// The bytes of all kept copies, named or not.
+    fn heldBytes(s: *Store, arena: std.mem.Allocator) u64 {
+        var n: u64 = 0;
+        const objects = std.fs.path.join(arena, &.{ s.dir, "objects" }) catch return 0;
+        var d = Io.Dir.cwd().openDir(s.io, objects, .{ .iterate = true }) catch return 0;
+        defer d.close(s.io);
+        var w = d.walk(arena) catch return 0;
+        while (w.next(s.io) catch null) |e| {
+            if (e.kind == .file) n += (e.dir.statFile(s.io, e.basename, .{}) catch continue).size;
+        }
+        return n;
+    }
+
+    /// Which of a folder's snapshots go when it keeps `n`, by their first
+    /// lines `heads` (oldest first; null: damaged). The count is of
+    /// versions, not of runs: a run that changed nothing there (its "after", its "before" and all between them found
     /// nothing changed since the one before) takes no place, and its pair
     /// goes. Of the rest the newest `n` that count stay: one taken by hand
     /// or by the tool, and one that found something changed. With them stay
@@ -1788,18 +1848,16 @@ pub const Store = struct {
     /// `n` newer versions are there. No version is a "before" with no
     /// "after" (a run that is going, or was cut off) that found nothing
     /// changed, nor one that an undo or a restore took for itself and then
-    /// changed nothing (a full disk).
-    /// They push out no version, but are not kept for ever either: each goes
-    /// once `n` are newer of versions and of others like it. The newest of
-    /// all always stays: the next one's number goes on from it.
-    fn surplus(s: *Store, arena: std.mem.Allocator, fdir: []const u8, known: []const u64, n: usize) ![]const bool {
-        const heads = try arena.alloc(?Header, known.len);
-        for (known, heads) |id, *h| h.* = s.header(arena, fdir, id) catch null;
-        const goes = try arena.alloc(bool, known.len);
+    /// changed nothing (a full disk). They push out no version, but are not
+    /// kept for ever either: each goes once `n` are newer of versions and of
+    /// others like it. The newest of all always stays: the next one's number
+    /// goes on from it.
+    fn surplus(arena: std.mem.Allocator, heads: []const ?Header, n: usize) ![]const bool {
+        const goes = try arena.alloc(bool, heads.len);
         @memset(goes, false);
-        const last = known.len - 1;
+        const last = heads.len - 1;
         // each "after" with its run's "before" (as `pairsIn`)
-        const before_of = try arena.alloc(?usize, known.len);
+        const before_of = try arena.alloc(?usize, heads.len);
         @memset(before_of, null);
         var open: std.AutoHashMapUnmanaged(u64, usize) = .empty;
         for (heads, 0..) |head, i| {
@@ -1828,7 +1886,7 @@ pub const Store = struct {
             goes[b] = true;
             goes[i] = i != last;
         }
-        const paired = try arena.alloc(bool, known.len);
+        const paired = try arena.alloc(bool, heads.len);
         @memset(paired, false);
         for (before_of) |b| if (b) |at| {
             paired[at] = true;
@@ -1836,7 +1894,7 @@ pub const Store = struct {
         var counted: usize = 0;
         var alone: usize = 0;
         var cut: usize = 0;
-        var i = known.len;
+        var i = heads.len;
         while (i > 0) : (i -= 1) {
             if (goes[i - 1]) continue;
             // (one whose first line can't be read counts, as each did)
@@ -3401,6 +3459,50 @@ test "kept_copies_are_never_deleted_because_a_snapshot_could_not_be_read" {
     try t.expectEqual(3, try f.objects());
     try t.expectEqual(1, (try f.store.prune(a, null)).snapshots);
     try t.expectEqual(2, try f.objects());
+}
+
+test "what_can_t_be_read_is_named_and_stops_no_other_folder_s_count" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const fs = try folders.parse(a, "[src]\nsnapshots = 2\n");
+    try f.tmp.dir.createDirPath(t.io, "quiet");
+    const quiet: Source = .{ .name = "quiet", .path = try std.fs.path.join(a, &.{ f.root, "quiet" }) };
+    for (0..2) |i| {
+        try f.tmp.dir.writeFile(t.io, .{ .sub_path = "quiet/a.md", .data = &.{'a' + @as(u8, @intCast(i))} });
+        _ = try f.store.take(a, quiet, .{ .when = .hand });
+    }
+    const place = try std.fmt.allocPrint(a, "store/folders/{s}", .{&folderKey("quiet")});
+    f.store.total_mb = 1;
+    const big = try a.alloc(u8, 600 << 10);
+    // a snapshot of a quiet folder, then the whole of it: what is changed
+    // elsewhere has its count all the same, and no copy goes
+    for ([_][]const u8{ try std.fmt.allocPrint(a, "{s}/1", .{place}), place }, 1..) |sub, round| {
+        try t.expectEqual(0, (try f.store.unreadable(a)).len);
+        try f.tmp.dir.setFilePermissions(t.io, sub, .fromMode(0), .{});
+        defer f.tmp.dir.setFilePermissions(t.io, sub, .fromMode(0o700), .{}) catch {};
+        for (0..4) |i| {
+            @memset(big, @intCast(round * 10 + i));
+            try f.put("a.md", big);
+            _ = try f.take("");
+            try t.expectEqual(0, (try f.store.prune(a, &fs)).objects);
+        }
+        try t.expectEqual(2, (try f.store.list(a, "src")).len);
+        const says = (try f.store.unreadable(a));
+        try t.expectEqual(1, says.len);
+        const at = sub["store/".len..];
+        try t.expectEqualStrings(if (round == 1) try std.fmt.allocPrint(a, "snapshots/{s} (quiet)", .{at}) else try std.fmt.allocPrint(a, "snapshots/{s}", .{at}), says[0]);
+        const log = try f.logText();
+        const last = log[std.mem.lastIndexOf(u8, log, "\"event\":\"prune\"").?..];
+        try expectHas(last, says[0]);
+        try expectHas(last, "over the size limit until they can be read");
+    }
+    // it reads again: the copies nothing names go, and the limit is met
+    try t.expect((try f.store.prune(a, &fs)).objects > 0);
+    try t.expectEqual(1, (try f.store.list(a, "src")).len);
+    try t.expect((try f.store.list(a, "quiet")).len > 0);
 }
 
 test "a_run_that_changed_nothing_takes_no_place_among_the_snapshots_kept" {

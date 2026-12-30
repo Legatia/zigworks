@@ -229,7 +229,8 @@ under `harness-vVERSION`.
   of what they did in the others.
 - The clean-up after each run no longer deletes kept copies because a snapshot
   could not be read at that moment (too many files open, a disk's error). It
-  took all that snapshot names for unused.
+  took all that snapshot names for unused. Until it can be read no copy is
+  deleted, also past `snapshot_mb`; the log and `harness doctor` name it.
 - A snapshot names what it could not look at when it was taken (a file, or a
   folder whose entries could not be read, with all in it) as left out. It
   passed them over, so the next one took them for new, and an undo for files

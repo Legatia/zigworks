@@ -23,6 +23,7 @@ const logins = @import("logins.zig");
 const environments = @import("environments.zig");
 const sandbox = @import("sandbox.zig");
 const audit = @import("audit.zig");
+const snapshots = @import("snapshots.zig");
 const util = @import("util.zig");
 const ocr = @import("ocr.zig");
 const imessage = @import("imessage.zig");
@@ -131,6 +132,7 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
         try out.append(a, try program(a, env, p, "car"));
     }
     try out.append(a, try sandboxLine(a, env, p));
+    if (try snapshotsLine(a, env, p)) |l| try out.append(a, l);
     try out.append(a, try auditLine(a, env, p));
     try out.appendSlice(a, try triggerLines(a, env, p));
     try out.append(a, try voiceLine(a, env, cfg));
@@ -273,6 +275,15 @@ fn auditLine(a: Allocator, env: Env, p: core.Paths) !Line {
         .problem => .{ .name = name, .text = "not tried: see Settings", .ok = true },
         .report => |r| .{ .name = name, .text = try audit.line(a, r), .ok = true },
     };
+}
+
+/// What of the kept snapshots harness can't read; null: nothing.
+fn snapshotsLine(a: Allocator, env: Env, p: core.Paths) !?Line {
+    var store: snapshots.Store = .{ .gpa = env.gpa, .io = env.io, .dir = p.snapshots };
+    defer store.deinit();
+    const bad = try store.unreadable(a);
+    if (bad.len == 0) return null;
+    return .{ .name = "Snapshots", .text = try std.fmt.allocPrint(a, "harness can't read {s}; no kept copy is deleted until it can", .{try std.mem.join(a, ", ", bad)}), .ok = false };
 }
 
 fn sandboxLine(a: Allocator, env: Env, p: core.Paths) !Line {
@@ -680,6 +691,25 @@ fn expectLine(lines: []const Line, name: []const u8, ok: bool, has: []const u8) 
     std.debug.print("no line {s} with {s} in:\n", .{ name, has });
     for (lines) |l| std.debug.print("  {s}: {s}\n", .{ l.name, l.text });
     return error.TestUnexpectedResult;
+}
+
+test "doctor_names_a_snapshot_that_can_t_be_read" {
+    if (@import("builtin").os.tag == .windows) return;
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    for (try check(a, f.env)) |l| try t.expect(!std.mem.eql(u8, l.name, "Snapshots"));
+    var store: snapshots.Store = .{ .gpa = t.allocator, .io = t.io, .dir = f.p.snapshots };
+    defer store.deinit();
+    const notes = try std.fs.path.join(a, &.{ f.e.dir, "notes" });
+    try Io.Dir.cwd().createDirPath(t.io, notes);
+    const one = try store.take(a, .{ .name = "notes", .path = notes }, .{ .when = .hand });
+    for (try check(a, f.env)) |l| try t.expect(!std.mem.eql(u8, l.name, "Snapshots"));
+    const at = try std.fmt.allocPrint(a, "folders/{s}/{d}", .{ &snapshots.folderKey("notes"), one.id });
+    const file = try std.fs.path.join(a, &.{ f.p.snapshots, at });
+    try Io.Dir.cwd().setFilePermissions(t.io, file, .fromMode(0), .{});
+    try expectLine(try check(a, f.env), "Snapshots", false, try std.fmt.allocPrint(a, "harness can't read snapshots/{s}; no kept copy is deleted until it can", .{at}));
 }
 
 test "doctor_has_no_line_for_a_home_or_a_car_where_no_butler_is_set_up" {

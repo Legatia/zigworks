@@ -162,7 +162,11 @@ reach: each content once in `objects/`, a file a snapshot in
 `folders/KEY/ID`. Snapshots past a folder's count go, and the oldest while
 all of them hold more than `[limits] snapshot_mb` (default 5120; each
 folder keeps its newest); content no snapshot names is deleted at start
-and after each run. Where the file system can share blocks (APFS on
+and after each run. While a snapshot, or a folder of them, can't be read
+(another account's, after a command with sudo), nobody knows what it names:
+no content is deleted then, also past that limit, and its folder's snapshots
+all stay; the other folders keep to their count. The log's `prune` line and
+`harness doctor` name it. Where the file system can share blocks (APFS on
 macOS, btrfs, XFS made with reflink, ReFS and Dev Drives on Windows) an
 object is a clone that takes no space until the file changes; elsewhere,
 and for a file made unchangeable (`chflags uchg`), it is a copy.

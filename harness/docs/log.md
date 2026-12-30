@@ -137,7 +137,9 @@ each, whether its `files` there `differ` from it, are the `same`, or are
 `unknown`, and in `way` the `/restore` that puts them back, where one does),
 `folder looked at` (the same at a later start, of a folder that wasn't there
 at the first, was empty, or had a command of the run going) and `prune`
-(snapshots and objects deleted). Each line carries the
+(snapshots and objects deleted; in `unread` the snapshots and folders of them
+that can't be read, for which no object is deleted, and in `why` that the store
+is over its size limit for that reason). Each line carries the
 SHA-256 of the line before it; `harness log verify` finds the first line
 that was changed, removed or reordered, and also lines cut from the end,
 by the last line named in `state/status`; the Log app's "Verify the log"
