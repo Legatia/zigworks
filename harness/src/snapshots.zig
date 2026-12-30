@@ -6383,6 +6383,35 @@ test "a_database_stays_whole_when_one_of_its_files_changes_while_it_goes_back" {
     }
 }
 
+test "a_file_made_within_the_last_call_is_not_replaced" {
+    const Made = struct {
+        var vt: Io.VTable = undefined;
+
+        fn renamePreserve(u: ?*anyopaque, x: Io.Dir, from: []const u8, y: Io.Dir, to: []const u8) Io.Dir.RenamePreserveError!void {
+            y.writeFile(t.io, .{ .sub_path = to, .data = "mine now" }) catch {};
+            return t.io.vtable.dirRenamePreserve(u, x, from, y, to);
+        }
+    };
+    for ([_]bool{ false, true }) |restore| {
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        try f.put("gone.md", "1");
+        const before = try runSnap(&f, .before, 41, 0);
+        try f.tmp.dir.deleteFile(t.io, "src/gone.md");
+        _ = try runSnap(&f, .after, 41, 0);
+        Made.vt = t.io.vtable.*;
+        Made.vt.dirRenamePreserve = Made.renamePreserve;
+        f.store.io = .{ .userdata = t.io.userdata, .vtable = &Made.vt };
+        const failed = if (restore) (try f.store.restore(a, f.source(), before.id, .{})).failed else (try f.store.undo(a, 41, f.root, null)).folders[0].failed;
+        try t.expectEqual(1, failed.len);
+        try t.expectEqualStrings("changed while it was being put back; left as it is", failed[0].why);
+        try t.expectEqualStrings("mine now", try f.get("gone.md"));
+        try expectNames(&.{"gone.md"}, try namesInSrc(&f));
+    }
+}
+
 /// Keeps `name` in `src` from being replaced or deleted, as Finder's
 /// "Locked" does, on Windows by a program that has it open for writing.
 const Locked = struct {
