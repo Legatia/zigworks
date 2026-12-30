@@ -25657,14 +25657,15 @@ pub const Core = struct {
                 for ([_][]const u8{ "left", "links", "kept", "failed", "refused" }) |k| rest += Unanswered.num(v, k);
                 const quiet = rest == 0 and jv.get(v, "why") == null and Unanswered.num(v, "already") + Unanswered.num(v, "theirs") > 0;
                 // (asked again of a run that is undone, it is undone since
-                // the first time, not since now)
-                if (quiet and u.undone(rid)) return;
+                // the first time, not since now; and one that left what is
+                // changed since, or could do nothing, changes nothing of that)
+                if (!quiet or u.undone(rid)) return;
                 for (u.settled.items, 0..) |g, i| if (g.rid == rid) {
-                    if (quiet and g.back.items.len == 0) return;
+                    if (g.back.items.len == 0) return;
                     _ = u.settled.orderedRemove(i);
                     break;
                 };
-                if (quiet) u.settled.append(u.a, .{ .rid = rid, .at = u.list.items.len, .all = true, .whole = true, .since = u.list.items.len }) catch {};
+                u.settled.append(u.a, .{ .rid = rid, .at = u.list.items.len, .all = true, .whole = true, .since = u.list.items.len }) catch {};
                 return;
             }
             if (eql(u8, ev, "undo") and Unanswered.num(v, "undone") > 0) {
@@ -37130,6 +37131,24 @@ test "a_run_that_had_nothing_left_to_undo_counts_as_undone_for_the_runs_after_it
     try runInNotes(&f, notes, 43, &.{.{ "kept.md", "kept" }}); // 5, 6
     try runInNotes(&f, notes, 44, &.{.{ "kept.md", null }}); // 7, 8
     try expectHas(try f.core.command(a, "/undo 44"), "Undid run 44: put back notes/kept.md.");
+}
+
+test "an_undo_that_finds_nothing_to_do_does_not_unsay_the_one_before" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try runInNotes(&f, notes, 41, &.{.{ "draft.md", "a draft" }});
+    try runInNotes(&f, notes, 42, &.{.{ "draft.md", null }});
+    try t.expectEqualStrings("Run 41's changes are undone already.", try f.core.command(a, "/undo 41"));
+    try runInNotes(&f, notes, 43, &.{.{ "draft.md", "another" }});
+    // pressed again: that is run 43's file, and stays
+    try expectHas(try f.core.command(a, "/undo 41"), "Nothing of run 41 was undone.");
+    try expectHas(try f.core.command(a, "/undo 43"), "Undid run 43: removed notes/draft.md.");
+    // run 41 is undone as before: what it had made stays away
+    try expectHas(try f.core.command(a, "/undo 42"), "notes/draft.md was made by run 41, which is undone; not put back.");
+    try t.expect(!isIn(&f, notes, "draft.md"));
 }
 
 test "three_runs_on_one_file_undone_in_any_order_leave_the_folder_as_before_them" {
