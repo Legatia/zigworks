@@ -230,7 +230,11 @@ such as "hidden" are not kept. Where only its group can't be given (a file made 
 gives a new file, whose members may then do no more than everyone: 640 becomes
 600, 664 becomes 644 (and the undo of an earlier run then finds it "changed
 since"). On Windows the system puts the new file in the old one's
-place and keeps its own ACL. Another name of the file (a hard link) keeps what it
+place and keeps its own ACL; for that moment the old one is called
+`.harness-old-` and 16 hex digits. Where the new one can't take the place the
+old one goes back to it, and where that fails too the answer names it ("the old
+file was moved aside and could not be moved back; it is in notes/.harness-old-..."):
+no snapshot removes it while nothing stands in its place. Another name of the file (a hard link) keeps what it
 had. Files snapshots don't keep (`skip` matches, `.git`,
 symbolic links, files over 100 MiB) are not undone, also when that came after
 the run ("Left as it is: notes/cache/ (left out by skip now)."), and nothing is

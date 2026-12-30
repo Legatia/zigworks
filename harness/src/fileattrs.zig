@@ -53,28 +53,35 @@ pub fn carry(gpa: std.mem.Allocator, io: Io, from: Io.File, to: Io.File) anyerro
 }
 
 /// The signature of `replace`.
-pub const ReplaceFn = *const fn (a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8) anyerror!void;
+pub const ReplaceFn = *const fn (a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8, aside: []const u8) anyerror!void;
 
 /// On Windows: puts the file `tmp` in the open folder `dir` in the place of
 /// its file `name`, which it keeps the ACL, the attributes and the other
-/// streams of. (Compiled and read against its documentation; the tests of it
-/// run on Windows in the CI alone.)
+/// streams of. The old file is `aside` then, in the same folder, and the
+/// caller's to delete.
 pub const replace: ?ReplaceFn = if (builtin.os.tag == .windows) windowsReplace else null;
 
-/// ReplaceFileW. error.PlaceEmpty: the old file is gone from its place and
-/// `tmp` is still under its own name (1176; 1177: the old one has another
-/// name). Any other error: both are as they were.
-fn windowsReplace(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8) anyerror!void {
+/// ReplaceFileW, with a name for the old file: without one it is gone from
+/// the disk when the new one can't be renamed (1176), or has a name nobody
+/// knows (1177).
+fn windowsReplace(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8, aside: []const u8) anyerror!void {
     if (builtin.os.tag != .windows) return;
     // (the call takes paths: that of the open folder, as it is now)
     const at = try dir.realPathFileAlloc(io, ".", a);
     const size = std.os.windows.PATH_MAX_WIDE + 8;
-    const old = try clone.longPath(try a.alloc(u16, size), try std.fs.path.join(a, &.{ at, name }));
-    const new = try clone.longPath(try a.alloc(u16, size), try std.fs.path.join(a, &.{ at, tmp }));
-    if (ReplaceFileW(old, new, null, 0, null, null).toBool()) return;
-    return switch (GetLastError()) {
-        1176, 1177 => error.PlaceEmpty,
-        5, 32, 33, 1175 => error.AccessDenied,
+    var paths: [3][*:0]const u16 = undefined;
+    for ([_][]const u8{ name, tmp, aside }, &paths) |x, *p| p.* = try clone.longPath(try a.alloc(u16, size), try std.fs.path.join(a, &.{ at, x }));
+    if (ReplaceFileW(paths[0], paths[1], paths[2], 0, null, null).toBool()) return;
+    return replaceError(GetLastError());
+}
+
+/// What an error of ReplaceFileW means where the old file has a name to go
+/// to (its documentation): it has that name now (1177: error.PlaceEmpty), or
+/// both files are under their own (1175, 1176 and all others).
+pub fn replaceError(code: u32) anyerror {
+    return switch (code) {
+        1177 => error.PlaceEmpty,
+        5, 32, 33, 1175, 1176 => error.AccessDenied,
         112 => error.NoSpaceLeft,
         2, 3 => error.FileNotFound,
         else => error.NotReplaced,

@@ -205,7 +205,8 @@ under `harness-vVERSION`.
   and the next `/undo RUN` puts it back once there is room. A file in a
   read-only folder is still put back, as before, and one that is still there
   keeps its owner and group, extended attributes and access list, on Windows
-  its own ACL. Another name of it (a hard link) keeps what it had; it was
+  its own ACL. Where Windows can't put the new file in the old one's place, the
+  old one stays or goes back there, or is named with where it is. Another name of it (a hard link) keeps what it had; it was
   written too. No file is written in place any more: one that a new file
   can't be like (another account's), and one in a folder that isn't yours to
   change, is "Not put back", with why.

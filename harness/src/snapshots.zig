@@ -28,12 +28,13 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 
 const fold = builtin.os.tag == .macos or builtin.os.tag == .windows;
 /// How the name begins that a file has while it is written back, beside
-/// its place (`Store.writeBack`), followed by `beside_digits` hex digits.
+/// its place (`Store.writeBack`), followed by `beside_digits` hex digits:
+/// half of them tell the name of its place (`placeKey`).
 const beside_prefix = ".harness-tmp-";
+/// And the one that stood there, while the new one takes its place on
+/// Windows (`Store.replace`). When that is cut off it is the only one.
+const aside_prefix = ".harness-old-";
 const beside_digits = 16;
-/// The time of change of such a file that is to stay: harness told the owner
-/// where it lies (`Store.writeBeside`).
-const stays_time = 86_400 * std.time.ns_per_s;
 const mac_lists = builtin.os.tag == .macos;
 /// How the reason of a folder's line in a snapshot begins; its mode in
 /// octal follows.
@@ -50,9 +51,18 @@ pub const CloneFn = *const fn (io: Io, src: Io.File, dst: []const u8) anyerror!b
 
 /// Whether `name` is one `Store.writeBeside` gives a file while it writes.
 fn isBeside(name: []const u8) bool {
-    if (name.len != beside_prefix.len + beside_digits or !std.mem.startsWith(u8, name, beside_prefix)) return false;
+    if (name.len != beside_prefix.len + beside_digits or !std.mem.startsWith(u8, name, beside_prefix) and !isAside(name)) return false;
     for (name[beside_prefix.len..]) |c| if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) return false;
     return true;
+}
+
+fn isAside(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, aside_prefix);
+}
+
+/// What the names of those files have of the name of their place.
+fn placeKey(name: []const u8) [beside_digits / 2]u8 {
+    return folderKey(name)[0 .. beside_digits / 2].*;
 }
 
 /// This platform's clone helper, where one is built (clone.zig: FICLONE on
@@ -2370,11 +2380,7 @@ pub const Store = struct {
         defer if (old) |x| x.close(s.io);
         const had: ?Bits = if (old) |x| bitsOf(try x.stat(s.io)) else null;
         const known = f.mode orelse had;
-        var rnd: [8]u8 = undefined;
-        s.io.random(&rnd);
-        var beside: [beside_prefix.len + beside_digits]u8 = undefined;
-        @memcpy(beside[0..beside_prefix.len], beside_prefix);
-        beside[beside_prefix.len..].* = std.fmt.bytesToHex(rnd, .lower);
+        const beside = s.besideName(beside_prefix, name);
         const tmp: []const u8 = &beside;
         // (a new file of that name alone: nothing that is there is opened)
         var out = try dir.createFile(s.io, tmp, .{ .exclusive = true, .permissions = if (has_exec) if (known) |m| .fromMode(m & 0o700 | 0o600) else .default_file else .default_file });
@@ -2409,24 +2415,23 @@ pub const Store = struct {
             else => {},
         };
         if (plain) if (s.replace) |replace| {
-            replace(arena, s.io, dir, tmp, name) catch |e| {
-                if (e != error.PlaceEmpty) return e;
-                // The old file is gone from its place, and the new one isn't
-                // in it: it goes there, over nothing. Else it is all that is
-                // left there: it stays, and is named.
-                Io.Dir.renamePreserve(dir, tmp, dir, name, s.io) catch {
-                    begun.* = true;
-                    stays = true;
-                    made.beside = std.fmt.allocPrint(arena, "{s}{s}", .{ f.path[0 .. f.path.len - name.len], tmp }) catch "";
-                    // (so that no snapshot takes it for one a kill left)
-                    if (dir.openFile(s.io, tmp, .{ .mode = .read_write, .follow_symlinks = false })) |x| {
-                        defer x.close(s.io);
-                        x.setTimestamps(s.io, .{ .modify_timestamp = .{ .new = .{ .nanoseconds = stays_time } } }) catch {};
-                    } else |_| {}
-                    return e;
-                };
+            const old_name = s.besideName(aside_prefix, name);
+            const aside: []const u8 = &old_name;
+            replace(arena, s.io, dir, tmp, name, aside) catch |e| {
+                // Where the old file has its other name it goes back to its
+                // place, over nothing, whatever the error says of it. Else
+                // it stays as it is, and is named.
+                if (Io.Dir.renamePreserve(dir, aside, dir, name, s.io)) {
+                    return if (e == error.PlaceEmpty) error.AccessDenied else e;
+                } else |x| if (x == error.FileNotFound) {
+                    if (e != error.PlaceEmpty) return e;
+                } else made.beside = std.fmt.allocPrint(arena, "{s}{s}", .{ f.path[0 .. f.path.len - name.len], aside }) catch "";
+                begun.* = true;
+                return error.PlaceEmpty;
             };
             stays = true;
+            // (one that can't be deleted goes with the next snapshot)
+            s.discard(dir, aside) catch {};
             return;
         };
         // Where nothing was, or a folder that is gone by now, a file that
@@ -2440,6 +2445,23 @@ pub const Store = struct {
         }
         try Io.Dir.rename(dir, tmp, dir, name, s.io);
         stays = true;
+    }
+
+    /// A new name beside the place `name`, for a file of harness's own.
+    fn besideName(s: *Store, comptime prefix: []const u8, name: []const u8) [prefix.len + beside_digits]u8 {
+        var rnd: [beside_digits / 4]u8 = undefined;
+        s.io.random(&rnd);
+        return prefix.* ++ placeKey(name) ++ std.fmt.bytesToHex(rnd, .lower);
+    }
+
+    /// Whether anything in the open folder `dir` has the place that `aside`
+    /// is of. (What can't be read is not known to be there.)
+    fn placeTaken(s: *Store, dir: Io.Dir, aside: []const u8) bool {
+        var it = dir.iterate();
+        while (it.next(s.io) catch return false) |e| {
+            if (!isBeside(e.name) and std.mem.eql(u8, &placeKey(e.name), aside[aside_prefix.len..][0 .. beside_digits / 2])) return true;
+        }
+        return false;
     }
 
     /// Deletes harness's own file `tmp` in the open folder `dir`; an access
@@ -2506,8 +2528,8 @@ pub const Store = struct {
         done: std.StringHashMapUnmanaged(void) = .empty,
         /// When that one was taken.
         stood_at: i64 = 0,
-        /// Where the last file lies that could not take its place, though
-        /// the old one was gone from it (`writeBeside`); "": nowhere.
+        /// Where the file lies that stood in the last one's place, when it
+        /// was moved aside and can't go back (`writeBeside`); "": nowhere.
         beside: []const u8 = "",
         /// The folders, by path, that have other permission bits now than
         /// they had: harness set them for the write, and could not set them
@@ -2844,9 +2866,10 @@ pub const Store = struct {
         for (ours.items) |path| {
             const name = std.fs.path.basenamePosix(path);
             // (a plain file, by a look of its own; a link put there since is
-            // none, and is never gone through)
+            // none, and is never gone through; and never the one that stood
+            // in a place where nothing is now)
             if (s.lookAt(dir, name, path)) |st| {
-                if (st.kind == .file and st.mtime.nanoseconds != stays_time) if (s.discard(dir, name)) continue else |_| {};
+                if (st.kind == .file and (!isAside(name) or s.placeTaken(dir, name))) if (s.discard(dir, name)) continue else |_| {};
             } else |e| if (e == error.FileNotFound) continue;
             try found.skipped.append(arena, .{ .path = path, .why = "temporary" });
         }
@@ -3178,7 +3201,7 @@ pub fn whyNot(e: anyerror) []const u8 {
         error.NewDrive => "on a drive the snapshot has no files of",
         error.NotAFile => "not a file",
         error.NotAsItWas => "a new file can't have its owner, attributes or access list",
-        error.PlaceEmpty => "the system took the old file away and the new one is not in its place",
+        error.PlaceEmpty => "the old file was moved aside and could not be moved back",
         error.NotTheSame => "another file stands there now",
         error.ChangedMeanwhile => "changed meanwhile; left as it is",
         error.DatabaseChanged => "another file of its database changed meanwhile; left as it is",
@@ -5210,22 +5233,97 @@ test "a_file_made_in_tmp_and_one_nobody_may_delete" {
     try expectNames(&.{ "a.md", "kept.md" }, try namesInSrc(&f));
 }
 
-/// Windows' call that puts a file in another's place, where it fails.
+/// Stands in for Windows' call that puts a file in another's place: how its
+/// documentation says that each of its errors leaves the files (`code`; 0: it
+/// does what it is asked).
 const Replace = struct {
-    var fails: anyerror = error.AccessDenied;
+    var code: u32 = 0;
+    /// The old file was moved away, whatever the error says of it.
+    var moved = false;
     /// Something else has taken the place by then.
     var taken = false;
+    var calls: usize = 0;
 
-    fn call(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8) anyerror!void {
-        _ = .{ a, tmp };
-        if (fails != error.PlaceEmpty) return fails;
-        try dir.deleteFile(io, name);
+    fn call(_: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name: []const u8, aside: []const u8) anyerror!void {
+        calls += 1;
+        if (code == 0 or code == 1177 or moved) try Io.Dir.rename(dir, name, dir, aside, io);
         if (taken) try dir.createDirPath(io, name);
-        return error.PlaceEmpty;
+        if (code != 0) return fileattrs.replaceError(code);
+        try Io.Dir.rename(dir, tmp, dir, name, io);
+    }
+    /// The name of the one file in `d/` beside `a.md`; "": none.
+    fn left(f: *Fx) ![]const u8 {
+        var d = try f.tmp.dir.openDir(t.io, "src/d", .{ .iterate = true });
+        defer d.close(t.io);
+        var out: []const u8 = "";
+        var it = d.iterate();
+        while (try it.next(t.io)) |e| if (!std.mem.eql(u8, e.name, "a.md")) {
+            if (out.len > 0) return error.TestUnexpectedResult;
+            out = try std.fmt.allocPrint(f.arena.allocator(), "d/{s}", .{e.name});
+        };
+        return out;
+    }
+    fn noDelete(u: ?*anyopaque, d: Io.Dir, p: []const u8) Io.Dir.DeleteFileError!void {
+        return if (isAside(p)) error.AccessDenied else t.io.vtable.dirDeleteFile(u, d, p);
     }
 };
 
-test "a_file_that_does_not_get_into_its_place_leaves_the_old_one_or_is_named_with_where_it_is" {
+test "a_file_that_does_not_get_into_its_place_leaves_the_old_one_there_or_names_where_it_is" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("d/a.md", "as it was before the run");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("d/a.md", "the run's");
+    const is = (try f.tmp.dir.statFile(t.io, "src/d/a.md", .{})).inode;
+    _ = try runSnap(&f, .after, 41, 0);
+    f.store.replace = Replace.call;
+    Replace.taken = false;
+    // the old file stays or comes back, itself (with its access list), and
+    // nothing is beside it: 1176 also where the call moved it all the same
+    for ([_]struct { u32, bool, []const u8 }{
+        .{ 1175, false, "in use or not allowed" },
+        .{ 1176, false, "in use or not allowed" },
+        .{ 1176, true, "in use or not allowed" },
+        .{ 1177, true, "in use or not allowed" },
+        .{ 32, false, "in use or not allowed" },
+        .{ 112, false, "the disk is full" },
+        .{ 87, false, "the system answers with an error" },
+    }) |x| {
+        Replace.code, Replace.moved, const why = x;
+        const no = (try f.store.undo(a, 41, f.root, null)).folders[0];
+        try t.expectEqual(0, no.undone.len);
+        try t.expectEqualStrings(why, no.failed[0].why);
+        try t.expectEqual(0, no.snapshot);
+        try t.expectEqualStrings("the run's", try f.get("d/a.md"));
+        try t.expectEqual(is, (try f.tmp.dir.statFile(t.io, "src/d/a.md", .{})).inode);
+        try t.expectEqualStrings("", try Replace.left(&f));
+    }
+    // it can't come back: it is named with where it is, and so is the way back
+    Replace.code = 1177;
+    Replace.taken = true;
+    const lost = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(0, lost.undone.len);
+    try t.expect(lost.snapshot > 0);
+    const at = try Replace.left(&f);
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "the old file was moved aside and could not be moved back; it is in src/{s}", .{at}), lost.failed[0].why);
+    try t.expectEqualStrings("the run's", try f.get(at));
+    try t.expectEqual(is, (try f.tmp.dir.statFile(t.io, try std.fmt.allocPrint(a, "src/{s}", .{at}), .{})).inode);
+    // while nothing stands in its place no snapshot removes it, also not one
+    // that can't be written
+    try f.tmp.dir.deleteTree(t.io, "src/d/a.md");
+    if (posix) try setMode(&f, at, 0o444);
+    for (0..2) |_| _ = try f.take("");
+    try t.expectEqualStrings(at, try Replace.left(&f));
+    f.store.replace = null;
+    try expectNames(&.{"d/a.md"}, (try f.store.restore(a, f.source(), lost.snapshot, .{})).written);
+    try t.expectEqualStrings("the run's", try f.get("d/a.md"));
+    _ = try f.take("");
+    try t.expectEqualStrings("", try Replace.left(&f));
+}
+
+test "the_file_that_was_replaced_is_deleted_or_goes_with_the_next_snapshot" {
     var f: Fx = undefined;
     try f.init();
     defer f.deinit();
@@ -5235,35 +5333,23 @@ test "a_file_that_does_not_get_into_its_place_leaves_the_old_one_or_is_named_wit
     try f.put("d/a.md", "the run's");
     _ = try runSnap(&f, .after, 41, 0);
     f.store.replace = Replace.call;
-    // refused: the old file stands there, and nothing beside it
-    Replace.fails = error.AccessDenied;
-    const no = (try f.store.undo(a, 41, f.root, null)).folders[0];
-    try t.expectEqualStrings("in use or not allowed", no.failed[0].why);
-    try t.expectEqual(0, no.snapshot);
-    try t.expectEqualStrings("the run's", try f.get("d/a.md"));
-    // the old one is gone, the new one goes into the empty place
-    Replace.fails = error.PlaceEmpty;
+    Replace.code = 0;
     Replace.taken = false;
-    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
-    try expectNames(&.{"src/d/a.md"}, u.undone);
-    try t.expectEqualStrings("as it was before the run", try f.get("d/a.md"));
-    // it can't: it stays, whole, and the answer says where, and the way back
-    try f.put("d/a.md", "the run's");
-    Replace.taken = true;
-    const lost = (try f.store.undo(a, 41, f.root, null)).folders[0];
-    try t.expectEqual(0, lost.undone.len);
-    try t.expect(lost.snapshot > 0);
-    const says = "the system took the old file away and the new one is not in its place; it is in src/";
-    try t.expect(std.mem.startsWith(u8, lost.failed[0].why, says));
-    const at = lost.failed[0].why[says.len..];
-    try t.expectEqualStrings("as it was before the run", try f.get(at));
-    // no snapshot takes it for a file that a kill left there
+    Replace.moved = false;
+    var vt = t.io.vtable.*;
+    vt.dirDeleteFile = Replace.noDelete;
+    for ([_]bool{ false, true }) |held| {
+        try f.put("d/a.md", "the run's");
+        f.store.io = if (held) .{ .userdata = t.io.userdata, .vtable = &vt } else t.io;
+        const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+        try expectNames(&.{"src/d/a.md"}, u.undone);
+        try t.expectEqual(0, u.failed.len);
+        try t.expectEqualStrings("as it was before the run", try f.get("d/a.md"));
+        try t.expectEqual(held, (try Replace.left(&f)).len > 0);
+    }
+    f.store.io = t.io;
     _ = try f.take("");
-    try t.expectEqualStrings("as it was before the run", try f.get(at));
-    f.store.replace = null;
-    try f.tmp.dir.deleteTree(t.io, "src/d/a.md");
-    try expectNames(&.{"d/a.md"}, (try f.store.restore(a, f.source(), lost.snapshot, .{})).written);
-    try t.expectEqualStrings("the run's", try f.get("d/a.md"));
+    try t.expectEqualStrings("", try Replace.left(&f));
 }
 
 test "a_file_put_back_on_windows_keeps_its_own_access_list" {
