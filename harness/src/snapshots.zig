@@ -723,9 +723,11 @@ pub const Store = struct {
         if (m.out(rel)) |at| return s.whyOut(arena, m.skipped.get(at).?, "");
         const abs = try std.fs.path.join(arena, &.{ src.path, try native(arena, rel) });
         const st: ?Io.File.Stat = Io.Dir.cwd().statFile(s.io, abs, .{ .follow_symlinks = false }) catch null;
-        // (which folders were there isn't kept on Windows)
-        const empty = if (has_exec) (try snap.modes(arena)).contains(rel) else if (st) |x| x.kind == .directory else false;
-        if (empty) return "it had no file to keep";
+        // (which folders were there isn't kept on Windows: of one there now
+        // it isn't known whether it was empty then or made later)
+        if (has_exec) {
+            if ((try snap.modes(arena)).contains(rel)) return "it had no file to keep";
+        } else if (st) |x| if (x.kind == .directory) return "";
         if (later) return "it was made later";
         if (st == null) return "it was not there then";
         // (found by another spelling than its own: it may well have it)

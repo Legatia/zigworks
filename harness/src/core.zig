@@ -36771,7 +36771,9 @@ test "no_answer_names_a_restore_that_would_delete_the_file_it_is_about" {
     try put(notes, a, "new.md");
     try put(notes, a, "sub/new.md");
     for ([_][]const u8{ "new.md", "sub/new.md", "sub", "cache/x", "cache" }) |name| {
-        const says = try std.fmt.allocPrint(a, "No snapshot of notes has {s}: {s}.", .{ name, if (name[0] == 'c') "left out by skip" else "it was made later" });
+        // (of a folder Windows doesn't know when it was made, so no why)
+        const why = if (name[0] == 'c') ": left out by skip" else if (@import("builtin").os.tag == .windows and std.mem.eql(u8, name, "sub")) "" else ": it was made later";
+        const says = try std.fmt.allocPrint(a, "No snapshot of notes has {s}{s}.", .{ name, why });
         for ([_][2][]const u8{ .{ "/restore", " 1" }, .{ "/restore", " 7" }, .{ "/snapshots", "" } }) |x|
             try t.expectEqualStrings(says, try f.core.command(a, try std.fmt.allocPrint(a, "{s} notes/{s}{s}", .{ x[0], name, x[1] })));
     }
@@ -36813,8 +36815,9 @@ test "why_a_snapshot_doesn_t_have_a_path_is_said" {
     const way = " The newest that has it is 1, and only the whole folder goes back: /restore notes 1.";
     try t.expectEqualStrings("Snapshot 2 of notes has no went.md: it was not there then." ++ way, try f.core.command(a, "/restore notes/went.md 2"));
     try t.expectEqualStrings("Snapshot 2 of notes has no grew.md: over 7 bytes." ++ way, try f.core.command(a, "/restore notes/grew.md 2"));
-    try t.expectEqualStrings("No snapshot of notes has empty: it had no file to keep.", try f.core.command(a, "/restore notes/empty 2"));
-    if (@import("builtin").os.tag == .windows) return;
+    const windows = @import("builtin").os.tag == .windows;
+    try t.expectEqualStrings(if (windows) "No snapshot of notes has empty." else "No snapshot of notes has empty: it had no file to keep.", try f.core.command(a, "/restore notes/empty 2"));
+    if (windows) return;
     try dir.symLink(t.io, "grew.md", "went.md", .{});
     try expectHas(try f.core.command(a, "/snapshot notes"), "Snapshot 3 of notes: ");
     try dir.deleteFile(t.io, "went.md");
