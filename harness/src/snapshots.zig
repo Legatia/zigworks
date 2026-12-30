@@ -1680,8 +1680,11 @@ pub const Store = struct {
     /// or by the tool, and one that found something changed. With them stay
     /// all that are newer than the oldest of those, and the "before" of each
     /// "after" that stays, so that a run with changes can be undone until
-    /// `n` newer versions are there. The newest of all always stays: the
-    /// next one's number goes on from it.
+    /// `n` newer versions are there. A "before" with no "after" (a run that
+    /// is going, or was cut off) that found nothing changed is no version,
+    /// but is not kept for ever either: it goes once `n` are newer of
+    /// versions and of others like it, which push out no version. The
+    /// newest of all always stays: the next one's number goes on from it.
     fn surplus(s: *Store, arena: std.mem.Allocator, fdir: []const u8, known: []const u64, n: usize) ![]const bool {
         const heads = try arena.alloc(?Header, known.len);
         for (known, heads) |id, *h| h.* = s.header(arena, fdir, id) catch null;
@@ -1718,13 +1721,23 @@ pub const Store = struct {
             goes[b] = true;
             goes[i] = i != last;
         }
+        const paired = try arena.alloc(bool, known.len);
+        @memset(paired, false);
+        for (before_of) |b| if (b) |at| {
+            paired[at] = true;
+        };
         var counted: usize = 0;
+        var alone: usize = 0;
         var cut: usize = 0;
         var i = known.len;
         while (i > 0) : (i -= 1) {
             if (goes[i - 1]) continue;
             // (one whose first line can't be read counts, as each did)
-            if (heads[i - 1]) |h| if (h.rid > 0 and h.changed == 0 and (h.when == .before or h.when == .after)) continue;
+            if (heads[i - 1]) |h| if (h.rid > 0 and h.changed == 0 and (h.when == .before or h.when == .after)) {
+                if (h.when == .after or paired[i - 1]) continue;
+                if (counted + alone >= n) goes[i - 1] = true else alone += 1;
+                continue;
+            };
             counted += 1;
             if (counted < n) continue;
             cut = i - 1;
@@ -3306,6 +3319,47 @@ test "a_run_that_changed_nothing_takes_no_place_among_the_snapshots_kept" {
     const u = try f.store.undo(a, 80, f.root, &fs);
     try t.expect(u.found);
     try t.expectEqual(0, u.folders.len + u.cut.len + u.pruned.len);
+}
+
+test "runs_cut_off_in_a_folder_nobody_changes_keep_no_more_than_the_limit" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const fs = try folders.parse(a, "[src]\nsnapshots = 3\n");
+    const ids = struct {
+        fn of(fx: *Fx, want: []const u64) !void {
+            const got = try fx.store.list(fx.arena.allocator(), "src");
+            errdefer {
+                std.debug.print("snapshots:", .{});
+                for (got) |x| std.debug.print(" {d}", .{x.id});
+                std.debug.print("\n", .{});
+            }
+            try t.expectEqual(want.len, got.len);
+            for (want, got) |w, g| try t.expectEqual(w, g.id);
+        }
+    };
+    try f.put("a.md", "1");
+    // run 41 changes a file: 1, 2
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("a.md", "2");
+    _ = try runSnap(&f, .after, 41, 0);
+    // forty runs that harness was killed in: a "before" each, no "after"
+    for (50..90) |rid| {
+        _ = try runSnap(&f, .before, rid, 0);
+        _ = try f.store.prune(a, &fs);
+    }
+    // they push out each other, not the run that changed something
+    try ids.of(&f, &.{ 1, 2, 40, 41, 42 });
+    try t.expectEqual(1, (try f.store.undoable(a, &.{41})).len);
+    // and newer versions push out both
+    for (90..93) |rid| {
+        _ = try runSnap(&f, .before, rid, 0);
+        try f.put("a.md", try std.fmt.allocPrint(a, "{d}", .{rid}));
+        _ = try runSnap(&f, .after, rid, 0);
+        _ = try f.store.prune(a, &fs);
+    }
+    try ids.of(&f, &.{ 43, 44, 45, 46, 47, 48 });
 }
 
 test "restore_puts_back_deletes_added_files_and_can_be_undone" {
