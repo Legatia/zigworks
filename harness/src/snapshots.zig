@@ -5174,15 +5174,15 @@ test "a_file_put_back_on_windows_keeps_its_own_access_list" {
     }.of;
     try f.put("a.md", "as it was before the run");
     // (everyone's own entry in place of what the folder hands down)
-    _ = try list(a, &.{ "icacls", file, "/inheritance:r", "/grant", "*S-1-1-0:(F)" });
-    const own = try list(a, &.{ "icacls", file });
+    _ = try list(a, &.{ "icacls.exe", file, "/inheritance:r", "/grant", "*S-1-1-0:(F)" });
+    const own = try list(a, &.{ "icacls.exe", file });
     _ = try runSnap(&f, .before, 41, 0);
     try f.put("a.md", "the run's");
     _ = try runSnap(&f, .after, 41, 0);
     const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
     try expectNames(&.{"src/a.md"}, u.undone);
     try t.expectEqualStrings("as it was before the run", try f.get("a.md"));
-    try t.expectEqualStrings(own, try list(a, &.{ "icacls", file }));
+    try t.expectEqualStrings(own, try list(a, &.{ "icacls.exe", file }));
     try expectNames(&.{"a.md"}, try namesInSrc(&f));
 }
 
@@ -5245,7 +5245,11 @@ test "a_file_that_has_another_name_outside_leaves_that_one_as_it_is" {
     try f.put("d/a.md", "the run's");
     _ = try runSnap(&f, .after, 41, 0);
     try f.tmp.dir.createDirPath(t.io, "outside");
-    try Io.Dir.hardLink(f.tmp.dir, "src/d/a.md", f.tmp.dir, "outside/also", t.io, .{});
+    if (builtin.os.tag == .windows) {
+        // (Zig's Io makes none there)
+        const r = try std.process.run(a, t.io, .{ .argv = &.{ "cmd.exe", "/c", "mklink", "/H", try std.fs.path.join(a, &.{ f.root, "outside", "also" }), try std.fs.path.join(a, &.{ f.root, "src", "d", "a.md" }) } });
+        try t.expect(r.term == .exited and r.term.exited == 0);
+    } else try Io.Dir.hardLink(f.tmp.dir, "src/d/a.md", f.tmp.dir, "outside/also", t.io, .{});
     const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
     try expectNames(&.{"src/d/a.md"}, u.undone);
     try t.expectEqualStrings("as it was before the run", try f.get("d/a.md"));
