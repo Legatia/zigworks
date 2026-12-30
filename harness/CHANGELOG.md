@@ -236,6 +236,9 @@ under `harness-vVERSION`.
   triggers.ini: At 07:00, a run of main: Remind me to put the bins out." It
   had two where your words ended with one, and a stop behind "?", "!" and
   "…".
+- The Log's line of a `/stop` that ended a command a killed harness had left
+  says so ("Stop · 1 command from before harness stopped ended"). It said
+  "Stop: nothing was running" above "Command ended".
 - "Nothing more of run 41 was undone." says "more" only where some of it was
   undone before.
 - Undo says "notes/e is a link now; not undone." of a file a run put a symbolic

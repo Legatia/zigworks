@@ -582,8 +582,18 @@
         if (typeof left[k] === "boolean") delete left[k];
       });
     } else if (id === "chat stop") {
+      // (the commands a killed harness left going, which this stop ended or
+      // could not: each has its own line after it)
+      [
+        ["earlier_ended", " ended"],
+        ["earlier_left", " not ended"],
+      ].forEach(function (was) {
+        var n = left[was[0]];
+        delete left[was[0]];
+        if (n > 0) rest.push(n + TIE + (n === 1 ? "command" : "commands") + " from before harness stopped" + was[1]);
+      });
       Object.keys(left).forEach(drop);
-      if (!Object.keys(left).length) of = "nothing was running";
+      if (!Object.keys(left).length && !rest.length) of = "nothing was running";
     } else if (id === "files undo") {
       head = undid(left);
       left = {};

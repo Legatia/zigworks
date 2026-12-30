@@ -15,7 +15,9 @@ lines carry `agent` too, a `shell` call that names `dir` carries it on
 both, and tool lines carry the output's whole size, `bytes`.
 A command that a run of a killed harness left has a line of kind `chat` once
 `/stop` tried to end it: `command ended`, or `command not ended` with `why`
-(both with the `run` that left it and its `conversation`). `harness log
+(both with the `run` that left it and its `conversation`). The `stop` line
+of that `/stop` counts them: `earlier_ended` and `earlier_left` (not there
+when no such command was). `harness log
 session` gives it with that run, as it does an undo of its changes.
 A message that waits in line has a line of kind `chat` of its own,
 `queued` (`conversation`, `text`; none in a private conversation): the

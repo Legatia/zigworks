@@ -12922,7 +12922,17 @@ pub const Core = struct {
 
     const nothing_running = "Nothing was running.";
 
+    /// What a stop found going.
+    const Stopped = struct { chat_turn: bool, background_runs: u32, client_requests: u32, queued_dropped: usize, still_ending: bool, research: usize };
+
     pub fn stopAll(c: *Core) []const u8 {
+        const was = c.stopNow();
+        c.log.write(.chat, false, .{ .event = "stop", .chat_turn = was.chat_turn, .background_runs = was.background_runs, .client_requests = was.client_requests, .queued_dropped = was.queued_dropped, .still_ending = was.still_ending, .research = was.research }) catch {};
+        return stopSaid(was);
+    }
+
+    /// Stops everything that is running; the log's line is the caller's.
+    fn stopNow(c: *Core) Stopped {
         const chat_busy = c.busy.load(.acquire);
         const bg = c.bg_active.load(.acquire);
         // the proxy's clients' requests (their calls wait for an approval)
@@ -12948,20 +12958,33 @@ pub const Core = struct {
         // still has not ended: the owner is not kept waiting for it, and is
         // told (the run's stop flag stays set, so nothing follows it).
         const still = c.busy.load(.acquire) or c.bg_active.load(.acquire) -| c.researchCount() > 0;
-        c.log.write(.chat, false, .{ .event = "stop", .chat_turn = chat_busy, .background_runs = bg, .client_requests = clients, .queued_dropped = dropped, .still_ending = still, .research = research_n }) catch {};
-        if (!chat_busy and bg == 0 and clients == 0 and dropped == 0) return nothing_running;
+        return .{ .chat_turn = chat_busy, .background_runs = bg, .client_requests = clients, .queued_dropped = dropped, .still_ending = still, .research = research_n };
+    }
+
+    fn stopSaid(was: Stopped) []const u8 {
+        if (!was.chat_turn and was.background_runs == 0 and was.client_requests == 0 and was.queued_dropped == 0) return nothing_running;
         const report = " The research report of what was kept will come here.";
-        if (still) {
+        if (was.still_ending) {
             const said = "Stopped. Something already under way is still ending; what it gives back is dropped and nothing it asked for runs.";
-            return if (research_n > 0) said ++ report else said;
+            return if (was.research > 0) said ++ report else said;
         }
-        return if (research_n > 0) "Stopped everything that was running." ++ report else "Stopped everything that was running.";
+        return if (was.research > 0) "Stopped everything that was running." ++ report else "Stopped everything that was running.";
     }
 
     /// `/stop` ends the commands a killed harness left too, those it is sure
-    /// of; what it says then, `said` being what became of this one's runs.
-    fn stopLeft(c: *Core, a: std.mem.Allocator, conv: []const u8, said: []const u8) ![]const u8 {
+    /// of. Its line in the log counts them, so that it says "nothing was
+    /// running" only when nothing was. What it says: what became of this
+    /// harness's runs, then of each such command.
+    fn stopLeft(c: *Core, a: std.mem.Allocator, conv: []const u8) ![]const u8 {
+        const was = c.stopNow();
+        const said = stopSaid(was);
         const got = c.commands.end(a);
+        var ended: usize = 0;
+        for (got) |x| ended += @intFromBool(x.how == .ended);
+        if (got.len == 0)
+            c.log.write(.chat, false, .{ .event = "stop", .chat_turn = was.chat_turn, .background_runs = was.background_runs, .client_requests = was.client_requests, .queued_dropped = was.queued_dropped, .still_ending = was.still_ending, .research = was.research }) catch {}
+        else
+            c.log.write(.chat, false, .{ .event = "stop", .chat_turn = was.chat_turn, .background_runs = was.background_runs, .client_requests = was.client_requests, .queued_dropped = was.queued_dropped, .still_ending = was.still_ending, .research = was.research, .earlier_ended = ended, .earlier_left = got.len - ended }) catch {};
         if (got.len == 0) return said;
         var out: std.ArrayList(u8) = .empty;
         const any = for (got) |x| {
@@ -22241,7 +22264,7 @@ pub const Core = struct {
         if (eql(u8, cmd, "/stop")) {
             // everything: a live session on a desktop too
             if (rest.len == 0) c.liveStopWith(a);
-            return if (rest.len == 0) c.stopLeft(a, conv, c.stopAll()) else c.stopAgent(a, rest);
+            return if (rest.len == 0) c.stopLeft(a, conv) else c.stopAgent(a, rest);
         }
         if (eql(u8, cmd, "/new")) {
             c.resetContext(conv);
@@ -62070,7 +62093,11 @@ test "desk_alone_a_command_that_goes_on_after_a_kill_is_said_counted_and_ended_b
     try t.expect(commands_mod.look(t.io, a, child.pid) == .here);
     try t.expectEqualStrings(try std.fmt.allocPrint(a, "Ended run {d}'s command {s}.", .{ run.rid, named }), try f.core.command(a, "/stop"));
     try t.expect(commands_mod.look(t.io, a, child.pid) == .none);
+    // the log's line of that stop counts it, and the next has nothing to count
+    const stop_line = "\"event\":\"stop\",\"chat_turn\":false,\"background_runs\":0,\"client_requests\":0,\"queued_dropped\":0,\"still_ending\":false,\"research\":0,";
+    try t.expectEqual(1, std.mem.count(u8, try logText(&f), stop_line ++ "\"earlier_ended\":1,\"earlier_left\":0,\"prev\""));
     try t.expectEqualStrings("Nothing was running.", try f.core.command(a, "/stop"));
+    try t.expectEqual(1, std.mem.count(u8, try logText(&f), stop_line ++ "\"prev\""));
     try expectLacks(try f.core.command(a, "/status"), "Still going");
     try t.expectEqualStrings(cut, try f.core.command(a, undo));
     const again = try f.core.command(a, restore);
