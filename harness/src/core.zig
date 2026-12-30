@@ -14724,6 +14724,9 @@ pub const Core = struct {
         if (first and tr.kind != .file) probe_state.polled = true;
         var own_flag: std.atomic.Value(bool) = .init(false);
         const flag = stop orelse &own_flag;
+        // (typed in the chat: no run's, so /stop finds it here)
+        if (stop == null) c.registerCall(&own_flag);
+        defer if (stop == null) c.unregister(&own_flag);
         var client = try c.modelClient(c.cfg.model.model, c.cfg.model.max_tokens);
         defer client.deinit();
         var run = c.runAs(&client, try std.fmt.allocPrint(a, "test {s}", .{tr.name}), .{ .by = try std.fmt.allocPrint(a, "trigger:{s}", .{tr.name}), .agent = "" }, flag);
@@ -14737,6 +14740,7 @@ pub const Core = struct {
             .search_url = c.cfg.search.url,
             .search_key = c.secrets.search,
             .stop = flag,
+            .ending = &c.quitting,
             .deadline_s = util.nowSeconds(c.io) + 30,
             .mcp = .{ .ctx = &mcp_reads, .call = McpReads.call, .read = McpReads.read },
         }, a, tr, probe_state, &seen, last, c.now());
@@ -38691,6 +38695,23 @@ test "a_full_queue_pauses_once" {
     waitIdle(f.core);
     try f.rec.waitFor("[news] d");
     try t.expectEqual(1, f.rec.count("BUTTONS Paused ["));
+}
+
+test "a_trigger_s_test_that_is_cut_off_says_who_stopped_it" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const text = "[news]\nfeed = http://127.0.0.1:1/x.xml\n";
+    var flag: std.atomic.Value(bool) = .init(true);
+    try expectHas(try f.core.probe(a, text, false, null, &flag), "The poll failed: stopped by the owner.");
+    f.core.quitting.store(true, .release);
+    defer f.core.quitting.store(false, .release);
+    try expectHas(try f.core.probe(a, text, false, null, &flag), "The poll failed: harness stopped.");
+    // typed in the chat it has no run's flag: harness's stop ends it as well
+    f.core.stop.store(true, .release);
+    defer f.core.stop.store(false, .release);
+    try expectHas(try f.core.probe(a, text, false, null, null), "The poll failed: harness stopped.");
 }
 
 test "a_failing_source_backs_off_and_says_so_after_5" {
