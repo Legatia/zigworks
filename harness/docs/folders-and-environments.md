@@ -213,7 +213,9 @@ there keeps the bits it has now. A file that is still there keeps its owner and
 group, its extended attributes and its access list as they are now; on macOS and
 Linux it is a new file in the old one's place, so its creation date, file flags
 such as "hidden" and its hard links are not kept. On Windows it is written in
-place, which keeps its own ACL. Files snapshots don't keep (`skip` matches, `.git`,
+place, which keeps its own ACL; so a changed file with a hard link (pnpm's
+`node_modules` has them) is not put back there, and named: "Not put back: d/a.md
+(it is also linked from elsewhere)." Files snapshots don't keep (`skip` matches, `.git`,
 symbolic links, files over 100 MiB) are not undone, also when that came after
 the run ("Left as it is: notes/cache/ (left out by skip now)."), and nothing is
 written through a symbolic link. Undo and `/restore` reach what they write,

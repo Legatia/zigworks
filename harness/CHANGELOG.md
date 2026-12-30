@@ -200,7 +200,10 @@ under `harness-vVERSION`.
   read-only folder is still put back, as before, and one that is still there
   keeps its owner and group, extended attributes and access list. On Windows,
   where a new file would not have the old one's ACL, it is written in place as
-  before; a write that breaks off there puts back what stood there.
+  before; a write that breaks off there puts back what stood there. A changed
+  file that has a second name there (a hard link) is no longer written, since
+  that would change the other one too: "Not put back: d/a.md (it is also
+  linked from elsewhere)."
 - Undo and `/restore` put a file back with the permission bits it had (Linux,
   macOS): a key that only you could read (600) came back readable by everyone
   on the machine (644), a read-only file writable. A folder that is made
