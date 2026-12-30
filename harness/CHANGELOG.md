@@ -92,7 +92,7 @@ under `harness-vVERSION`.
   in its order when the wait is over.
 - "Send again" that fails says why in one line, under the answer and on its
   card: "Still not delivered to Telegram: it answers with an error." (or: it
-  can't be reached, it asked to wait). It was a message of its own, with
+  can't be reached, it asked to wait, it was not sent). It was a message of its own, with
   the item's number and an error's name in it, and it stayed when the answer
   got through. The line goes with that.
 - A notice of an upgrade that a change made on the desk brings up is sent

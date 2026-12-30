@@ -29818,15 +29818,23 @@ fn keyParts(key: []const u8) struct { kind: log_mod.Kind, name: []const u8 } {
 
 /// Why a message did not get to the owner, in words for the log and for
 /// what is said of it: those the desk has for the same (`Still.words`),
-/// never an error's name.
+/// never an error's name. (A file, an edit and a pin are never sent again,
+/// so what a channel has none of is said here alone.)
 fn whyUndelivered(e: anyerror) []const u8 {
+    switch (e) {
+        error.NoFiles, error.IMessageNoFiles, error.WhatsAppNoFiles => return "no files can be sent there",
+        error.IMessageNoEdits, error.WhatsAppNoEdits => return "a sent message can't be changed there",
+        error.IMessageNoPins, error.WhatsAppNoPins => return "nothing can be pinned there",
+        else => {},
+    }
     return switch (stillNot(e)) {
         .unpaired => "not paired yet",
         .no_channel => "nothing to send it through",
         .off => "Telegram is off",
         .wait => "it asked to wait",
         .answers => "it answers with an error",
-        .unreached, .none => "it can't be reached",
+        .unreached => "it can't be reached",
+        .unsent, .none => "it was not sent",
     };
 }
 
@@ -29840,6 +29848,12 @@ test "why_a_message_was_not_delivered_is_never_an_error_s_name" {
     try t.expectEqualStrings("it answers with an error", whyUndelivered(error.TelegramRefused));
     try t.expectEqualStrings("it can't be reached", whyUndelivered(error.ConnectionRefused));
     try t.expectEqualStrings("Telegram is off", whyUndelivered(error.TelegramOff));
+    // no cause is named that isn't known
+    for ([_]anyerror{ error.OutOfMemory, error.Unexpected, error.CertificateRejected, error.NoSuchThing }) |e| try t.expectEqualStrings("it was not sent", whyUndelivered(e));
+    // nor the network where the channel has no such thing at all
+    for ([_]anyerror{ error.NoFiles, error.IMessageNoFiles, error.WhatsAppNoFiles }) |e| try t.expectEqualStrings("no files can be sent there", whyUndelivered(e));
+    for ([_]anyerror{ error.IMessageNoEdits, error.WhatsAppNoEdits }) |e| try t.expectEqualStrings("a sent message can't be changed there", whyUndelivered(e));
+    for ([_]anyerror{ error.IMessageNoPins, error.WhatsAppNoPins }) |e| try t.expectEqualStrings("nothing can be pinned there", whyUndelivered(e));
 }
 
 /// The same in the owner's words, of a post sent again.
@@ -29851,7 +29865,9 @@ fn stillNot(e: anyerror) inbox_mod.Still {
         // (`asked_s`: one longer than anything waits for)
         error.RateLimited => if ((Core.asked_wait orelse telegram_mod.asked_s) > 0) .wait else .answers,
         error.TelegramRefused, error.WhatsAppRefused, error.OutsideWindow, error.MessagesRefused, error.MayNotControlMessages, error.MessageGone, error.BadReply, error.BadResponse, error.TooLarge => .answers,
-        else => .unreached,
+        error.Timeout, error.ConnectFailed, error.ConnectionClosed, error.TlsFailed, error.ConnectionRefused, error.ConnectionResetByPeer, error.NetworkUnreachable, error.NetworkDown, error.HostUnreachable, error.UnknownHostName, error.NameServerFailure => .unreached,
+        // (no cause is said that isn't known)
+        else => .unsent,
     };
 }
 

@@ -1056,6 +1056,7 @@ test "a_note_says_what_of_a_message_arrived" {
         .{ .{ .state = .lost, .part = true }, "Only the first part was delivered." },
         .{ .{ .state = .yet, .to = "Telegram", .answer = true, .still = .answers }, "Still not delivered to Telegram: it answers with an error." },
         .{ .{ .state = .lost, .to = "WhatsApp", .still = .unreached }, "Still not delivered to WhatsApp: it can't be reached." },
+        .{ .{ .state = .lost, .to = "Telegram", .still = .unsent }, "Still not delivered to Telegram: it was not sent." },
         .{ .{ .state = .lost, .to = "Telegram", .part = true, .still = .wait }, "The rest is still not delivered to Telegram: it asked to wait." },
         .{ .{ .state = .lost, .to = "Telegram", .still = .off }, "Still not delivered: Telegram is off." },
         .{ .{ .state = .lost, .to = "Telegram", .still = .unpaired }, "Still not delivered: Telegram is not paired yet." },

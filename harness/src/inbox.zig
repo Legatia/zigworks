@@ -63,6 +63,8 @@ pub const Still = union(enum) {
     /// Its channel answers with an error.
     answers,
     unreached,
+    /// For a reason harness has no words for.
+    unsent,
     /// It asked to wait. (For how long isn't said: that is over by and by,
     /// and the words stay.)
     wait,
@@ -82,6 +84,7 @@ pub const Still = union(enum) {
             .none => "",
             .answers => std.fmt.allocPrint(a, "{s}{s}: it answers with an error.", .{ head, at }),
             .unreached => std.fmt.allocPrint(a, "{s}{s}: it can't be reached.", .{ head, at }),
+            .unsent => std.fmt.allocPrint(a, "{s}{s}: it was not sent.", .{ head, at }),
             .wait => std.fmt.allocPrint(a, "{s}{s}: it asked to wait.", .{ head, at }),
             .off => std.fmt.allocPrint(a, "{s}: {s} is off.", .{ head, it }),
             .unpaired => std.fmt.allocPrint(a, "{s}: {s} is not paired yet.", .{ head, it }),
