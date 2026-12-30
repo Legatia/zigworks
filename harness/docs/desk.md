@@ -177,15 +177,20 @@ why.
 **The chat** is main or a topic, the same conversations as Telegram.
 The desk waits for no channel: an answer stands there at once, and then
 goes to the conversation's channel (Telegram, WhatsApp, iMessage). When
-that doesn't take it, the line under the answer says so: "The answer is
-not delivered to Telegram yet." while harness still sends it again, and
+that doesn't take it, the line under the answer says so, and what happens
+next: "The answer is not delivered to Telegram yet; harness sends it again at
+14:07." while harness sends it again by itself (after 5 minutes, then 10, 20
+and so on up to 2 hours between tries; "yet." alone while its channel asked
+to wait and it goes out once that is over), and
 "The answer was not delivered to Telegram." where it does not: dropped, run
-out, or waiting for you in the inbox. A long one goes to a channel in
+out, or waiting for you in the inbox, and then with what you can do: "Send
+again under Needs you sends it." A long one goes to a channel in
 several messages; where some arrived and a later one did not, the line is
-"Only the first part is delivered to Telegram yet.", or "Only the first part
+"Only the first part is delivered to Telegram yet; harness sends the rest
+again at 14:07.", or "Only the first part
 was delivered to Telegram.", and only the rest is sent again, as plain text
 with each link's address behind its words. Its card under Needs you says the
-same. Once it got through, the line goes. The answer to a command is not
+same, with "Send again" and "Drop" under it. Once it got through, the line goes. The answer to a command is not
 sent again: neither an item it opens, nor `/overview`, nor a topic's
 `/card`. "Send again" on the card says "Sending to Telegram." and the item
 is off the list. When it doesn't get through it is there again, and the line

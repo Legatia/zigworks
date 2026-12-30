@@ -13117,6 +13117,14 @@ pub const Core = struct {
         return c.zone().minute(at_s);
     }
 
+    /// The same, in five bytes (`deskwin.Note.again`).
+    fn clockOf(c: *const Core, at_s: i64) [5]u8 {
+        const m: u32 = @intCast(c.localMinutes(at_s));
+        var out: [5]u8 = undefined;
+        _ = std.fmt.bufPrint(&out, "{d:0>2}:{d:0>2}", .{ (m / 60) % 24, m % 60 }) catch unreachable;
+        return out;
+    }
+
     /// A moment as the owner's clock shows it: "07:05".
     fn localClock(c: *const Core, a: std.mem.Allocator, at_s: i64) ![]const u8 {
         // unsigned: a signed number with a width prints with a plus sign
@@ -13462,8 +13470,9 @@ pub const Core = struct {
             c.logOpen(it);
             break :blk it.id;
         };
-        // the desk shows it already: whether it is still to come, there too
-        if (not_taken != 0) c.deskWent(.{ .id = not_taken }, .{ .kept = .{ .item = id, .again = d.retry } });
+        // the desk shows it already: whether it is still to come, and when,
+        // there too
+        if (not_taken != 0) c.deskWent(.{ .id = not_taken }, .{ .kept = .{ .item = id, .again = d.retry, .at = if (d.retry) c.clockOf(now_s + retryWait(1)) else null } });
         not_taken = 0;
         if (!d.retry) _ = c.showItem(id, "main");
         return id;
@@ -13728,10 +13737,10 @@ pub const Core = struct {
                 if (c.inbox.find(id)) |it| c.log.write(.inbox, it.private, .{ .event = "not delivered", .item = id, .title = logTitle(it), .why = whyUndelivered(e), .tries = p.tries + 1 }) catch {};
             }
             const stop = !worthRetry(e);
-            if (stop) c.deskWent(.{ .kept = id }, .{ .kept = .{ .item = id, .again = false } });
             // what "Send again" said why, says why now
             const still = stillNot(e);
             var says = false;
+            var next: i64 = 0;
             {
                 c.inbox.mutex.lockUncancelable(c.io);
                 defer c.inbox.mutex.unlock(c.io);
@@ -13740,12 +13749,15 @@ pub const Core = struct {
                     if (it.post) |*q| {
                         q.tries += 1;
                         q.next = if (stop) 0 else c.now() + retryWait(q.tries);
+                        next = q.next;
                         says = q.still != .none;
                         if (says) q.still = still;
                     }
                 }
                 c.saveInbox();
             }
+            // under the answer: not sent again, or when it is next
+            c.deskWent(.{ .kept = id }, .{ .kept = .{ .item = id, .again = next != 0, .at = if (next != 0) c.clockOf(next) else null } });
             if (says) c.deskWent(.{ .kept = id }, .{ .still = still });
             if (stop) {
                 if (p.of.len > 0) c.markRan(p.of, p.ran);
@@ -26175,7 +26187,7 @@ pub const Core = struct {
             const post = it.post orelse return lost;
             // (over its time it closes at the next tick)
             const again = post.next != 0 and (it.expires == 0 or u.c.now() < it.expires);
-            return .{ .state = if (again) .yet else .lost, .to = lost.to, .answer = answer, .part = part or post.rest.len > 0, .kept = @intCast(item) };
+            return .{ .state = if (again) .yet else .lost, .to = lost.to, .answer = answer, .part = part or post.rest.len > 0, .kept = @intCast(item), .again = if (again) u.c.clockOf(post.next) else null };
         }
 
         /// A post: the run's last one is its answer, once it got through,
@@ -27042,7 +27054,7 @@ pub const Core = struct {
                 // a post that did not get through: to which channel, and
                 // whether it is tried again
                 if (it.post) |p| if (std.mem.eql(u8, it.kind, "delivery")) {
-                    const note: deskwin.Note = .{ .state = if (p.next != 0) .yet else .lost, .to = c.channelName(p.conversation), .answer = std.mem.eql(u8, it.run orelse "", "chat"), .part = p.rest.len > 0, .still = p.still };
+                    const note: deskwin.Note = .{ .state = if (p.next != 0) .yet else .lost, .to = c.channelName(p.conversation), .answer = std.mem.eql(u8, it.run orelse "", "chat"), .part = p.rest.len > 0, .still = p.still, .again = if (p.next != 0) c.clockOf(p.next) else null };
                     items.items.len -= 1;
                     try items.appendSlice(a, ",\"note\":");
                     try util.jsonString(&items, a, try note.words(a));
@@ -61244,8 +61256,10 @@ test "desk_alone_an_answer_that_did_not_get_through_says_so_after_the_restart" {
     const box = try inboxFile(&f);
     try reopenAlone(&f, .{ .log = kept, .inbox = box });
     h = try deskHistory(&f, "main");
-    try expectOrder(h, &.{ m1, here, m2, "\"text\":\"There.\"", lost });
-    try t.expectEqual(1, std.mem.count(u8, h, lost));
+    // (nothing sends it again: what the owner can do)
+    const waits = "\"note\":\"The answer was not delivered to Telegram. Send again under Needs you sends it.\"";
+    try expectOrder(h, &.{ m1, here, m2, "\"text\":\"There.\"", waits });
+    try t.expectEqual(1, std.mem.count(u8, h, waits));
     try reopenAlone(&f, .{ .log = kept, .inbox = "" });
     h = try deskHistory(&f, "main");
     try t.expectEqual(0, std.mem.count(u8, h, "not delivered"));
@@ -62766,7 +62780,8 @@ test "a_long_answer_that_arrived_in_part_says_so_and_only_its_rest_is_sent_again
     const here = "harness: Here.";
     try t.expectEqualStrings(here ++ yet, try deskNotes(&f, "main"));
     // the item on the desk says it too, and in a chat it is what is missing
-    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"note\":\"Only the first part is delivered to Telegram yet.\"");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, try std.fmt.allocPrint(a, "\"note\":\"Only the first part is delivered to Telegram yet{s}.\"", .{try againAt(&f, 1)}));
+    try expectHas(try deskHistory(&f, "main"), try std.fmt.allocPrint(a, "\"note\":\"Only the first part is delivered to Telegram yet{s}.\"", .{try againAt(&f, 1)}));
     const item = f.core.inbox.find(1).?;
     const as = try inbox_mod.inOne(a, item);
     try t.expect(std.mem.startsWith(u8, as, "Sent in part [1] to main. Not delivered:\n"));
@@ -62913,7 +62928,7 @@ test "a_secret_in_the_rest_of_a_post_is_kept_masked" {
         for (0..2) |n| {
             if (n > 0) try restart(&f);
             try expectHas(try deskNotes(&f, "main"), part);
-            try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"note\":\"" ++ part ++ "\"");
+            try expectHas(deskCall(&f, .GET, "state", "", "").body, try std.fmt.allocPrint(a, "\"note\":\"Only the first part is delivered to Telegram yet{s}.\"", .{try againAt(&f, 1)}));
         }
         f.rec.setArrive(null);
         f.core.resendItem(1);
@@ -62939,17 +62954,36 @@ test "a_notice_that_arrived_in_part_is_finished" {
 }
 
 /// `deskSays`, each message's note behind it: "harness: Hello. [Not
-/// delivered to Telegram.]"; a long message its first line only.
+/// delivered to Telegram.]"; a long message its first line only. When
+/// harness sends it again is left out of a note here ("; harness sends it
+/// again at 04:14": `againAt` has that, of a post by its item).
 fn deskNotes(f: *Fix, conv: []const u8) ![]const u8 {
     const a = f.e.arena.allocator();
     const v = jv.parse(a, try deskHistory(f, conv)) orelse return error.TestUnexpectedResult;
     var out: std.ArrayList(u8) = .empty;
     for (jv.arr(jv.get(v, "messages")) orelse &.{}) |m| {
         try out.print(a, "{s}: {s}", .{ jv.str(jv.get(m, "from")).?, firstLine(jv.str(jv.get(m, "text")).?) });
-        if (jv.str(jv.get(m, "note"))) |n| try out.print(a, " [{s}]", .{n});
+        if (jv.str(jv.get(m, "note"))) |n| {
+            const clause = "; harness sends ";
+            const at = std.mem.indexOf(u8, n, clause);
+            const end = if (at) |i| (std.mem.indexOfPos(u8, n, i, " again at ") orelse n.len) + " again at 00:00".len else 0;
+            if (at != null and end <= n.len) try out.print(a, " [{s}{s}]", .{ n[0..at.?], n[end..] }) else try out.print(a, " [{s}]", .{n});
+        }
         try out.append(a, '\n');
     }
     return out.items;
+}
+
+/// "; harness sends it again at 04:14" ("the rest" of one that arrived in
+/// part): when the post kept as item `id` goes out again by itself, as
+/// the line under it and its card say.
+fn againAt(f: *Fix, id: u64) ![]const u8 {
+    f.core.inbox.mutex.lockUncancelable(t.io);
+    defer f.core.inbox.mutex.unlock(t.io);
+    const it = f.core.inbox.find(id) orelse return error.TestUnexpectedResult;
+    const post = it.post orelse return error.TestUnexpectedResult;
+    if (post.next == 0) return error.TestUnexpectedResult;
+    return std.fmt.allocPrint(f.e.arena.allocator(), "; harness sends {s} again at {s}", .{ if (post.rest.len > 0) "the rest" else "it", &f.core.clockOf(post.next) });
 }
 
 /// What the desk sends on a thread of its own, as its window does.
@@ -63688,6 +63722,54 @@ test "the_desk_answers_at_once_whatever_a_channel_does" {
     try t.expect(f.rec.indexOf("You, on the desk: What time is it?") < f.rec.indexOf("It is noon."));
 }
 
+test "an_answer_that_is_sent_again_says_when_and_one_that_is_not_says_what_to_do" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.script(1, model.textReply("One."));
+    f.rec.setFail(error.TelegramRefused);
+    f.core.chatTurn("M1");
+    const noted = struct {
+        /// The note under the answer in the chat, and the one on its card.
+        fn both(fx: *Fix, under: []const u8, card: []const u8) !void {
+            const al = fx.e.arena.allocator();
+            try expectHas(try deskHistory(fx, "main"), try std.fmt.allocPrint(al, "\"text\":\"One.\"", .{}));
+            try expectHas(try deskHistory(fx, "main"), try std.fmt.allocPrint(al, "\"note\":\"{s}\"", .{under}));
+            try expectHas(deskCall(fx, .GET, "state", "", "").body, try std.fmt.allocPrint(al, "\"note\":\"{s}\"", .{card}));
+        }
+    };
+    // harness sends it again in five minutes: both say when, by the owner's clock
+    const first = f.core.inbox.find(1).?.post.?.next;
+    try t.expect(first > f.core.now() + 4 * 60 and first <= f.core.now() + 5 * 60);
+    var yet = try std.fmt.allocPrint(a, "The answer is not delivered to Telegram yet; harness sends it again at {s}.", .{&f.core.clockOf(first)});
+    try noted.both(&f, yet, yet);
+    // after a restart too
+    try restart(&f);
+    try noted.both(&f, yet, yet);
+    // that try fails as well: the next is later, and the line says the new time
+    f.core.fixed_now = first + 1;
+    f.core.resendItem(1);
+    const second = f.core.inbox.find(1).?.post.?.next;
+    try t.expectEqual(first + 1 + 10 * 60, second);
+    yet = try std.fmt.allocPrint(a, "The answer is not delivered to Telegram yet; harness sends it again at {s}.", .{&f.core.clockOf(second)});
+    try noted.both(&f, yet, yet);
+    // nobody to send it to: nothing is sent again by itself, so no "yet", and
+    // under the answer what the owner can do (its card has the answers)
+    f.rec.setFail(error.NotPaired);
+    f.core.fixed_now = second + 1;
+    f.core.resendItem(1);
+    try t.expectEqual(0, f.core.inbox.find(1).?.post.?.next);
+    const lost = "The answer was not delivered to Telegram.";
+    for (0..2) |n| {
+        if (n > 0) try restart(&f);
+        try noted.both(&f, lost ++ " Send again under Needs you sends it.", lost);
+    }
+    // dropped: that it was not delivered, and no more
+    try t.expectEqual(Core.Took.taken, f.core.answerItem(1, "drop", null, .bar));
+    try expectHas(try deskHistory(&f, "main"), "\"note\":\"" ++ lost ++ "\"");
+}
+
 test "an_answer_telegram_did_not_take_stands_on_the_desk_and_says_so" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -63707,7 +63789,7 @@ test "an_answer_telegram_did_not_take_stands_on_the_desk_and_says_so" {
     const before = "harness: Nothing is waiting for you. " ++ lost;
     try expectHas(try deskNotes(&f, "main"), before ++ "harness: One. " ++ yet ++ "harness: Two. " ++ yet ++ "harness: Three. " ++ yet);
     // the card under Needs you says it too
-    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"note\":\"The answer is not delivered to Telegram yet.\"");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, try std.fmt.allocPrint(f.e.arena.allocator(), "\"note\":\"The answer is not delivered to Telegram yet{s}.\"", .{try againAt(&f, 1)}));
     // tried again by itself and not taken: as it was; by the button: why
     f.core.resendItem(1);
     try t.expectEqual(1, std.mem.count(u8, try deskNotes(&f, "main"), "harness: One. " ++ yet));

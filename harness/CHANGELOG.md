@@ -245,6 +245,12 @@ under `harness-vVERSION`.
   its own words ("connection refused"). The log's lines of a message that
   did not get through are written in those words now, and so is what the
   agent is told of it.
+- The line under an answer its channel didn't take says when harness sends
+  it again: "The answer is not delivered to Telegram yet; harness sends it
+  again at 14:07." It said "yet." and no more, also for the two hours
+  between late tries. Where nothing sends it again and it waits in the
+  inbox: "The answer was not delivered to Telegram. Send again under Needs
+  you sends it."
 - "Nothing more of run 41 was undone." says "more" only where some of it was
   undone before.
 - Undo says "notes/e is a link now; not undone." of a file a run put a symbolic

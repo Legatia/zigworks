@@ -276,20 +276,31 @@ pub const Note = struct {
     kept: u64 = 0,
     /// Why not either when the owner had it sent again.
     still: inbox.Still = .none,
+    /// When harness sends it again by itself, on the owner's clock
+    /// ("03:49"); null: not at a time that is known (its channel asked to
+    /// wait), or not at all.
+    again: ?[5]u8 = null,
 
-    /// "The answer is not delivered to Telegram yet."; "": nothing to say.
+    /// "The answer is not delivered to Telegram yet; harness sends it again
+    /// at 03:49.": `yet` only where it is sent again without the owner, and
+    /// with the time where one is set. Where it isn't, "The answer was not
+    /// delivered to Telegram.", and what the owner can do while it waits in
+    /// the inbox. "": nothing to say.
     pub fn words(n: Note, a: std.mem.Allocator) ![]const u8 {
         if (n.state != .none and n.still != .none) return n.still.words(a, n.to, n.part);
         const to = if (n.to.len > 0) try std.fmt.allocPrint(a, " to {s}", .{n.to}) else "";
+        const at = if (n.again) |*clock| try std.fmt.allocPrint(a, "; harness sends {s} again at {s}", .{ if (n.part) "the rest" else "it", clock }) else "";
+        // (on its own card the answers stand under it)
+        const press = if (n.kept != 0) " Send again under Needs you sends it." else "";
         if (n.part) return switch (n.state) {
             .none => "",
-            .yet => std.fmt.allocPrint(a, "Only the first part is delivered{s} yet.", .{to}),
-            .lost => std.fmt.allocPrint(a, "Only the first part was delivered{s}.", .{to}),
+            .yet => std.fmt.allocPrint(a, "Only the first part is delivered{s} yet{s}.", .{ to, at }),
+            .lost => std.fmt.allocPrint(a, "Only the first part was delivered{s}.{s}", .{ to, press }),
         };
         return switch (n.state) {
             .none => "",
-            .yet => if (n.answer) std.fmt.allocPrint(a, "The answer is not delivered{s} yet.", .{to}) else std.fmt.allocPrint(a, "Not delivered{s} yet.", .{to}),
-            .lost => if (n.answer) std.fmt.allocPrint(a, "The answer was not delivered{s}.", .{to}) else std.fmt.allocPrint(a, "Not delivered{s}.", .{to}),
+            .yet => if (n.answer) std.fmt.allocPrint(a, "The answer is not delivered{s} yet{s}.", .{ to, at }) else std.fmt.allocPrint(a, "Not delivered{s} yet{s}.", .{ to, at }),
+            .lost => if (n.answer) std.fmt.allocPrint(a, "The answer was not delivered{s}.{s}", .{ to, press }) else std.fmt.allocPrint(a, "Not delivered{s}.{s}", .{ to, press }),
         };
     }
 };
@@ -491,8 +502,9 @@ pub const History = struct {
         /// It asked to wait: harness sends it once that is over.
         later: struct { to: []const u8, answer: bool, part: bool = false },
         /// Kept, as inbox item `item` (0: elsewhere); `again`: harness
-        /// sends it again.
-        kept: struct { item: u64, again: bool },
+        /// sends it again, `at` that time of the owner's clock (null: at
+        /// none that is set).
+        kept: struct { item: u64, again: bool, at: ?[5]u8 = null },
         /// Sent again at the owner's word it did not get through either.
         still: inbox.Still,
         /// It got through.
@@ -525,6 +537,7 @@ pub const History = struct {
                 .kept => |k| {
                     m.note.state = if (k.again) .yet else .lost;
                     m.note.kept = k.item;
+                    m.note.again = if (k.again) k.at else null;
                 },
                 .still => |s| m.note.still = s,
                 .through => m.note = .{},
@@ -532,9 +545,11 @@ pub const History = struct {
                     m.note.state = .lost;
                     m.note.kept = 0;
                     m.note.still = .none;
+                    m.note.again = null;
                 },
             }
-            if (m.note.state == was.state and m.note.part == was.part and std.mem.eql(u8, m.note.to, was.to) and std.meta.eql(m.note.still, was.still)) return null;
+            // (what it says is another: so also with another time, or with its item closed)
+            if (m.note.state == was.state and m.note.part == was.part and std.mem.eql(u8, m.note.to, was.to) and std.meta.eql(m.note.still, was.still) and std.meta.eql(m.note.again, was.again) and (m.note.kept != 0) == (was.kept != 0)) return null;
             return .{ .conv = try a.dupe(u8, c.name), .msg = try copyMsg(a, m.*) };
         };
         return null;
@@ -1027,7 +1042,15 @@ test "a_note_says_what_of_a_message_arrived" {
     for ([_]struct { Note, []const u8 }{
         .{ .{ .to = "Telegram", .answer = true, .part = true }, "" },
         .{ .{ .state = .yet, .to = "Telegram", .answer = true }, "The answer is not delivered to Telegram yet." },
+        // when harness sends it again, where a time is set for that
+        .{ .{ .state = .yet, .to = "Telegram", .answer = true, .again = "03:49".*, .kept = 7 }, "The answer is not delivered to Telegram yet; harness sends it again at 03:49." },
+        .{ .{ .state = .yet, .to = "Telegram", .again = "03:49".* }, "Not delivered to Telegram yet; harness sends it again at 03:49." },
+        .{ .{ .state = .yet, .to = "Telegram", .answer = true, .part = true, .again = "23:05".* }, "Only the first part is delivered to Telegram yet; harness sends the rest again at 23:05." },
         .{ .{ .state = .lost, .to = "Telegram", .answer = true }, "The answer was not delivered to Telegram." },
+        // nothing sends it again, and it waits in the inbox: what the owner can do
+        .{ .{ .state = .lost, .to = "Telegram", .answer = true, .kept = 7 }, "The answer was not delivered to Telegram. Send again under Needs you sends it." },
+        .{ .{ .state = .lost, .to = "Telegram", .kept = 7 }, "Not delivered to Telegram. Send again under Needs you sends it." },
+        .{ .{ .state = .lost, .to = "WhatsApp", .part = true, .kept = 7 }, "Only the first part was delivered to WhatsApp. Send again under Needs you sends it." },
         .{ .{ .state = .yet, .to = "Telegram", .answer = true, .part = true }, "Only the first part is delivered to Telegram yet." },
         .{ .{ .state = .lost, .to = "WhatsApp", .part = true }, "Only the first part was delivered to WhatsApp." },
         .{ .{ .state = .lost, .part = true }, "Only the first part was delivered." },
