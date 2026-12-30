@@ -23169,9 +23169,44 @@ pub const Core = struct {
     /// notes", 'my notes'), and a backslash before a blank (my\ notes).
     fn folderTyped(a: std.mem.Allocator, typed: []const u8) ![]const u8 {
         const x = std.mem.trim(u8, typed, " \t\r\n");
-        if (x.len >= 2 and (x[0] == '"' or x[0] == '\'') and x[x.len - 1] == x[0]) return x[1 .. x.len - 1];
+        if (inQuotes(x)) |q| if (q.end == x.len) return q.name;
         if (std.mem.indexOf(u8, x, "\\ ") == null) return x;
         return std.mem.replaceOwned(u8, a, x, "\\ ", " ");
+    }
+
+    /// Whether `name` is that of a folder in the workspace, as it is
+    /// written.
+    pub fn namesFolder(c: *Core, a: std.mem.Allocator, name: []const u8) bool {
+        const src = snapshots_mod.sourceFor(a, c.io, &c.snaps, c.workspace, c.folderRoles(), name) catch return false;
+        const st = Io.Dir.cwd().statFile(c.io, src.path, .{}) catch return false;
+        return st.kind == .directory;
+    }
+
+    /// The words in quotes that `x` begins with, and where what follows
+    /// them does: plain ones, or those a phone's keyboard puts in their
+    /// place (“my notes”, ‘my notes’, „my notes“). Null: none, or they
+    /// don't close.
+    fn inQuotes(x: []const u8) ?struct { name: []const u8, end: usize } {
+        const Kind = struct { opens: []const u8, closes: []const []const u8 };
+        for ([_]Kind{
+            .{ .opens = "\"", .closes = &.{"\""} },
+            .{ .opens = "'", .closes = &.{"'"} },
+            .{ .opens = "“", .closes = &.{"”"} },
+            .{ .opens = "‘", .closes = &.{"’"} },
+            .{ .opens = "„", .closes = &.{ "“", "”" } },
+        }) |k| {
+            if (!std.mem.startsWith(u8, x, k.opens)) continue;
+            const from = k.opens.len;
+            var at: ?usize = null;
+            var len: usize = 0;
+            for (k.closes) |mark| if (std.mem.indexOfPos(u8, x, from, mark)) |i| if (at == null or i < at.?) {
+                at = i;
+                len = mark.len;
+            };
+            const i = at orelse return null;
+            return .{ .name = x[from..i], .end = i + len };
+        }
+        return null;
     }
 
     /// FOLDER and LABEL of `/snapshot`. A name in quotes is the folder.
@@ -23182,18 +23217,13 @@ pub const Core = struct {
         const blanks = " \t";
         const all = std.mem.trim(u8, rest, " \t\r\n");
         if (all.len == 0) return null;
-        if (all[0] == '"' or all[0] == '\'') if (std.mem.indexOfScalarPos(u8, all, 1, all[0])) |end|
-            return .{ .folder = all[0 .. end + 1], .label = std.mem.trim(u8, all[end + 1 ..], blanks) };
+        if (inQuotes(all)) |q| return .{ .folder = all[0..q.end], .label = std.mem.trim(u8, all[q.end..], blanks) };
         // where a word ends: at a blank that no backslash stands before
         var first: usize = all.len;
         var end: usize = all.len;
         while (true) {
             const name = try folderTyped(a, all[0..end]);
-            const there = if (snapshots_mod.sourceFor(a, c.io, &c.snaps, c.workspace, c.folderRoles(), name)) |src|
-                if (Io.Dir.cwd().statFile(c.io, src.path, .{})) |st| st.kind == .directory else |_| false
-            else |_|
-                false;
-            if (there) return .{ .folder = all[0..end], .label = std.mem.trim(u8, all[end..], blanks) };
+            if (c.namesFolder(a, name)) return .{ .folder = all[0..end], .label = std.mem.trim(u8, all[end..], blanks) };
             first = end;
             var at = end;
             end = while (at > 0) : (at -= 1) {
@@ -36496,6 +36526,12 @@ test "the_snapshot_commands_take_a_folder_s_name_with_spaces_and_in_quotes" {
     // the other commands the same
     for ([_][]const u8{ "/snapshots \"my notes\"", "/snapshots 'my notes'", "/snapshots my\\ notes" }) |line| try t.expectEqualStrings(list, try f.core.command(a, line));
     for ([_][]const u8{ "/changes \"my notes\" 2", "/changes 'my notes' 2", "/changes my\\ notes 2" }) |line| try t.expectEqualStrings("No changes since 1.", try f.core.command(a, line));
+    // and in the quotes a phone's keyboard makes of them
+    for ([_][]const u8{ "/snapshots “my notes”", "/snapshots ‘my notes’", "/snapshots „my notes“" }) |line| try t.expectEqualStrings(list, try f.core.command(a, line));
+    try t.expectEqualStrings("No changes since 1.", try f.core.command(a, "/changes “my notes” 2"));
+    try t.expectEqualStrings("Snapshot 6 of my notes: 1 file, 0 changed.", try f.core.command(a, "/snapshot “my notes” from a phone"));
+    try expectHas(try f.core.command(a, "/snapshots my notes"), "  \"from a phone\"\n");
+    try t.expectEqualStrings("Snapshot 2 of my: 1 file, 0 changed.", try f.core.command(a, "/snapshot “my” notes"));
     try t.expectEqualStrings("Restored my notes to 1: nothing differed.", try f.core.command(a, "/restore \"my notes\" 1"));
     // none of the words names a folder: the first is taken for it, as before
     try t.expectEqualStrings("No folder nosuch in the workspace.", try f.core.command(a, "/snapshot nosuch a label"));

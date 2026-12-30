@@ -2217,15 +2217,24 @@ fn snapshotCmd(app: *App, args: []const []const u8) !Exit {
         complain(snapshot_usage, .{});
         return .usage;
     }
+    const c = try app.open(.snapshot);
+    defer c.close();
+    try outPrint(app.io, "{s}\n", .{try c.command(app.arena, try snapshotLine(c, app.arena, args))});
+    return .ok;
+}
+
+/// The chat's command for `harness snapshot ARGS`. The shell says where an
+/// argument ends: the first of `take` is the folder, in quotes then, when
+/// it names one; else the chat's own reading finds it (the most words that
+/// name a folder).
+fn snapshotLine(c: *Core, a: std.mem.Allocator, args: []const []const u8) ![]const u8 {
     const op = args[0];
     const command = if (eql(op, "list")) "/snapshots" else if (eql(op, "take")) "/snapshot" else if (eql(op, "changes")) "/changes" else "/restore";
     var text: std.ArrayList(u8) = .empty;
-    try text.appendSlice(app.arena, command);
-    for (args[1..]) |w| try text.print(app.arena, " {s}", .{w});
-    const c = try app.open(.snapshot);
-    defer c.close();
-    try outPrint(app.io, "{s}\n", .{try c.command(app.arena, text.items)});
-    return .ok;
+    const quote: []const u8 = if (eql(op, "take") and args.len > 2 and c.namesFolder(a, args[1]) and std.mem.indexOfScalar(u8, args[1], '"') == null) "\"" else "";
+    try text.print(a, "{s} {s}{s}{s}", .{ command, quote, args[1], quote });
+    for (args[2..]) |w| try text.print(a, " {s}", .{w});
+    return text.items;
 }
 
 const undo_usage = "usage: harness undo RUN (a run's number)";
@@ -5184,6 +5193,26 @@ test "snapshot_arguments_are_checked" {
         std.debug.print("  {s}\n", .{why});
         return error.TestUnexpectedResult;
     };
+}
+
+test "snapshot_take_takes_its_first_argument_for_the_folder_when_it_is_one" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    const a = e.arena.allocator();
+    const c = try Core.open(t.allocator, t.io, try testHome(&e), .{ .omnigate = "og-key-for-tests" });
+    defer c.close();
+    for ([_][]const u8{ "my", "my notes", "trip plans" }) |name| try Io.Dir.cwd().createDirPath(t.io, try std.fs.path.join(a, &.{ c.workspace, name }));
+    for ([_]struct { []const []const u8, []const u8 }{
+        // the shell says where each argument ends: "my" and a label
+        .{ &.{ "take", "my", "notes" }, "Snapshot 1 of my: 0 files, 0 changed." },
+        .{ &.{ "take", "my notes", "of", "today" }, "Snapshot 1 of my notes: 0 files, 0 changed." },
+        // the first argument is no folder: as many words as name one
+        .{ &.{ "take", "trip", "plans", "old" }, "Snapshot 1 of trip plans: 0 files, 0 changed." },
+        .{ &.{ "take", "/", "all of it" }, "Snapshot 1 of /: 0 files, 0 changed." },
+    }) |x| try t.expectEqualStrings(x[1], try c.command(a, try snapshotLine(c, a, x[0])));
+    try t.expect(std.mem.indexOf(u8, try c.command(a, try snapshotLine(c, a, &.{ "list", "my" })), "\"notes\"") != null);
+    try t.expect(std.mem.indexOf(u8, try c.command(a, try snapshotLine(c, a, &.{ "list", "my notes" })), "\"of today\"") != null);
 }
 
 test "undo_arguments_are_checked" {
