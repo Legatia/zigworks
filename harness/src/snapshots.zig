@@ -2252,11 +2252,12 @@ pub const Store = struct {
     }
 
     /// Once more, right before what stood at `name` in the open folder `dir`
-    /// (`seen`) is deleted or another file takes its place: what was typed
-    /// into it, or moved there, since that look is in no snapshot. (Between
-    /// this look and the next call nothing can tell.)
-    fn stillThere(s: *Store, dir: Io.Dir, name: []const u8, seen: Io.File.Stat) !void {
-        const now = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch return error.ChangedMeanwhile;
+    /// (`there`; null: nothing) is deleted or another file takes its place:
+    /// what was typed into it, or moved there, since that look is in no
+    /// snapshot. (Between this look and the next call nothing can tell.)
+    fn stillThere(s: *Store, dir: Io.Dir, name: []const u8, there: ?Io.File.Stat) !void {
+        const now = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch |e| return if (there == null and e == error.FileNotFound) {} else error.ChangedMeanwhile;
+        const seen = there orelse return error.ChangedMeanwhile;
         if (now.kind != seen.kind or now.inode != seen.inode or now.size != seen.size) return error.ChangedMeanwhile;
         if (now.mtime.nanoseconds != seen.mtime.nanoseconds or untouchedSince(now) != untouchedSince(seen)) return error.ChangedMeanwhile;
     }
@@ -2361,7 +2362,7 @@ pub const Store = struct {
                 try s.bitsTo(out, if (group) want else want & (0o707 | (want & 0o007) << 3));
             }
         }
-        if (there) |st| if (st.kind != .directory) try s.stillThere(dir, name, st);
+        if (there == null or there.?.kind != .directory) try s.stillThere(dir, name, there);
         if (there) |st| switch (st.kind) {
             .directory => {
                 try s.deleteEmpty(arena, dir, name);
@@ -2396,8 +2397,8 @@ pub const Store = struct {
             return;
         };
         // Where nothing was, or a folder that is gone by now, a file that
-        // was made there since is not replaced, as far as the file system
-        // can tell.
+        // was made there within that one call is not replaced either, where
+        // the file system can tell.
         if (there == null or there.?.kind == .directory) {
             if (Io.Dir.renamePreserve(dir, tmp, dir, name, s.io)) {
                 stays = true;
@@ -6005,11 +6006,14 @@ const ReadOut = struct {
     var after: [64]u8 = undefined;
     var after_len: usize = 0;
     var act: *const fn (Io.Dir) anyerror!void = undefined;
+    /// The disk can't rename a file only where nothing is.
+    var no_preserve = false;
 
     fn arm(f: *Fx, read: []const u8, id: u64, what: *const fn (Io.Dir) anyerror!void) !void {
         base = t.io;
         vt = base.vtable.*;
         vt.operate = operate;
+        vt.dirRenamePreserve = renamePreserve;
         f.store.io = .{ .userdata = base.userdata, .vtable = &vt };
         dir = f.tmp.dir;
         inode = (try f.tmp.dir.statFile(t.io, read, .{})).inode;
@@ -6027,6 +6031,9 @@ const ReadOut = struct {
         dir = null;
         act(d) catch {};
         return r;
+    }
+    fn renamePreserve(u: ?*anyopaque, a: Io.Dir, from: []const u8, b: Io.Dir, to: []const u8) Io.Dir.RenamePreserveError!void {
+        return if (no_preserve) error.OperationUnsupported else base.vtable.dirRenamePreserve(u, a, from, b, to);
     }
 
     /// As an editor saves: beside its place, and then moved into it.
@@ -6078,6 +6085,39 @@ fn savedOver(restore: bool) !void {
         try t.expect(failed[0].remove);
         try t.expectEqualStrings("changed meanwhile; left as it is", failed[0].why);
     }
+}
+
+test "a_file_made_since_is_not_replaced_on_a_disk_that_can_t_tell" {
+    const Made = struct {
+        var dir: ?Io.Dir = null;
+        fn write(io: Io, out: Io.File, bytes: []const u8, at: u64) anyerror!void {
+            if (dir) |d| try d.writeFile(t.io, .{ .sub_path = "src/a.md", .data = "mine now" });
+            try writeOut(io, out, bytes, at);
+        }
+    };
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "1");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.tmp.dir.deleteFile(t.io, "src/a.md");
+    const last = try runSnap(&f, .after, 41, 0);
+    try f.put("other", "");
+    try ReadOut.arm(&f, "src/other", last.id + 100, ReadOut.save);
+    ReadOut.no_preserve = true;
+    defer ReadOut.no_preserve = false;
+    Made.dir = f.tmp.dir;
+    f.store.write_out = Made.write;
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(0, u.undone.len);
+    try t.expectEqualStrings("mine now", try f.get("a.md"));
+    try t.expectEqualStrings("changed while it was being put back; left as it is", u.failed[0].why);
+    // and where nothing was made it goes back there too
+    Made.dir = null;
+    try f.tmp.dir.deleteFile(t.io, "src/a.md");
+    try expectNames(&.{"src/a.md"}, (try f.store.undo(a, 41, f.root, null)).folders[0].undone);
+    try t.expectEqualStrings("1", try f.get("a.md"));
 }
 
 test "an_edit_made_while_that_very_file_goes_back_stays" {
