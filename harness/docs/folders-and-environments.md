@@ -90,7 +90,11 @@ it is). So a run that changed files can be undone until 50 newer versions
 of that folder are there, however many runs only looked: the snapshot taken
 before it is kept with the one taken after it. You take one with `/snapshot FOLDER
 [LABEL]`, and the agent with its `snapshot` tool, of any workspace
-folder. A folder inside one
+folder. A folder's name may have spaces: `/snapshot my notes before the
+trip` takes the most words that name a folder there is ("my notes"), and
+the rest is the label; quotes say where the name ends (`/snapshot "my
+notes" now`), and so does a backslash before a blank, in `/snapshots`,
+`/changes` and `/restore` too. A folder inside one
 that keeps snapshots can't set its own.
 
 Not kept, and named in the snapshot: `.git` folders, `skip` matches (by
@@ -106,7 +110,11 @@ only if its size or modification time changed, or that time is within
 started it, files, changes, label). `/changes FOLDER ID` says which files
 were added, changed and removed since the snapshot before. `/restore
 FOLDER ID` puts the folder back (the last word is the id, so a folder's
-name may have spaces: `/restore my notes 3`): refused while a run is going, it takes a
+name may have spaces: `/restore my notes 3`). Only whole folders go back:
+asked for a file or a folder inside one that keeps the snapshots, the three
+commands say which folder that is ("notes/one has no snapshots of its own.
+It is in notes, which keeps them, and only the whole folder goes back:
+/restore notes 121."). `/restore` is refused while a run is going, it takes a
 snapshot first, writes back each file that differs (whole beside its
 place, then moved into it; never
 through a symbolic link, with the permission bits it had then), deletes files the snapshot doesn't have (those

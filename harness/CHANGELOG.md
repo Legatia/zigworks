@@ -164,6 +164,14 @@ under `harness-vVERSION`.
 - `/changes`, `/restore`, `harness snapshot changes` and `harness snapshot
   restore` take a folder with a space in its name: `/restore my notes 3`.
   They answered with their usage.
+- `/snapshot` takes one too: `/snapshot my notes` said "No folder my in the
+  workspace." It takes the most words that name a folder there is; the rest
+  is the label. All four take the name in quotes (`/snapshot "my notes"
+  now`) or with a backslash before the blank.
+- `/restore`, `/changes` and `/snapshots` with a file or a folder inside one
+  that keeps the snapshots say so: "notes/one has no snapshots of its own. It
+  is in notes, which keeps them, and only the whole folder goes back:
+  /restore notes 121." They said "No snapshot 121 of notes/one."
 - `/restore` keeps the files in a folder that `skip` left out when the
   snapshot was taken, also where `skip` doesn't name it any more, and says how
   many: "2 files the snapshot had left out stay." It deleted them.
