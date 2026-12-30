@@ -25545,7 +25545,7 @@ pub const Core = struct {
     /// it, and kept in the log, in the one line each run that was cut off
     /// gets then (`cut off`): what is changed there later is not that run's,
     /// so no later start and no `/undo` looks again.
-    const RunSnaps = struct {
+    pub const RunSnaps = struct {
         c: *Core,
         a: std.mem.Allocator,
         list: std.ArrayList(Snapped) = .empty,
@@ -25644,7 +25644,7 @@ pub const Core = struct {
         }
 
         /// A line of kind `files`, or harness's start.
-        fn read(u: *RunSnaps, v: std.json.Value, ev: []const u8) void {
+        pub fn read(u: *RunSnaps, v: std.json.Value, ev: []const u8) void {
             const eql = std.mem.eql;
             if (eql(u8, ev, "start")) {
                 u.old = u.list.items.len;
@@ -25736,7 +25736,7 @@ pub const Core = struct {
             return g.all and g.back.items.len == 0;
         }
 
-        fn undoneOnce(u: *const RunSnaps, rid: u64) ?*const Gone {
+        pub fn undoneOnce(u: *const RunSnaps, rid: u64) ?*const Gone {
             for (u.gone.items) |*g| if (g.rid == rid) return g;
             return null;
         }
@@ -25763,7 +25763,7 @@ pub const Core = struct {
         /// a file is no part of a later run's "before" (`Store.undoIn`),
         /// when that "before" was there at their undo: each with the newest
         /// snapshot every folder had then.
-        fn undoneRuns(u: *const RunSnaps) ![]const snapshots_mod.UndoneRun {
+        pub fn undoneRuns(u: *const RunSnaps) ![]const snapshots_mod.UndoneRun {
             var out: std.ArrayList(snapshots_mod.UndoneRun) = .empty;
             for ([_][]const Gone{ u.gone.items, u.settled.items }) |list| for (list) |g| {
                 if (!g.all or g.back.items.len > 0) continue;

@@ -270,6 +270,12 @@ Windows) run with the rest, and are skipped where there is none.
 `zig build test -Dbrowser-tests=false` leaves them out; CI does, and runs
 `zig build browser-test` as a job of its own.
 
+The unit tests play 200 random sequences of runs, edits, undos, restores and
+kills against the snapshot store, always the same ones. `zig build unit
+-Dtest-filter=snapmodel -Dsnapshot-model=20000` plays 20,000 (`20000,500`: from
+seed 500 on); a sequence that loses something is cut down to the steps it takes
+and printed.
+
 The end-to-end script's home and butler checks run when homemcp and
 carcloud are built next to harness (`zig build` in `../homemcp` and
 `../carcloud`), or `HOMEMCP_BIN` and `CARCLOUD_BIN` name the folders

@@ -4930,6 +4930,7 @@ test {
     _ = @import("commands.zig");
     _ = @import("remote.zig");
     _ = @import("snapshots.zig");
+    _ = @import("snapmodel.zig");
     _ = @import("undo.zig");
     _ = @import("sock.zig");
     _ = @import("acpserve.zig");

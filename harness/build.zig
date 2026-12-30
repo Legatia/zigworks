@@ -70,6 +70,9 @@ pub fn build(b: *std.Build) void {
     const tests: UnitTests = .{ .b = b, .target = target, .optimize = optimize, .fake = fake, .butler_files = butler_files };
     const unit = tests.add(browser_tests, filters);
     const run_unit = b.addRunArtifact(unit);
+    // -Dsnapshot-model=N: N random sequences against the snapshot store, in
+    // place of the few hundred that always run (src/snapmodel.zig)
+    if (b.option([]const u8, "snapshot-model", "Play N random sequences against the snapshot store (N,SEED: from that seed on)")) |n| run_unit.setEnvironmentVariable("HARNESS_SNAPSHOT_MODEL", n);
 
     // The tests that start a browser, alone (CI runs them as a job of their
     // own: they wait on a real browser, and one fails there now and then,
