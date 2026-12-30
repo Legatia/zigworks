@@ -53,6 +53,8 @@ pub const Env = struct {
     search_url: []const u8 = "",
     search_key: ?[]const u8 = null,
     stop: *const std.atomic.Value(bool),
+    /// Set once harness itself is stopping: `stop` is not the owner's then.
+    ending: ?*const std.atomic.Value(bool) = null,
     /// Every request is over by then (Unix seconds; 0: its own limits).
     deadline_s: i64 = 0,
     mcp: ?Mcp = null,
@@ -78,6 +80,8 @@ pub const Outcome = struct {
     pause: ?[]const u8 = null,
     /// It waits for the owner's grant (a skipped item): why; no failure.
     skipped: ?[]const u8 = null,
+    /// `failed` is harness's own stopping: nothing is wrong with the source.
+    cut: bool = false,
 };
 
 /// Polls `tr` once against `prev` (its state), `seen` (what it found
@@ -91,6 +95,11 @@ pub fn poll(env: Env, a: Allocator, tr: triggers.Trigger, prev: tstate.State, se
         .file => try pollFile(env, a, tr, prev, now_s, &out),
         .mcp => try pollMcp(env, a, tr, prev, seen, now_s, &out),
         .schedule, .brief => out.failed = "a schedule is not polled",
+    }
+    // (whatever a request that was cut off made of it)
+    if (out.failed != null and env.stop.load(.acquire)) {
+        out.failed = tools.whoStopped(env.ending);
+        out.cut = if (env.ending) |e| e.load(.acquire) else false;
     }
     return out;
 }
@@ -144,7 +153,7 @@ fn pollLinks(env: Env, a: Allocator, tr: triggers.Trigger, prev: tstate.State, s
     var read_one = false;
     for (tr.sources) |src| {
         if (env.stop.load(.acquire)) {
-            out.failed = "stopped by the owner";
+            out.failed = tools.whoStopped(env.ending);
             break;
         }
         const got = if (tr.kind == .feed) try fetchFeed(env, a, src, out) else try searchFor(env, a, src, out);
@@ -704,6 +713,27 @@ const poll_ = poll;
 fn fieldOf(ev: tstate.Event, name: []const u8) ?[]const u8 {
     for (ev.fields) |fl| if (std.mem.eql(u8, fl.name, name)) return fl.value;
     return null;
+}
+
+test "a_poll_that_was_stopped_says_who_stopped_it" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.page("z.xml", "<rss><channel></channel></rss>");
+    try f.page("p.txt", "a line\n");
+    var ending: std.atomic.Value(bool) = .init(false);
+    f.stop.store(true, .release);
+    for ([_][]const u8{ "[news]\nfeed = URL/page/z.xml\n", "[p]\npage = URL/page/p.txt\n" }) |text| {
+        const tr = try f.trigger(text);
+        for ([_]bool{ false, true }) |own| {
+            ending.store(own, .release);
+            var env = try f.env();
+            env.ending = &ending;
+            const out = try poll_(env, f.e.arena.allocator(), tr, .{}, &f.seen, "", 1796083200);
+            try t.expectEqualStrings(if (own) "harness stopped" else "stopped by the owner", out.failed.?);
+            try t.expectEqual(own, out.cut);
+        }
+    }
 }
 
 test "a_first_poll_starts_nothing" {

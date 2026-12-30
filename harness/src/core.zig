@@ -15116,6 +15116,7 @@ pub const Core = struct {
             .search_url = c.cfg.search.url,
             .search_key = c.secrets.search,
             .stop = &flag,
+            .ending = &c.quitting,
             .deadline_s = util.nowSeconds(c.io) + poll_seconds,
             .mcp = .{ .ctx = &mcp_reads, .call = McpReads.call, .read = McpReads.read },
         }, a, tr, prev, &seen, last, now_s);
@@ -15183,7 +15184,11 @@ pub const Core = struct {
         // a cursor of one value can't stay at a part: kept as it was
         const keep_cursor = full and (tr.kind == .page or tr.kind == .file or (tr.kind == .mcp and tr.mcp.?.tool.len == 0));
         var next = if (keep_cursor) prev else out.next;
-        if (out.failed) |why| {
+        if (out.cut) {
+            // (due as it was: at the next start)
+            next.failures = prev.failures;
+            next.next = prev.next;
+        } else if (out.failed) |why| {
             next.failures = prev.failures + 1;
             const every: i64 = tr.every_s orelse 3600;
             // what the source asks (never under 30 s: no poll at once again)
@@ -38527,6 +38532,16 @@ test "a_failing_source_backs_off_and_says_so_after_5" {
     _ = try f.core.pollNow("p");
     try t.expectEqual(t0 + 120, stateOf(&f, "p").next);
     try t.expectEqual(1, f.rec.count("its last 5 polls failed"));
+    // cut off by harness's own stopping: no failure of the source's, not
+    // the owner's stop either, and due again at the next start
+    const before = stateOf(&f, "p");
+    f.core.quitting.store(true, .release);
+    f.core.stop.store(true, .release);
+    try t.expectEqualStrings("harness stopped", (try f.core.pollNow("p")).failed.?);
+    f.core.quitting.store(false, .release);
+    f.core.stop.store(false, .release);
+    try t.expectEqual(before.failures, stateOf(&f, "p").failures);
+    try t.expectEqual(before.next, stateOf(&f, "p").next);
     // recovered: said once
     try f.e.tmp.dir.deleteFile(t.io, "pages/p.txt.status");
     try t.expectEqual(null, (try f.core.pollNow("p")).failed);

@@ -224,7 +224,9 @@ pub fn stoppedBy(env: Env) []const u8 {
     return whoStopped(env.ending);
 }
 
-fn whoStopped(ending: ?*const std.atomic.Value(bool)) []const u8 {
+/// The same where the caller has the flag alone: `ending`, set once harness
+/// itself stops.
+pub fn whoStopped(ending: ?*const std.atomic.Value(bool)) []const u8 {
     const e = ending orelse return stopped_by_owner;
     return if (e.load(.acquire)) stopped_by_harness else stopped_by_owner;
 }
