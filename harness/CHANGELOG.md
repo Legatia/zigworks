@@ -190,9 +190,12 @@ under `harness-vVERSION`.
 - `/restore` no longer writes over a file that snapshots leave out now (a `skip`
   line added since, a file grown over 100 MiB): "Left as it is: cache/ (left out
   by skip now)." Its content of today was in no snapshot, so the restore
-  couldn't be undone for it. Undo leaves such a file as it is too. A database
-  goes back with its `-wal` file, or both stay, also when a program writes into
-  one of them at that very moment.
+  couldn't be undone for it. Undo leaves such a file as it is too.
+- Undo and `/restore` look at a database and its `-wal`, `-shm` and `-journal`
+  files before the first of them goes back: when one was changed meanwhile, is
+  locked or can't be replaced, all of them stay. When one fails after another
+  went back (a full disk), the rest stays, the answer names both, and the
+  `/restore` at its end puts all of them back as they stood.
 - A snapshot sees a file that came in the place of another with the same size
   and modification time (`mv` or `cp -p` among the files of one archive or one
   checkout). It took it for unchanged and kept the old content under that name.
@@ -250,10 +253,9 @@ under `harness-vVERSION`.
 - Undo no longer removes a file because the snapshot before the run had left
   it out (a link then, a file it could not read or one over 100 MiB) and the
   one after it has it: "Left as it is: notes/big.bin (not in the snapshot
-  taken before the run)." A database goes back with its `-wal`, `-shm` and
-  `-journal` files or not at all, also when the snapshot before the run had
-  left one of them out: it wrote the `-wal` back beside a database it had
-  no copy of.
+  taken before the run)." When the snapshot before the run had left out a
+  database or one of its `-wal`, `-shm` and `-journal` files, all of them stay:
+  it wrote the `-wal` back beside a database it had no copy of.
 - Undo and `/restore` make a folder again that is gone, then put its files
   back. They put none back and said "Not put back: a.md (FileNotFound)." Where
   it can't be made: "the folder is gone and can't be made: not allowed".

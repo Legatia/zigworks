@@ -160,10 +160,17 @@ sub/made (in use or not allowed)." A file that the snapshot taken first leaves o
 added since, a file grown over 100 MiB, one that can't be read) is not written
 over, since no snapshot has what it holds now: "Left as they are: big.bin
 (over 100 MiB now), cache/ (left out by skip now)." One of those that isn't
-there now is written back. A database file and its `-wal`, `-shm` and
-`-journal` files go back together or stay together, also when a program writes
-into one of them after that first snapshot ("another file of its database
-changed meanwhile; left as it is"). Only you restore; no tool does. The CLI does the same:
+there now is written back. Before the first of a database file and its `-wal`,
+`-shm` and `-journal` files goes back or is deleted, harness looks at all that
+are to: when one was changed after that first snapshot, is locked, can't be
+replaced or deleted, or has no kept copy any more, all of them stay ("another
+file of its database changed meanwhile; left as it is", "another file of its
+database can't go back; left as it is"). What shows only while they are written
+(a full disk, a program that writes into one just then) can leave them apart:
+once one failed those not yet done stay, the answer names the files that went
+back and those that didn't, and the `/restore` at its end puts all of them back
+as they stood. What a program writes into one that went back already is not
+looked for. Only you restore; no tool does. The CLI does the same:
 `harness snapshot list FOLDER`, `take FOLDER [LABEL]`, `changes FOLDER
 ID`, `restore FOLDER ID`.
 
@@ -213,9 +220,9 @@ Undo undoes that run's changes file by file, from its "before" and
 left it gets its old content and permission bits back, one the run made is
 removed, one it removed is made again. A file changed since the run (by
 you, a program or a later run) is left as it is and named ("notes/a.md
-changed since; left as it is"). A database file goes with its `-wal`,
-`-shm` and `-journal` files: they are put back together, or all left when
-any of them changed since. Before it writes, Undo takes a snapshot of each
+changed since; left as it is"). Of a database file and its `-wal`, `-shm` and
+`-journal` files all are left when any of them changed since; what can still
+set them apart is said at `/restore` above. Before it writes, Undo takes a snapshot of each
 folder it writes in, so `/restore FOLDER ID` takes the undo back; the
 reply names it. A folder the run removed is made again.
 A file comes back with the permission bits it had (a key that only you could

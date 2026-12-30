@@ -94,6 +94,31 @@ fn windowsBegin(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name
     return new;
 }
 
+/// Whether the file `name` in the open folder `dir` can be replaced, or
+/// deleted (`goes`), as far as the system says so beforehand: not one that
+/// is locked, that a program has open so that it can't go (Windows), or
+/// that its access list keeps there (macOS, Windows).
+pub fn mayGo(a: std.mem.Allocator, io: Io, dir: Io.Dir, name: []const u8, goes: bool) !void {
+    switch (builtin.os.tag) {
+        .macos => {
+            const delete_ok = 1 << 12; // _DELETE_OK of sys/unistd.h
+            if (std.c.faccessat(dir.handle, try a.dupeSentinel(u8, name, 0), delete_ok, 0) != 0) return error.AccessDenied;
+        },
+        .linux => {
+            var st: linux.Statx = undefined;
+            const rc = linux.statx(dir.handle, try a.dupeSentinel(u8, name, 0), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true }, &st);
+            if (linux.errno(rc) == .SUCCESS and (st.attributes.IMMUTABLE or st.attributes.APPEND)) return error.AccessDenied;
+        },
+        .windows => {
+            const h = try win.hold(io, dir.handle, try std.unicode.wtf8ToWtf16LeAlloc(a, name), win.DELETE | win.look);
+            defer windows.CloseHandle(h);
+            var has: win.Basic = undefined;
+            if (!goes and win.GetFileInformationByHandleEx(h, win.FileBasicInfo, &has, @sizeOf(win.Basic)).toBool() and has.attributes & win.READONLY != 0) return error.AccessDenied;
+        },
+        else => {},
+    }
+}
+
 /// Deletes the file `new` that `begin` returned, when it is closed.
 pub fn drop(new: Io.File) void {
     if (builtin.os.tag == .windows) win.delete(new.handle) catch {};
