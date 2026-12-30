@@ -62955,7 +62955,7 @@ test "an_answer_kept_in_the_inbox_stands_in_the_chat_as_it_went" {
     try f.init("", "", "");
     defer f.deinit();
     const a = f.e.arena.allocator();
-    const yet = " [The answer is not delivered to Telegram yet.]\n";
+    const yet = " [The answer is not delivered to Telegram yet; harness sends it again at HH:MM.]\n";
     const lost = " [The answer was not delivered to Telegram.]\n";
     const long = try longText(a, log_mod.max_field + 500);
     // four answers that don't get through, the first a long one the model did not finish
@@ -63001,7 +63001,7 @@ test "a_long_answer_that_arrived_in_part_says_so_and_only_its_rest_is_sent_again
     try f.init("", "", "");
     defer f.deinit();
     const a = f.e.arena.allocator();
-    const yet = " [Only the first part is delivered to Telegram yet.]\n";
+    const yet = " [Only the first part is delivered to Telegram yet; harness sends the rest again at HH:MM.]\n";
     const lost = " [Only the first part was delivered to Telegram.]\n";
     // three messages of Telegram's, none like the other
     var long: std.ArrayList(u8) = .empty;
@@ -63162,7 +63162,7 @@ test "a_secret_in_the_rest_of_a_post_is_kept_masked" {
         for ([_][]const u8{ try inboxFile(&f), try logText(&f) }) |x|
             for ([_][]const u8{ secret, secret[0..11], secret[11..] }) |y| try t.expect(std.mem.indexOf(u8, x, y) == null);
         // the chat and the item say the same, after a restart too
-        const part = "Only the first part is delivered to Telegram yet.";
+        const part = "Only the first part is delivered to Telegram yet; harness sends the rest again at HH:MM.";
         for (0..2) |n| {
             if (n > 0) try restart(&f);
             try expectHas(try deskNotes(&f, "main"), part);
@@ -63192,9 +63192,9 @@ test "a_notice_that_arrived_in_part_is_finished" {
 }
 
 /// `deskSays`, each message's note behind it: "harness: Hello. [Not
-/// delivered to Telegram.]"; a long message its first line only. When
-/// harness sends it again is left out of a note here ("; harness sends it
-/// again at 04:14": `againAt` has that, of a post by its item).
+/// delivered to Telegram.]"; a long message its first line only. The time
+/// harness sends it again at is HH:MM here (`againAt` has it, of a post by
+/// its item).
 fn deskNotes(f: *Fix, conv: []const u8) ![]const u8 {
     const a = f.e.arena.allocator();
     const v = jv.parse(a, try deskHistory(f, conv)) orelse return error.TestUnexpectedResult;
@@ -63202,10 +63202,10 @@ fn deskNotes(f: *Fix, conv: []const u8) ![]const u8 {
     for (jv.arr(jv.get(v, "messages")) orelse &.{}) |m| {
         try out.print(a, "{s}: {s}", .{ jv.str(jv.get(m, "from")).?, firstLine(jv.str(jv.get(m, "text")).?) });
         if (jv.str(jv.get(m, "note"))) |n| {
-            const clause = "; harness sends ";
-            const at = std.mem.indexOf(u8, n, clause);
-            const end = if (at) |i| (std.mem.indexOfPos(u8, n, i, " again at ") orelse n.len) + " again at 00:00".len else 0;
-            if (at != null and end <= n.len) try out.print(a, " [{s}{s}]", .{ n[0..at.?], n[end..] }) else try out.print(a, " [{s}]", .{n});
+            const before = " again at ";
+            const at = std.mem.indexOf(u8, n, before);
+            const from = if (at) |i| i + before.len else n.len;
+            if (from + "00:00".len <= n.len) try out.print(a, " [{s}HH:MM{s}]", .{ n[0..from], n[from + "00:00".len ..] }) else try out.print(a, " [{s}]", .{n});
         }
         try out.append(a, '\n');
     }
@@ -63673,7 +63673,7 @@ test "a_post_that_waited_and_was_then_refused_is_kept_as_an_item" {
     try expectHas(try f.core.inboxJson(f.e.arena.allocator(), false), "\"items\":[]");
     f.rec.setFail(error.TelegramRefused);
     limitOver(&f);
-    try expectHas(try deskNotes(&f, "main"), "harness: The tide is out. [The answer is not delivered to Telegram yet.");
+    try expectHas(try deskNotes(&f, "main"), "harness: The tide is out. [The answer is not delivered to Telegram yet; harness sends it again at HH:MM.]");
     try t.expectEqualStrings("The tide is out.", f.core.inbox.find(1).?.post.?.text);
     f.rec.setFail(null);
     f.core.resendItem(1);
@@ -63773,7 +63773,7 @@ fn sentAgainInVain(pressed: bool) !void {
     try f.e.script(1, model.textReply("The tide is out."));
     f.rec.setFail(error.TelegramRefused);
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
-    _ = try waitNotes(&f, "main", "harness: The tide is out. [The answer is not delivered to Telegram yet.]");
+    _ = try waitNotes(&f, "main", "harness: The tide is out. [The answer is not delivered to Telegram yet; harness sends it again at HH:MM.]");
     waitIdle(f.core);
     const again = "{\"id\":1,\"key\":\"again\"}";
     for ([_]?anyerror{ error.TelegramRefused, error.ConnectionClosed, null, error.TelegramRefused, null }, [_][]const u8{ "it answers with an error.", "it can't be reached.", "it asked to wait.", "it answers with an error.", "" }, 0..) |e, why, i| {
@@ -63793,7 +63793,7 @@ fn sentAgainInVain(pressed: bool) !void {
         }
         const notes = try deskNotes(&f, "main");
         const state = deskCall(&f, .GET, "state", "", "").body;
-        try t.expectEqualStrings(if (why.len == 0) "you: M1\nharness: The tide is out.\n" else try std.fmt.allocPrint(a, "you: M1\nharness: The tide is out. [{s}]\n", .{says}), notes);
+        try t.expectEqualStrings(if (why.len == 0) "you: M1\nharness: The tide is out.\n" else try std.fmt.allocPrint(a, "you: M1\nharness: The tide is out. [{s}; harness sends it again at HH:MM.]\n", .{says[0 .. says.len - 1]}), notes);
         if (why.len == 0) try expectHas(state, "\"items\":[]");
     }
     try t.expectEqual(1, f.rec.count("The tide is out."));
@@ -64049,7 +64049,7 @@ test "an_answer_telegram_did_not_take_stands_on_the_desk_and_says_so" {
     try t.expectEqualStrings("you: /inbox\nharness: Nothing is waiting for you. [The answer was not delivered to Telegram.]\n", try deskNotes(&f, "main"));
     // a turn's is
     for ([_][]const u8{ "M1", "M2", "M3" }) |m| f.core.chatTurn(m);
-    const yet = "[The answer is not delivered to Telegram yet.]\n";
+    const yet = "[The answer is not delivered to Telegram yet; harness sends it again at HH:MM.]\n";
     const lost = "[The answer was not delivered to Telegram.]\n";
     const before = "harness: Nothing is waiting for you. " ++ lost;
     try expectHas(try deskNotes(&f, "main"), before ++ "harness: One. " ++ yet ++ "harness: Two. " ++ yet ++ "harness: Three. " ++ yet);
@@ -64059,7 +64059,7 @@ test "an_answer_telegram_did_not_take_stands_on_the_desk_and_says_so" {
     f.core.resendItem(1);
     try t.expectEqual(1, std.mem.count(u8, try deskNotes(&f, "main"), "harness: One. " ++ yet));
     try t.expectEqual(Core.Took.failed, f.core.answerItem(1, "again", null, .bar));
-    try t.expectEqual(1, std.mem.count(u8, try deskNotes(&f, "main"), "harness: One. [Still not delivered to Telegram: it answers with an error.]\n"));
+    try t.expectEqual(1, std.mem.count(u8, try deskNotes(&f, "main"), "harness: One. [Still not delivered to Telegram: it answers with an error; harness sends it again at HH:MM.]\n"));
     try t.expectEqual(1, std.mem.count(u8, try deskNotes(&f, "main"), "harness: One."));
     // got through: no note, and it stands once; dropped: it says so at once
     f.rec.setFail(null);
@@ -64809,7 +64809,7 @@ test "what_is_withheld_of_an_answer_is_in_no_rest_of_a_kept_post_either" {
     try f.rec.waitFor("You, on the desk: /answer 1 (withheld)");
     try f.rec.waitFor("Item 1: answered in words");
     f.rec.setArrive(1);
-    _ = try waitNotes(&f, "main", "[Only the first part is delivered to Telegram yet.]");
+    _ = try waitNotes(&f, "main", "[Only the first part is delivered to Telegram yet; harness sends the rest again at HH:MM.]");
     waitIdle(f.core);
     // the agent has it
     try expectHas(try f.e.request(2), "wordsA of mine");
