@@ -118,7 +118,8 @@ name may have spaces: `/restore my notes 3`). Only whole folders go back:
 asked for a file or a folder inside one that keeps the snapshots, the three
 commands say which folder that is ("notes/one has no snapshots of its own.
 It is in notes, which keeps them, and only the whole folder goes back:
-/restore notes 121."). `/restore` is refused while a run is going, it takes a
+/restore notes 121."); a path that is neither there nor in a snapshot is told
+so ("There is no notse in the workspace, and no snapshot has it."). `/restore` is refused while a run is going, it takes a
 snapshot first, writes back each file that differs (whole beside its
 place, then moved into it, on Windows in place; never
 through a symbolic link, with the permission bits it had then), deletes files the snapshot doesn't have (those

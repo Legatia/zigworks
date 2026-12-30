@@ -672,6 +672,24 @@ pub const Store = struct {
         return out.items;
     }
 
+    /// The snapshots of `name`, oldest first, that have a file at `rel` in
+    /// its folder, or files in a folder of that path.
+    pub fn having(s: *Store, arena: std.mem.Allocator, name: []const u8, rel: []const u8) ![]const u64 {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const fdir = try s.folderDir(arena, name);
+        var out: std.ArrayList(u64) = .empty;
+        for (try s.ids(arena, fdir)) |id| {
+            // (a damaged one is passed over: it has nothing to give back)
+            const snap = s.load(arena, fdir, id) catch |e| if (e == error.OutOfMemory) return error.OutOfMemory else continue;
+            const has = for (snap.files) |x| {
+                if (std.mem.startsWith(u8, x.path, rel) and (x.path.len == rel.len or x.path[rel.len] == '/')) break true;
+            } else false;
+            if (has) try out.append(arena, id);
+        }
+        return out.items;
+    }
+
     /// Takes back run `rid`'s changes file by file, from its "before" and
     /// "after" snapshot of each folder (a helper's "before" names the run
     /// as its `parent`). A file now as the run left it gets its old
