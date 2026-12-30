@@ -4781,6 +4781,21 @@ test "a_file_put_back_keeps_the_group_the_attributes_and_the_access_list_of_the_
         const r = try std.process.run(a, t.io, .{ .argv = &.{ "/bin/chmod", "+a", "everyone allow read,file_inherit", f.src } });
         try t.expect(r.term == .exited and r.term.exited == 0);
     }
+    if (builtin.os.tag == .linux) {
+        var dir = try f.tmp.dir.openDir(t.io, "src", .{ .iterate = true });
+        defer dir.close(t.io);
+        // version 2, then tag, bits and id of each entry: a user (12345)
+        // may read
+        const list = "\x02\x00\x00\x00" ++ "\x01\x00\x07\x00\xff\xff\xff\xff" ++ "\x02\x00\x04\x00\x39\x30\x00\x00" ++
+            "\x04\x00\x04\x00\xff\xff\xff\xff" ++ "\x10\x00\x04\x00\xff\xff\xff\xff" ++ "\x20\x00\x00\x00\xff\xff\xff\xff";
+        // (a file system without them has nothing to hand down)
+        if (fileattrs.set(.{ .handle = dir.handle, .flags = .{ .nonblocking = false } }, "system.posix_acl_default", list)) {
+            try f.put("new.md", "");
+            var new = try f.tmp.dir.openFile(t.io, "src/new.md", .{});
+            defer new.close(t.io);
+            try t.expect(try fileattrs.hasList(a, new));
+        } else |_| {}
+    }
     for ([_]bool{ true, false }) |undo| {
         try f.put("a.md", "2");
         if (undo) {
@@ -4961,6 +4976,7 @@ test "a_file_written_in_place_that_breaks_off_is_as_it_was_or_known_for_harness_
     _ = try runSnap(&f, .before, 41, 0);
     try f.put("d/a.md", "the run's");
     _ = try runSnap(&f, .after, 41, 0);
+    const bits = try modeOf(&f, "d/a.md");
     // the folder takes no new file, and is not harness's to open up
     try setMode(&f, "d", 0o555);
     defer setMode(&f, "d", 0o755) catch {};
@@ -4975,7 +4991,7 @@ test "a_file_written_in_place_that_breaks_off_is_as_it_was_or_known_for_harness_
     try t.expectEqualStrings("the run's", try f.get("d/a.md"));
     // (as it was, so nothing is noted of it)
     try t.expect(f.gone(try std.fmt.allocPrint(a, "store/folders/{s}/begun", .{&folderKey("src")})));
-    try t.expectEqual(0o644, (try modeOf(&f, "d/a.md")) | 0o044);
+    try t.expectEqual(bits, try modeOf(&f, "d/a.md"));
     // that fails too: a part of it stands there, the answer says so, and
     // there is a way back
     FullAtFirst.fails = 2;
@@ -5248,9 +5264,7 @@ test "a_file_that_has_another_name_outside_is_never_written_in_place" {
     _ = try runSnap(&f, .after, 41, 0);
     // the file has a second name, in a folder outside
     try f.tmp.dir.createDirPath(t.io, "outside");
-    const inside = try std.posix.toPosixPath(try std.fs.path.join(a, &.{ f.src, "d", "a.md" }));
-    const also = try std.posix.toPosixPath(try std.fs.path.join(a, &.{ f.root, "outside", "also" }));
-    try t.expectEqual(@as(c_int, 0), std.c.link(&inside, &also));
+    try Io.Dir.hardLink(f.tmp.dir, "src/d/a.md", f.tmp.dir, "outside/also", t.io, .{});
     // the folder takes no new file, and is not harness's to open up: the
     // one way left would write through to the other name
     try setMode(&f, "d", 0o555);
