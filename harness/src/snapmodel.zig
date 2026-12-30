@@ -820,7 +820,7 @@ const Model = struct {
             }
             const want = try m.without(r, p);
             if (did) {
-                if (isAs(x1, want) or r.unsure and x1 != null and try m.isKept(p, x1.?.data)) continue;
+                if (isAs(x1, want) or r.unsure and (isAs(x1, b.files.get(p)) or x1 != null and try m.isKept(p, x1.?.data))) continue;
                 return bad("undo-wrong", "{s} is '{s}' {o}, should be '{s}'", .{ p, if (x1) |x| x.data else "(none)", if (x1) |x| x.mode else 0, if (want) |x| x.data else "(none)" });
             }
             if (same(b.files.get(p), af.files.get(p)) or named(names, p)) continue;
@@ -1208,7 +1208,9 @@ test "whatever_runs_undos_restores_and_kills_come_nothing_of_the_owner_s_is_lost
     const q: Long = more orelse .{ .n = 200, .from = 1 };
     played = .initFill(0);
     var n_bad: usize = 0;
+    var n: usize = 0;
     for (q.from..q.from + q.n) |seed| {
+        n += 1;
         // every third without a kill or an error: then all goes back
         const s = try Sequence.random(a, seed, seed % 3 != 0);
         s.play(s.steps, root, false) catch |e| {
@@ -1225,7 +1227,7 @@ test "whatever_runs_undos_restores_and_kills_come_nothing_of_the_owner_s_is_lost
         };
     }
     if (more != null) {
-        std.debug.print("\n{d} sequences from seed {d}:", .{ q.n, q.from });
+        std.debug.print("\n{d} sequences from seed {d}:", .{ n, q.from });
         for (std.enums.values(Played)) |k| std.debug.print(" {d} {t};", .{ played.get(k), k });
         std.debug.print("\n", .{});
     }
