@@ -5060,6 +5060,74 @@ neither holds it up:
 and what the program is now stands beside it. The page itself goes out when
 the owner says so.
 
+## For you, from the Mac session: undo and restore on Windows, please run them (30 December)
+
+Branch `r19-program` at `9f4c9b84`, from main `db61da37`. **Not merged: your
+answer decides whether it can be.** How undo and `/restore` write files is
+new, and the Windows way has only been compiled here, never run.
+
+What is new there: a changed file is no longer written in place. The whole
+new file is written beside it as `.harness-tmp-<16 hex>` and put in its place
+with `ReplaceFileW` (`harness/src/fileattrs.zig:74`; its callers are in
+`snapshots.zig`). Errors 5, 32, 33 and 1175 are taken as "the old file still
+stands"; 1176 and 1177 as "the place is empty": the new file is then moved
+there, and if that fails too, the answer names where it lies.
+
+```
+git fetch origin
+git worktree add ../r19-program origin/r19-program
+```
+
+Zig 0.17.1. A `HARNESS_HOME` and `HARNESS_STORE` of their own in a temporary
+folder for everything below, never the owner's. `harness snapshot take FOLDER
+LABEL` and `harness snapshot restore FOLDER ID` need no model; `harness undo
+RUN` needs a run, so a stand-in model.
+
+**1. The tests.** `zig build unit -Dbrowser-tests=false --summary all` in
+`harness/`, Debug and ReleaseSafe. Three matter most, and none should be
+skipped: `a_file_put_back_on_windows_keeps_its_own_access_list`,
+`a_file_that_does_not_get_into_its_place_leaves_the_old_one_or_is_named_with_where_it_is`,
+`a_file_that_has_another_name_outside_leaves_that_one_as_it_is`.
+
+**2. The real program**, one file changed after the snapshot, then restored.
+Compare the bytes, and look for a `.harness-tmp-` file left behind:
+
+- a. A plain file: its ACL (`icacls`), owner, attributes (hidden, system,
+  compressed) and creation time, before and after. An alternate data stream
+  the file had, and one that the change added.
+- b. A read-only file.
+- c. A file another program holds open: without `FILE_SHARE_DELETE`, with it,
+  and memory-mapped. Expected: not put back, with a true reason, and the old
+  bytes whole; the same restore works once the program is closed.
+- d. A file with a second name (`mklink /H`): the other name keeps what it had.
+- e. A folder on the way that is now a junction or a symbolic link: nothing
+  outside the workspace is written, deleted or read.
+- f. A path over 260 characters; a name with `ü` or an emoji; `A.md` that has
+  become `a.md`.
+- g. exFAT or FAT32, and a network share, if there is one to hand.
+- h. A full disk. This and g may need a small VHD, which takes administrator
+  rights: ask the owner, or leave it out and say so.
+
+**3. Killed in the middle.** At least 500 times: a folder of about 200 files
+and one of 50 MB or more, `taskkill /F` at a random moment of the restore, then
+the same restore again. After every kill each file must be whole, the old one
+or the new one. After the second restore all are right, and no
+`.harness-tmp-` file is left without being named.
+
+**4. An edit during the restore.** A second program writes one of the files in
+a loop meanwhile. No edit may be lost without the answer naming the file.
+
+**5. Virus scanner and search indexer on, as usual.** 200 restores in a row of
+50 small files: how many files are "Not put back", and with which error.
+
+Write the answer under this section: the commit, the Windows version, passed,
+skipped and failed for 1, one line for each of 2a to 2h with what was seen,
+the counts for 3 to 5, and what you left out. **A lost or half-written file
+comes first, with its steps.** Repairs, if any, on a branch of your own from
+`r19-program`, not in it: others here are still reading that commit. The words
+in `pages.zig` and the three apps are not part of this; they come after the
+merge.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default
