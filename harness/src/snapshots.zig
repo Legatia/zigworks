@@ -1000,6 +1000,8 @@ pub const Store = struct {
                         if (std.mem.eql(u8, y.path, shown)) break true;
                     } else false;
                     if (!known) try links.append(arena, .{ .path = shown, .file = x.file });
+                    // (a database stays as it is for its side file's link)
+                    if (x.file and !std.mem.eql(u8, x.path, key)) try keptAdd(arena, &kept, try shownPath(arena, base, key), try std.fmt.allocPrint(arena, "its {s} is a link now", .{std.fs.path.basenamePosix(x.path)}));
                 } else try left.append(arena, try shownPath(arena, base, key));
                 continue;
             }
@@ -5694,6 +5696,29 @@ test "a_link_the_run_put_in_a_file_s_place_is_not_changed_since" {
     const more = (try f.store.undo(a, 41, f.root, null)).folders[0];
     try expectNames(&.{"src/e"}, more.undone);
     try t.expectEqual(1, more.links.len);
+}
+
+test "a_database_that_stays_for_its_side_file_s_link_is_named_too" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("old.db", "the old rows");
+    try f.put("app.db", "the rows");
+    try f.put("app.db-wal", "more rows");
+    _ = try runSnap(&f, .before, 41, 0);
+    try Io.Dir.rename(f.tmp.dir, "src/app.db", f.tmp.dir, "src/old.db", t.io);
+    try f.tmp.dir.deleteFile(t.io, "src/app.db-wal");
+    try f.tmp.dir.symLink(t.io, "old.db", "src/app.db-wal", .{});
+    _ = try runSnap(&f, .after, 41, 0);
+    const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/old.db"}, u.undone);
+    try t.expectEqualStrings("src/app.db-wal", u.links[0].path);
+    // its rows are nowhere in the folder now
+    try t.expectEqual(1, u.kept.len);
+    try t.expectEqualStrings("src/app.db", u.kept[0].path);
+    try t.expectEqualStrings("its app.db-wal is a link now", u.kept[0].why);
 }
 
 test "a_run_whose_after_was_refused_says_why_it_can_t_be_undone" {

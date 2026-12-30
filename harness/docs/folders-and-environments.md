@@ -237,7 +237,9 @@ A database of which it had left a part out stays whole, with its `-wal`,
 `-shm` and `-journal` files ("its app.db-wal is not in the snapshot taken
 before the run"). A link the run put in a file's place is named
 with the way back: "notes/e is a link now; not undone. /restore notes 8 puts
-the whole folder back as it was before the run.", and what goes back with it.
+the whole folder back as it was before the run.", and what goes back with it;
+where it is a database's `-wal`, the database stays too and is named ("its
+app.db-wal is a link now").
 Only files in the workspace are covered:
 databases reached through an MCP server or over the network keep what the
 run did to them.
