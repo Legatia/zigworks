@@ -31462,7 +31462,7 @@ test "the_log_says_how_many_files_of_a_message_arrived" {
     const sends = try sendLines(&f);
     // (these fields, in this form, are what test-app-pages.mjs gives the Log app)
     try expectHas(sends[0], "\"text\":\"Here are the quotes.\",\"after\":null,\"files\":\"a.pdf, b.pdf, c.pdf\",\"files_sent\":1,\"files_total\":3,\"buttons\":null,\"final\":false,\"implicit\":false,\"delivered\":false,");
-    try expectHas(sends[0], "\"parts\":1,\"rest\":null,\"why\":\"b.pdf was not delivered (TelegramRefused)\"");
+    try expectHas(sends[0], "\"parts\":1,\"rest\":null,\"why\":\"b.pdf was not delivered (it answers with an error)\"");
     try expectHas(sends[1], "\"files\":\"b.pdf\",\"files_sent\":0,\"files_total\":1,");
     // one that arrived whole needs no count
     try expectHas(sends[2], "\"files\":\"c.pdf\",\"files_sent\":null,\"files_total\":null,");
@@ -52675,7 +52675,7 @@ test "old_meds_become_medicine_workflows_once" {
     runWorkflows(&h);
     try waitNotice(&h, moved_line);
     try expectHas(fileText(&h, h.core.notices.path), "\"by\":\"harness:meds\"");
-    try expectHas(try logText(&h), "\"event\":\"not delivered\",\"by\":\"harness:meds\",\"run\":\"meds\",\"why\":\"ConnectionClosed\"");
+    try expectHas(try logText(&h), "\"event\":\"not delivered\",\"by\":\"harness:meds\",\"run\":\"meds\",\"why\":\"it can't be reached\"");
     try t.expectEqual(0, h.rec.count(moved_line));
     h.rec.setFail(null);
     h.core.fixed_now = medAt(8 * 60) + 6 * 60;
@@ -54151,7 +54151,7 @@ test "butler_evening_moves_into_triggers_ini_once" {
     runWorkflows(&r);
     try waitNotice(&r, not_moved);
     try expectHas(fileText(&r, r.core.notices.path), "\"by\":\"harness:evening\"");
-    try expectHas(try logText(&r), "\"event\":\"not delivered\",\"by\":\"harness:evening\",\"run\":\"evening\",\"why\":\"ConnectionClosed\"");
+    try expectHas(try logText(&r), "\"event\":\"not delivered\",\"by\":\"harness:evening\",\"run\":\"evening\",\"why\":\"it can't be reached\"");
     try t.expect(exists(try std.fs.path.join(a, &.{ r.core.paths.state, "evening-moved" })));
     try t.expectEqual(0, r.rec.count(not_moved));
     r.rec.setFail(null);
@@ -68113,7 +68113,7 @@ test "old_open_errands_are_said_once" {
     waitIdle(h.core);
     try waitNotice(&h, "\"by\":\"harness:errands\"");
     try expectHas(fileText(&h, h.core.notices.path), "find a plumber");
-    try expectHas(try logText(&h), "\"event\":\"not delivered\",\"by\":\"harness:errands\",\"run\":\"errands\",\"why\":\"ConnectionClosed\"");
+    try expectHas(try logText(&h), "\"event\":\"not delivered\",\"by\":\"harness:errands\",\"run\":\"errands\",\"why\":\"it can't be reached\"");
     try t.expectEqual(0, h.rec.count("was open"));
     h.rec.setFail(null);
     h.core.fixed_now = util.nowSeconds(t.io) + 6 * 60;
