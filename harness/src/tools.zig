@@ -50,6 +50,9 @@ pub const Env = struct {
     /// workspace down to where it starts (host commands only).
     vars: []const util.Var = &.{},
     stop: *std.atomic.Value(bool),
+    /// Harness itself is stopping (its own end, a signal): what `stop`
+    /// ends then, the owner did not stop. Null: never (a tool run by hand).
+    ending: ?*const std.atomic.Value(bool) = null,
     /// Chrome or Chromium for `browse`; empty: none found.
     browser: []const u8 = "",
     browser_seconds: u32 = 30,
@@ -211,11 +214,26 @@ pub fn runEdit(env: Env, arena: std.mem.Allocator, input_json: []const u8) !Outp
     return finish(env, arena, edit(env, arena, input_json));
 }
 
+/// What a tool that was stopped answers, and what the log has of it: who
+/// stopped it. Never the owner when it was harness's own stopping.
+pub const stopped_by_owner = "stopped by the owner";
+pub const stopped_by_harness = "harness stopped";
+
+/// Who stopped what `env.stop` ended.
+pub fn stoppedBy(env: Env) []const u8 {
+    return whoStopped(env.ending);
+}
+
+fn whoStopped(ending: ?*const std.atomic.Value(bool)) []const u8 {
+    const e = ending orelse return stopped_by_owner;
+    return if (e.load(.acquire)) stopped_by_harness else stopped_by_owner;
+}
+
 /// A tool's output, or its error, in words, with the stored secrets masked.
 fn finish(env: Env, arena: std.mem.Allocator, got: anyerror!Output) !Output {
     const raw = got catch |e| Output{ .text = switch (e) {
         error.TimeUp => "not finished: the turn's time is up",
-        error.Stopped => "stopped by the owner",
+        error.Stopped => stoppedBy(env),
         else => try std.fmt.allocPrint(arena, "failed: {s}", .{@errorName(e)}),
     }, .is_error = true };
     var s = try scrub.Scrubber.init(arena, env.secrets);
@@ -453,6 +471,8 @@ const Watch = struct {
     /// Windows: the command's job (what it started is in it).
     job: *const proc.Job,
     stop: *std.atomic.Value(bool),
+    /// (`Env.ending`)
+    ending: ?*const std.atomic.Value(bool) = null,
     deadline_ns: i128,
     done: std.atomic.Value(bool) = .init(false),
     reason: ?[]const u8 = null,
@@ -461,7 +481,7 @@ const Watch = struct {
         while (!w.done.load(.acquire)) {
             const now = Io.Clock.awake.now(w.io).nanoseconds;
             if (w.stop.load(.acquire)) {
-                w.reason = "stopped by the owner";
+                w.reason = whoStopped(w.ending);
                 break;
             }
             if (now >= w.deadline_ns) {
@@ -566,6 +586,7 @@ pub fn runChildEnding(env: Env, arena: std.mem.Allocator, child: *std.process.Ch
         .id = child.id.?,
         .job = job,
         .stop = env.stop,
+        .ending = env.ending,
         .deadline_ns = Io.Clock.awake.now(env.io).nanoseconds + @as(i128, env.shell_seconds) * std.time.ns_per_s,
     };
     const th_watch = try std.Thread.spawn(.{}, Watch.run, .{&watch});
@@ -1477,7 +1498,11 @@ const Ran = struct {
         return std.mem.eql(u8, r.ended, "exit code 0");
     }
     fn stopped(r: Ran) bool {
-        return std.mem.eql(u8, r.ended, "[stopped by the owner]");
+        return std.mem.eql(u8, r.ended, "[" ++ stopped_by_owner ++ "]") or std.mem.eql(u8, r.ended, "[" ++ stopped_by_harness ++ "]");
+    }
+    /// Who stopped it, as it ended.
+    fn stoppedBy(r: Ran) []const u8 {
+        return if (std.mem.eql(u8, r.ended, "[" ++ stopped_by_harness ++ "]")) stopped_by_harness else stopped_by_owner;
     }
     fn timeUp(r: Ran) bool {
         return std.mem.eql(u8, r.ended, "[time limit reached]");
@@ -1566,7 +1591,7 @@ fn transcript(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Conf
     };
 
     // that one, with what is left of the call's time
-    if (env.stop.load(.acquire)) return .{ .text = "stopped by the owner", .is_error = true };
+    if (env.stop.load(.acquire)) return .{ .text = stoppedBy(env), .is_error = true };
     const used = @divFloor(Io.Clock.awake.now(env.io).nanoseconds - t0, std.time.ns_per_s);
     if (used >= m.seconds) return .{ .text = try std.fmt.allocPrint(arena, "not finished after {d} s ([media] seconds)", .{m.seconds}), .is_error = true };
     var rest = env;
@@ -1637,7 +1662,7 @@ fn transcript(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Conf
 /// Why a transcript's call to yt-dlp gave nothing, or null when it ended
 /// well. `seconds`: what both calls have together; `mark`: a line of ours.
 fn transcriptEnded(arena: std.mem.Allocator, ran: Ran, seconds: u32, mark: []const u8) !?Output {
-    if (ran.stopped()) return .{ .text = "stopped by the owner", .is_error = true };
+    if (ran.stopped()) return .{ .text = ran.stoppedBy(), .is_error = true };
     if (ran.timeUp() and ran.by_turn) return error.TimeUp;
     if (ran.timeUp()) return .{ .text = try std.fmt.allocPrint(arena, "not finished after {d} s ([media] seconds)", .{seconds}), .is_error = true };
     if (ran.ok()) return null;
@@ -1870,7 +1895,7 @@ fn ytdlp(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confined,
         .not_started => |e| return .{ .text = try std.fmt.allocPrint(arena, "yt-dlp could not be started ({s}): {s}", .{ @errorName(e), m.ytdlp }), .is_error = true },
         .ran => |r| r,
     };
-    if (ran.stopped()) return .{ .text = "stopped by the owner", .is_error = true };
+    if (ran.stopped()) return .{ .text = ran.stoppedBy(), .is_error = true };
     if (ran.timeUp() and ran.by_turn) return error.TimeUp;
 
     // its lines for us, and beside them what it said
@@ -2008,7 +2033,7 @@ fn gallery(env: Env, arena: std.mem.Allocator, url: []const u8, cf: gate.Confine
         .not_started => |e| return .{ .text = try std.fmt.allocPrint(arena, "gallery-dl could not be started ({s}): {s}", .{ @errorName(e), m.gallerydl }), .is_error = true },
         .ran => |r| r,
     };
-    if (ran.stopped()) return .{ .text = "stopped by the owner", .is_error = true };
+    if (ran.stopped()) return .{ .text = ran.stoppedBy(), .is_error = true };
     if (ran.timeUp() and ran.by_turn) return error.TimeUp;
 
     // what it finished, in its folder or in folders it made below it: a
@@ -2234,6 +2259,28 @@ test "shell_is_killed_on_stop_with_children" {
     try t.expect(took_ms < 2300);
     try t.expect(o.is_error);
     try t.expect(std.mem.indexOf(u8, o.text, "stopped by the owner") != null);
+}
+
+test "a_command_that_harness_s_own_stopping_ended_was_not_stopped_by_the_owner" {
+    if (is_windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    var ending: std.atomic.Value(bool) = .init(true);
+    f.env.ending = &ending;
+    const th = try std.Thread.spawn(.{}, stopLater, .{&f.stop});
+    defer th.join();
+    const o = try f.call(.shell, "{\"command\":\"sleep 30\"}");
+    try t.expect(o.is_error);
+    try t.expect(std.mem.indexOf(u8, o.text, "[harness stopped]") != null);
+    try t.expect(std.mem.indexOf(u8, o.text, "owner") == null);
+    // a call that comes after the stop, the same; and the owner's stop while
+    // harness goes on is the owner's
+    try t.expectEqualStrings("harness stopped", stoppedBy(f.env));
+    ending.store(false, .release);
+    try t.expectEqualStrings("stopped by the owner", stoppedBy(f.env));
+    f.env.ending = null;
+    try t.expectEqualStrings("stopped by the owner", stoppedBy(f.env));
 }
 
 test "a_command_is_noted_while_it_goes" {

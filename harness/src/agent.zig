@@ -3930,6 +3930,10 @@ pub fn limitText(a: std.mem.Allocator, l: Limit, n: i64) ![]const u8 {
     };
 }
 
+/// How the log's last line of a run says that harness's own stopping ended
+/// it (`ended_by`; "Stopped." is the owner's stop).
+pub const harness_stopped_end = "Stopped: harness stopped.";
+
 /// Why a turn ended at a limit, as the log has it (`ended_by`).
 pub fn limitWhy(l: Limit) []const u8 {
     return switch (l) {
@@ -4877,7 +4881,10 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     conv.save(r.io, if (r.masks) |m| try m.snapshot(a) else r.env.secrets) catch |e|
         try r.logRun(.turn, false, .{ .event = "context not saved", .why = @errorName(e) });
     const at_time = if (result.limit) |l| l == .time else false;
-    try r.logRun(.turn, r.isPrivate(), .{ .answer = result.text, .cut = if (result.cut) @as(?bool, true) else null, .steps = result.steps, .ended_by = result.ended_by, .limit_s = if (at_time) @as(?u32, r.limits.turn_seconds) else null, .dropped_turns = dropped });
+    // (a run that harness's own stopping ended was not stopped by the owner:
+    // the log says which, as the desk does at the next start)
+    const by_harness = result.stopped and std.mem.eql(u8, tools.stoppedBy(r.env), tools.stopped_by_harness);
+    try r.logRun(.turn, r.isPrivate(), .{ .answer = if (by_harness and std.mem.eql(u8, result.text, "Stopped.")) harness_stopped_end else result.text, .cut = if (result.cut) @as(?bool, true) else null, .steps = result.steps, .ended_by = if (by_harness) harness_stopped_end else result.ended_by, .limit_s = if (at_time) @as(?u32, r.limits.turn_seconds) else null, .dropped_turns = dropped });
     return result;
 }
 
@@ -5707,7 +5714,7 @@ fn callTool(r: *Run, a: std.mem.Allocator, name: []const u8, input_json: []const
 }
 
 fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []const u8) !tools.Output {
-    if (r.env.stop.load(.acquire)) return .{ .text = "stopped by the owner", .is_error = true };
+    if (r.env.stop.load(.acquire)) return .{ .text = tools.stoppedBy(r.env), .is_error = true };
     // a look at the tools' list, where it is offered: nothing to gate
     if (std.mem.eql(u8, name, find_tools_name)) {
         if (!try findsTools(r, a)) return refuseUnknown(r, name, raw_input, "no such tool");
@@ -6535,7 +6542,7 @@ fn runElsewhere(r: *Run, a: std.mem.Allocator, tenv: tools.Env, e: *const enviro
     const edir = try std.fs.path.join(a, &.{ r.envs.root, e.name });
     const place = try std.fmt.allocPrint(a, "env:{s}", .{e.name});
     if (r.pool) |pool| if (!pool.takeUntil(r.io, place, e.parallel, r.env.stop, r.deadline_s))
-        return .{ .text = if (r.env.stop.load(.acquire)) "stopped by the owner" else try std.fmt.allocPrint(a, "not run: {s} runs {d} commands at once, and none ended before the turn's end", .{ e.name, e.parallel }), .is_error = true };
+        return .{ .text = if (r.env.stop.load(.acquire)) tools.stoppedBy(r.env) else try std.fmt.allocPrint(a, "not run: {s} runs {d} commands at once, and none ended before the turn's end", .{ e.name, e.parallel }), .is_error = true };
     defer if (r.pool) |pool| pool.give(r.io, place);
     if (e.kind == .remote)
         return remote.run(tenv, a, .{ .env = e, .command = command, .dir = edir, .path_var = tenv.path_var, .system_vars = tenv.system_vars });
@@ -6696,7 +6703,7 @@ fn ownRun(r: *Run, a: std.mem.Allocator, files: []const owntools.File, command: 
     }
     const place = "own-tools";
     if (r.pool) |pool| if (!pool.takeUntil(r.io, place, own_parallel, r.env.stop, r.deadline_s))
-        return .{ .text = if (r.env.stop.load(.acquire)) "stopped by the owner" else try std.fmt.allocPrint(a, "not run: {d} of your own tools run at once, and none ended before the turn's end", .{own_parallel}), .is_error = true };
+        return .{ .text = if (r.env.stop.load(.acquire)) tools.stoppedBy(r.env) else try std.fmt.allocPrint(a, "not run: {d} of your own tools run at once, and none ended before the turn's end", .{own_parallel}), .is_error = true };
     defer if (r.pool) |pool| pool.give(r.io, place);
     return owntools.runBoxed(tenv, a, .{
         .runs = r.own.runs,
@@ -7325,7 +7332,7 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
                 tools.Output{ .text = try std.fmt.allocPrint(a, "chose: {s}", .{got.text}) },
             .timeout => .{ .text = "no answer in time", .is_error = true },
             .unsent => .{ .text = "the question could not be sent to the owner", .is_error = true },
-            .withdrawn => .{ .text = if (r.env.stop.load(.acquire)) "stopped by the owner" else "no one is left to answer", .is_error = true },
+            .withdrawn => .{ .text = if (r.env.stop.load(.acquire)) tools.stoppedBy(r.env) else "no one is left to answer", .is_error = true },
             .full => .{ .text = if (got.text.len > 0) got.text else "no place in the inbox until the turn's end", .is_error = true },
             .once, .day, .always, .deny => .{ .text = "not an answer to this question", .is_error = true },
             .deferred => .{ .text = "no answer now", .is_error = true },
@@ -7714,7 +7721,7 @@ fn redirectAllowDownload(ctx: *anyopaque, a: std.mem.Allocator, url: []const u8,
 
 fn redirectAllowAs(r: *Run, a: std.mem.Allocator, tool: gate.Tool, url: []const u8, known_host: bool) ?[]const u8 {
     const name = @tagName(tool);
-    if (r.env.stop.load(.acquire)) return "stopped by the owner";
+    if (r.env.stop.load(.acquire)) return tools.stoppedBy(r.env);
     if (!known_host) {
         // where it leads is the page's word, not the owner's: decided as
         // after outside text
@@ -8099,7 +8106,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
             .timeout => why = try ownerSaid(a, "no answer from the owner in time", "", got.item),
             .unsent => why = try ownerSaid(a, "the question could not be sent to the owner", "", got.item),
             // a client's run stops when it hangs up, too: the flag is the same
-            .withdrawn => why = try ownerSaid(a, if (!r.env.stop.load(.acquire)) "withdrawn: no one is left to answer" else if (std.mem.startsWith(u8, r.who.by, "client:")) "stopped (its client hung up, or /stop)" else "stopped by the owner", "", got.item),
+            .withdrawn => why = try ownerSaid(a, if (!r.env.stop.load(.acquire)) "withdrawn: no one is left to answer" else if (std.mem.startsWith(u8, r.who.by, "client:")) "stopped (its client hung up, or /stop)" else tools.stoppedBy(r.env), "", got.item),
             .full => why = if (got.text.len > 0) got.text else "no place in the inbox until the turn's end",
             .answered => why = try ownerSaid(a, "not an answer to this question", "", got.item),
             .deferred => {
@@ -8782,7 +8789,7 @@ fn skipRefused(r: *Run, a: std.mem.Allocator, name: []const u8, arg: []const u8,
 
 fn webAllow(ctx: *anyopaque, a: std.mem.Allocator, tool: gate.Tool, arg: []const u8) ?[]const u8 {
     const r: *Run = @ptrCast(@alignCast(ctx));
-    if (r.env.stop.load(.acquire)) return "stopped by the owner";
+    if (r.env.stop.load(.acquire)) return tools.stoppedBy(r.env);
     const refused = decideAndAsk(r, a, tool, @tagName(tool), arg, "", r.now()) catch return "the gate could not decide";
     // a host the browser may use: its pages are outside text
     if (refused == null and tool == .web) r.mark(outside_mod.named(a, "web", arg) catch return null);

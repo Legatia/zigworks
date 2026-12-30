@@ -314,9 +314,14 @@
     return m ? "Private, " + m[1] + TIE + "bytes" : String(v);
   }
 
+  // How a run that harness's own stopping ended says so in its last line
+  // (`harness_stopped_end` in agent.zig): "Stopped." is the owner's stop.
+  var HARNESS_STOPPED = "Stopped: harness stopped.";
+
   // how a run ended is "answered", or the sentence that says why it did not
+  // (a stop is none, the owner's or harness's own)
   function endedBadly(end) {
-    return !!end && end !== "answered" && end !== "Stopped.";
+    return !!end && end !== "answered" && end !== "Stopped." && end !== HARNESS_STOPPED;
   }
 
   // The line harness writes at its next start for a run it was killed in, and
@@ -726,7 +731,7 @@
         if (l[k] != null && l[k] !== "") add(k === "tool" || k === "text" ? text(l[k]) : k + ": " + text(l[k]), k === "why" || k === "text");
       });
       // a run's last line: its answer, or why it ended without one
-      if (l.ended_by) add("ended: " + text(l.ended_by), true);
+      if (l.ended_by) add("ended: " + (l.ended_by === HARNESS_STOPPED ? "harness stopped." : text(l.ended_by)), true);
       else if (l.answer != null) add("answered" + (l.answer === "" ? "" : ": " + text(l.answer)), true);
       if (l.cut) add("cut at the model's output limit", false);
       if (l.steps != null) add(l.steps + TIE + (l.steps === 1 ? "step" : "steps"), false);

@@ -10300,6 +10300,7 @@ pub const Core = struct {
                 .home = c.home_var,
                 .system_vars = c.system_vars,
                 .stop = flag,
+                .ending = &c.quitting,
                 .browser = c.browser,
                 .browser_seconds = c.cfg.browser.seconds,
                 .media = c.media,
@@ -14954,7 +14955,7 @@ pub const Core = struct {
         fn hop(ctx: *anyopaque, a: std.mem.Allocator, url: []const u8, known_host: bool) ?[]const u8 {
             const l: *ListedReads = @ptrCast(@alignCast(ctx));
             const r = l.run;
-            if (r.env.stop.load(.acquire)) return "stopped by the owner";
+            if (r.env.stop.load(.acquire)) return tools.stoppedBy(r.env);
             const d = blk: {
                 r.lock.lockUncancelable(r.io);
                 defer r.lock.unlock(r.io);
@@ -15608,7 +15609,7 @@ pub const Core = struct {
         };
         var why: ?[]const u8 = null;
         if (res.stopped) {
-            why = "stopped by the owner";
+            why = tools.stoppedBy(run.env);
             if (!res.replied and c.stoppedSays(&run)) c.triggerMessage(&run, tr, try std.fmt.allocPrint(a, "[{s}] Stopped.", .{tr.name}));
         } else if (!res.replied) {
             if (res.ended_by) |ended| {
@@ -26215,7 +26216,8 @@ pub const Core = struct {
         /// said there why it ended, or the owner or harness stopped it.
         fn end(u: *Unanswered, v: std.json.Value) void {
             const i = u.mainOf(v) orelse {
-                const cut = u.ending and std.mem.eql(u8, jv.str(jv.get(v, "ended_by")) orelse "", "Stopped.");
+                const by = jv.str(jv.get(v, "ended_by")) orelse "";
+                const cut = std.mem.eql(u8, by, agent.harness_stopped_end) or (u.ending and std.mem.eql(u8, by, "Stopped."));
                 if (!cut) u.routineOver(num(v, "rid"));
                 return;
             };
@@ -26228,6 +26230,8 @@ pub const Core = struct {
                 return;
             };
             const why = jv.str(ended) orelse "Stopped.";
+            // harness's own stop: said at the next start (`stopped`)
+            if (std.mem.eql(u8, why, agent.harness_stopped_end)) return;
             if (std.mem.eql(u8, why, "Stopped.")) {
                 if (!u.ending) u.answered(i, std.fmt.allocPrint(u.a, "{s}{s}", .{ why, u.left(num(v, "rid")) }) catch why);
                 return;
@@ -61523,6 +61527,14 @@ test "desk_alone_a_stopped_run_says_what_it_changed_and_so_does_the_restart" {
     try t.expect(two != one);
     const after = try std.fmt.allocPrint(a, "you: M1\nharness: Stopped." ++ changed ++ " /undo {d}\nyou: M2\nharness: Stopped.\nyou: M3\nharness: Not answered: harness stopped." ++ changed ++ " /undo {d}\n", .{ one, two });
     try t.expectEqualStrings(after, try deskSays(&f, "main"));
+    // the log says who stopped each: the owner the first two, harness the third
+    const lt = try logText(&f);
+    try t.expectEqual(2, std.mem.count(u8, lt, "\"ended_by\":\"Stopped.\""));
+    try t.expectEqual(1, std.mem.count(u8, lt, "\"ended_by\":\"Stopped: harness stopped.\""));
+    try expectHas(lt, try std.fmt.allocPrint(a, "\"kind\":\"turn\",\"rid\":{d},\"conversation\":\"main\",\"run\":\"chat\",\"answer\":\"Stopped: harness stopped.\"", .{two}));
+    const runs = try session.runs(a, lt);
+    try t.expectEqualStrings("Stopped.", runs[0].end);
+    try t.expectEqualStrings("Stopped: harness stopped.", runs[runs.len - 1].end);
     try reopenAlone(&f, null);
     try t.expectEqualStrings(after, try deskSays(&f, "main"));
     // those words, sent there, undo it; undone, they are gone

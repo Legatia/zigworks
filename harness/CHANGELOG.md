@@ -251,6 +251,11 @@ under `harness-vVERSION`.
   between late tries. Where nothing sends it again and it waits in the
   inbox: "The answer was not delivered to Telegram. Send again under Needs
   you sends it."
+- A run that harness's own stopping ended (`harness stop`, a logout, an
+  update) is no longer "stopped by the owner" in the Log: its row and last
+  line say "Stopped: harness stopped.", its command's output "[harness
+  stopped]", as the desk says "Not answered: harness stopped." It had the
+  same two lines as a run you stopped.
 - "Nothing more of run 41 was undone." says "more" only where some of it was
   undone before.
 - Undo says "notes/e is a link now; not undone." of a file a run put a symbolic

@@ -152,7 +152,7 @@ const Found = struct {
 /// allow rule or a grant, as nobody can be asked.
 fn feedHop(ctx: *anyopaque, arena: std.mem.Allocator, url: []const u8, known_host: bool) ?[]const u8 {
     const r: *agent.Run = @ptrCast(@alignCast(ctx));
-    if (r.env.stop.load(.acquire)) return "stopped by the owner";
+    if (r.env.stop.load(.acquire)) return tools.stoppedBy(r.env);
     const d = blk: {
         r.lock.lockUncancelable(r.io);
         defer r.lock.unlock(r.io);

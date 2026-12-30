@@ -42,7 +42,10 @@ of kind `chat`, `words not taken` (`conversation`, `text`, `via`, and `said`,
 what harness said to them; in a private conversation sizes and hashes).
 A turn's last line has its `answer`, `steps` and, where the model did not
 end it itself, `ended_by` (`limit_s`: the time limit it reached, in
-seconds). A turn that ends in an error has a last line `failed` (`why`) in
+seconds). `ended_by` says who stopped a run: "Stopped." is your `/stop`,
+"Stopped: harness stopped." harness's own stopping (`harness stop`, a
+logout, an update), and a command it ended has the output "[stopped by the
+owner]" or "[harness stopped]". A turn that ends in an error has a last line `failed` (`why`) in
 place of its answer. `harness log tail` and the Log app then show the later
 line only; the file keeps both.
 A goal's lines are of kind `task`, with its `name`: `goal run started` and

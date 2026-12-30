@@ -3794,6 +3794,10 @@ await check('log/app.js: every line says what it is about, by the names the desk
     [{ kind: 'gate', run: 'job 4', by: 'job:4', agent: 'coder', tool: 'worker', call: 'edit', decision: 'deny', why: 'out of its copy', arg: 'notes/a.md' }, 'worker · call: edit · decision: deny · why: out of its copy · arg: notes/a.md | Gate · job 4 · by the job “4”'],
     [{ kind: 'edit', run: 'job 4', by: 'job:4', agent: 'coder', tool: 'worker', decision: 'deny', why: 'out of its copy', arg: 'notes/a.md' }, 'worker · call: edit · decision: deny · why: out of its copy · arg: notes/a.md | Gate · job 4 · by the job “4”'],
     [{ kind: 'turn', rid: 260, run: 'task check', answer: 'The first of the', cut: true, steps: 1 }, "answered: The first of the · cut at the model's output limit · 1 step | Turn · Run 260 · Schedule: check"],
+    // a run the owner stopped, and one that harness's own stopping ended: the log says which, and so does its command's output
+    [{ kind: 'turn', rid: 260, run: 'chat', answer: 'Stopped.', steps: 1, ended_by: 'Stopped.' }, 'ended: Stopped · 1 step | Turn · Run 260 · chat'],
+    [{ kind: 'turn', rid: 260, run: 'chat', answer: 'Stopped: harness stopped.', steps: 1, ended_by: 'Stopped: harness stopped.' }, 'ended: harness stopped · 1 step | Turn · Run 260 · chat'],
+    [{ kind: 'tool', rid: 260, run: 'chat', tool: 'shell', arg: 'sleep 30', output: '[harness stopped]', is_error: true }, 'shell · arg: sleep 30 · output: [harness stopped] | Tool · Run 260 · chat'],
     // (one harness took back; the one above, closed with it, is "cancelled" as the Inbox says)
     [{ kind: 'inbox', event: 'withdrawn', item: 9, title, why: 'its run stopped' }, 'Item 9 withdrawn: ' + title + ' · why: its run stopped | Inbox'],
     // a run harness was killed in, by the line it has from the next start (src/core.zig, cutLine), in the words of
@@ -3974,7 +3978,7 @@ await check('log/app.js: a run cut off, or ended when the list no longer holds i
   await ended.next();
   eq(facts(ended) + ' ' + ended.el('going').hidden, 'Answered true', 'ended before:');
   // more than 99 others started since: its own last line says it
-  for (const [last, said] of [[{ answer: 'Done.', steps: 3 }, 'Answered'], [{ ended_by: 'Too many steps.', steps: 3 }, 'Too many steps.']]) {
+  for (const [last, said] of [[{ answer: 'Done.', steps: 3 }, 'Answered'], [{ ended_by: 'Too many steps.', steps: 3 }, 'Too many steps.'], [{ ended_by: 'Stopped.', steps: 1 }, 'Stopped.'], [{ ended_by: 'Stopped: harness stopped.', steps: 1 }, 'Stopped: harness stopped.']]) {
     const q = await log();
     q.press(q.runs()[0]);
     await q.settle();
