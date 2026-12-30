@@ -376,8 +376,9 @@ const Header = struct {
     place: ?Place = null,
     /// The folder's own permission bits; null: not known, or it wasn't there.
     mode: ?Bits = null,
-    /// An undo or a restore took it for itself, and has changed nothing (or
-    /// was cut off): no version (`Store.surplus`, `Store.isWayBack`).
+    /// An undo or a restore took it for itself, and has changed nothing or
+    /// was cut off (`Store.isWayBack`): with nothing changed at the next one
+    /// either it is no version (`Store.surplus`).
     own: bool = false,
 };
 const Snap = struct {
@@ -1923,7 +1924,10 @@ pub const Store = struct {
             if (goes[i - 1]) continue;
             // (one whose first line can't be read counts, as each did)
             if (heads[i - 1]) |h| {
-                if (h.own or h.rid > 0 and h.changed == 0 and (h.when == .before or h.when == .after)) {
+                // (cut off, it had no time to say what it changed: the next
+                // snapshot found it)
+                const idle = h.own and (i == heads.len or if (heads[i]) |x| x.changed == 0 else false);
+                if (idle or h.rid > 0 and h.changed == 0 and (h.when == .before or h.when == .after)) {
                     if (h.when == .after or paired[i - 1]) continue;
                     if (counted + alone >= n) goes[i - 1] = true else alone += 1;
                     continue;
@@ -3636,6 +3640,34 @@ test "undos_that_change_nothing_push_out_no_version" {
         } else false;
         try t.expectEqual(i == 0, has);
     }
+}
+
+test "the_way_back_of_a_restore_that_was_cut_off_is_a_version" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const fs = try folders.parse(a, "[src]\nsnapshots = 3\n");
+    try f.put("a.md", "1");
+    const one = try f.take("");
+    // the owner's, which no other snapshot has; killed once a.md was back
+    try f.put("a.md", "typed since");
+    const first = try f.store.take(a, f.source(), .{ .when = .hand, .label = "before restoring 1", .own = true });
+    try f.put("a.md", "1");
+    // tried again on a full disk, thrice: they push out each other alone
+    try f.put("b.md", "2");
+    f.store.write_out = SmallDisk.write;
+    SmallDisk.room = 0;
+    for (0..3) |_| {
+        try f.tmp.dir.deleteFile(t.io, "src/a.md");
+        try t.expectEqual(1, (try f.store.restore(a, f.source(), one.id, .{})).failed.len);
+        _ = try f.store.prune(a, &fs);
+        try f.put("a.md", "1");
+    }
+    const has = for (try f.store.list(a, "src")) |x| {
+        if (x.id == first.id) break true;
+    } else false;
+    try t.expect(has);
 }
 
 test "runs_cut_off_in_a_folder_nobody_changes_keep_no_more_than_the_limit" {
