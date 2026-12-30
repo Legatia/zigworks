@@ -207,7 +207,10 @@ A snapshot is taken the same way: it reads no file through a link, and a
 folder that is a link by the time the snapshot comes to it is named as one and
 not gone into. What the snapshot before a run had left out (a link then, a
 file it could not read or one over 100 MiB) is not the run's to take back:
-"Left as it is: notes/linked/ (not in the snapshot taken before the run)." A link the run put in a file's place is named
+"Left as it is: notes/linked/ (not in the snapshot taken before the run)."
+A database of which it had left a part out stays whole, with its `-wal`,
+`-shm` and `-journal` files ("its app.db-wal is not in the snapshot taken
+before the run"). A link the run put in a file's place is named
 with the way back: "notes/e is a link now; not undone. /restore notes 8 puts
 the whole folder back as it was before the run.", and what goes back with it.
 Only files in the workspace are covered:

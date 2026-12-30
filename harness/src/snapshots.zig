@@ -825,20 +825,16 @@ pub const Store = struct {
         var is: std.StringHashMapUnmanaged(File) = .empty;
         for (af.files) |x| try is.put(arena, x.path, x);
         // What the "before" had left out (a link then, a file it could not
-        // read, one over the size) is in the "after" as if the run had made
-        // it. What the run did there isn't known: it stays, and is named.
-        const out_before = try mapsOf(arena, &.{}, b.skipped);
+        // read, one over the size) may be in the "after" as if the run had
+        // made it. What the run did there isn't known: it stays, and is
+        // named, and with it its whole group (below).
+        const was_all = try mapsOf(arena, b.files, b.skipped);
+        const is_all = try mapsOf(arena, af.files, af.skipped);
         var kept: KeptNames = .empty;
-        // each changed file, or a database with its side files, is one group
+        // each changed file, or a database with its side files, is one group:
+        // also where a snapshot only names the database as left out
         var keys: std.StringArrayHashMapUnmanaged(void) = .empty;
-        for ([_][]const []const u8{ ch.added, ch.changed, ch.removed }) |paths| for (paths) |p| {
-            if (!was.contains(p)) if (out_before.out(p)) |at| {
-                const shown = try shownPath(arena, base, at);
-                try keptAdd(arena, &kept, if (at.len < p.len) try std.fmt.allocPrint(arena, "{s}/", .{shown}) else shown, "not in the snapshot taken before the run");
-                continue;
-            };
-            try keys.put(arena, groupKey(p, &was, &is), {});
-        };
+        for ([_][]const []const u8{ ch.added, ch.changed, ch.removed }) |paths| for (paths) |p| try keys.put(arena, groupOf(p, &was_all, &is_all), {});
         var cur: Looks = .{};
         const Write = struct { key: []const u8, path: []const u8, from: ?File };
         var writes: std.ArrayList(Write) = .empty;
@@ -852,10 +848,26 @@ pub const Store = struct {
             var members: std.ArrayList([]const u8) = .empty;
             try members.append(arena, key);
             // a file's side files: those either snapshot has, or there now
-            if (was.contains(key) or is.contains(key)) for (side_suffixes) |sfx| {
+            if (was_all.has(key) or is_all.has(key)) for (side_suffixes) |sfx| {
                 const side = try std.mem.concat(arena, u8, &.{ key, sfx });
                 if (was.contains(side) or is.contains(side) or try s.nowCached(arena, &cur, root, side) != .absent) try members.append(arena, side);
             };
+            // A member that stands there and that the "before" had left out
+            // (itself, or a folder it is in): nothing of the group is written
+            // or removed, as a restore does it. A database never goes back
+            // without its side files, nor they without it.
+            const unknown: ?[]const u8 = for (members.items) |m| {
+                if (was.contains(m) or was_all.out(m) == null) continue;
+                if (try s.nowCached(arena, &cur, root, m) != .absent) break m;
+            } else null;
+            if (unknown) |m| {
+                const at = was_all.out(m).?;
+                const why = "not in the snapshot taken before the run";
+                if (at.len < m.len) {
+                    try keptAdd(arena, &kept, try std.fmt.allocPrint(arena, "{s}/", .{try shownPath(arena, base, at)}), why);
+                } else try keptAdd(arena, &kept, try shownPath(arena, base, key), if (std.mem.eql(u8, m, key)) why else try std.fmt.allocPrint(arena, "its {s} is " ++ why, .{std.fs.path.basenamePosix(m)}));
+                continue;
+            }
             var as_left = true;
             var as_before = true;
             for (members.items) |m| {
@@ -2538,18 +2550,6 @@ fn sameFile(x: ?File, y: ?File) bool {
     return std.mem.eql(u8, &a.sha, &b.sha) and sameBits(a.mode, a.exec, b.mode, b.exec);
 }
 
-/// The group a changed path undoes with: the database file a side file
-/// (`-wal`, `-shm`, `-journal`) belongs to, when that is a file in either
-/// snapshot; else the path itself.
-fn groupKey(path: []const u8, was: *const std.StringHashMapUnmanaged(File), is: *const std.StringHashMapUnmanaged(File)) []const u8 {
-    for (side_suffixes) |sfx| {
-        if (path.len <= sfx.len or !std.mem.endsWith(u8, path, sfx)) continue;
-        const base = path[0 .. path.len - sfx.len];
-        if (was.contains(base) or is.contains(base)) return base;
-    }
-    return path;
-}
-
 /// A path in folder `base` ("" the workspace) as the workspace has it.
 fn shownPath(arena: std.mem.Allocator, base: []const u8, rel: []const u8) ![]const u8 {
     if (base.len == 0) return rel;
@@ -4201,6 +4201,46 @@ test "what_a_snapshot_could_not_look_at_is_named_as_left_out_never_passed_over" 
     try t.expectEqual(2, u.kept[0].files);
     try t.expectEqualStrings("the run's", try f.get("sub/one.md"));
     try t.expectEqualStrings("2", try f.get("sub/deep/two.md"));
+}
+
+test "a_database_whose_file_or_side_file_the_before_had_left_out_stays_whole" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    f.store.max_file = 20;
+    const big = "more than twenty bytes of it";
+    // the database left out (over the size), its -wal kept
+    try f.put("one.db", big ++ ", one");
+    try f.put("one.db-wal", "wal 1");
+    // the reverse: the database kept, its -wal left out
+    try f.put("two.db", "db 1");
+    try f.put("two.db-wal", big ++ ", two");
+    // and one whose left-out -wal the run takes away
+    try f.put("three.db", "db 1");
+    try f.put("three.db-wal", big ++ ", three");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("one.db-wal", "wal 2");
+    try f.put("two.db", "db 2");
+    try f.put("three.db", "db 2");
+    try f.tmp.dir.deleteFile(t.io, "src/three.db-wal");
+    _ = try runSnap(&f, .after, 41, 0);
+    for (0..2) |n| {
+        const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+        // a group goes back whole or not at all: the first two stay as the
+        // run left them, each named with why
+        if (n == 0) try expectNames(&.{"src/three.db"}, u.undone) else try t.expectEqual(0, u.undone.len);
+        try t.expectEqual(0, u.removed.len + u.left.len + u.failed.len);
+        try t.expectEqual(2, u.kept.len);
+        try t.expectEqualStrings("src/one.db", u.kept[0].path);
+        try t.expectEqualStrings("not in the snapshot taken before the run", u.kept[0].why);
+        try t.expectEqualStrings("src/two.db", u.kept[1].path);
+        try t.expectEqualStrings("its two.db-wal is not in the snapshot taken before the run", u.kept[1].why);
+        try t.expectEqualStrings("wal 2", try f.get("one.db-wal"));
+        try t.expectEqualStrings("db 2", try f.get("two.db"));
+        try t.expectEqualStrings(big ++ ", two", try f.get("two.db-wal"));
+        try t.expectEqualStrings("db 1", try f.get("three.db"));
+    }
 }
 
 test "what_the_snapshot_before_a_run_had_left_out_is_not_the_run_s_to_take_back" {
