@@ -694,9 +694,7 @@ const Model = struct {
         for (s.keys(), s.values()) |p, e| {
             if (p.len == 0 or isTemp(p) and !sn.files.contains(p)) continue;
             if (e.kind == .file) if (sn.files.get(p)) |x| {
-                // (what can't be read goes by its size and time: see the docs)
-                const unread = e.mode & 0o400 == 0 and x.data.len == e.data.len;
-                if (!unread and !std.mem.eql(u8, x.data, e.data)) return bad("take-content", "snapshot {d} has {s} with other words than '{s}'", .{ id, p, e.data });
+                if (!sameWords(e, x)) return bad("take-content", "snapshot {d} has {s} with other words than '{s}'", .{ id, p, e.data });
                 if (x.mode != e.mode & 0o777) return bad("take-mode", "snapshot {d}: {s} has mode {o}, was {o}", .{ id, p, x.mode, e.mode });
                 continue;
             };
@@ -741,7 +739,13 @@ const Model = struct {
     fn isAs(e: ?Entry, want: ?Snap.Kept) bool {
         const x = e orelse return want == null;
         const k = want orelse return x.kind == .directory;
-        return x.kind == .file and std.mem.eql(u8, x.data, k.data) and k.mode == x.mode & 0o777;
+        return x.kind == .file and sameWords(x, k) and k.mode == x.mode & 0o777;
+    }
+
+    /// A file nobody may read goes by its size and time (see the docs), so
+    /// its twin (`Sequence.play`) is taken for it.
+    fn sameWords(x: Entry, k: Snap.Kept) bool {
+        return if (x.mode & 0o400 == 0) std.ascii.eqlIgnoreCase(x.data, k.data) else std.mem.eql(u8, x.data, k.data);
     }
 
     /// `want`, as it ends in the place of `was`: a file that can't have the
