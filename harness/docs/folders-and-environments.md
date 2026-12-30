@@ -142,7 +142,8 @@ while the files were written, stays too ("changed while it was being put back;
 left as it is", or "changed meanwhile; left as it is" of one that was to be
 deleted; harness looks right before it puts the old file in its place and right
 before it deletes one, and
-what changes within that one moment is not seen), and a kept
+what changes within that one moment is not seen; on Windows, with NTFS, no
+program can open the file for writing within it), and a kept
 copy that is damaged is not put back ("its kept copy is damaged"). A folder whose
 permission bits could not be set back is named with a `/` at its end. In a folder that takes no new file (read-only), a file that
 stands there is put back all the same, and so is a file of a folder that was
@@ -239,8 +240,14 @@ bits it had and with the group the system gives a new file, since a snapshot
 keeps no group. Its group bits are for that group then: 640 of `wheel` comes back
 as 640 of the folder's group on macOS, there mostly `staff`, which every account
 of the computer is in. On Windows the new file gets the old one's
-access list, attributes, creation time and other streams, and takes its place
-in one step. Another name of the file (a hard link) keeps what it
+access list, attributes, creation time, compression and other streams, not its
+owner, and takes its place in one rename. (A low integrity label goes where
+harness can't set it.) There a file that a program has open for writing is
+neither replaced nor deleted: "Not put back" or "Not removed", "in use or not
+allowed". A read-only one is not replaced either, nor one that is encrypted
+(EFS) where a new one is not. Putting files back was tried on Windows 11 with
+NTFS, not with exFAT or FAT32, not on a network share, and not on a full disk.
+Another name of the file (a hard link) keeps what it
 had. Files snapshots don't keep (`skip` matches, `.git`,
 symbolic links, files over 100 MiB) are not undone, also when that came after
 the run ("Left as it is: notes/cache/ (left out by skip now)."), and nothing is

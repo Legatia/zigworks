@@ -2276,7 +2276,7 @@ pub const Store = struct {
         try s.asTaken(up.dir, name, rel, st, made);
         try s.othersStill(arena, up.dir, rel, made);
         try s.stillThere(up.dir, name, st);
-        try up.dir.deleteFile(s.io, name);
+        if (fileattrs.remove) |remove| try remove(arena, s.io, up.dir, name, st) else try up.dir.deleteFile(s.io, name);
         made.done.putAssumeCapacity(rel, {});
     }
 
@@ -2284,8 +2284,8 @@ pub const Store = struct {
     /// (`there`; null: nothing) is deleted or another file takes its place:
     /// what was typed into it, or moved there, since that look is in no
     /// snapshot. (Between this look and the next call nothing can tell, but
-    /// on Windows, where `Store.replace` looks again with the file closed to
-    /// writers.)
+    /// on Windows, where `fileattrs.replace` and `fileattrs.remove` look again
+    /// with the file closed to writers.)
     fn stillThere(s: *Store, dir: Io.Dir, name: []const u8, there: ?Io.File.Stat) !void {
         const now = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch |e| return if (there == null and e == error.FileNotFound) {} else error.ChangedMeanwhile;
         const seen = there orelse return error.ChangedMeanwhile;
@@ -5294,6 +5294,41 @@ test "a_file_that_a_program_has_open_for_writing_is_not_put_back_on_windows" {
     defer reads.close(t.io);
     try expectNames(&.{"src/a.md"}, (try f.store.undo(a, 41, f.root, null)).folders[0].undone);
     try t.expectEqualStrings("as it was before the run", try f.get("a.md"));
+    var buf: [32]u8 = undefined;
+    try t.expectEqualStrings("the run's", buf[0..try readSome(reads, t.io, &buf)]);
+}
+
+test "a_file_that_a_program_has_open_for_writing_is_not_removed_on_windows" {
+    if (builtin.os.tag != .windows) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.put("a.md", "the owner's");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("made.md", "the run's");
+    try f.put("shut.md", "the run's");
+    _ = try runSnap(&f, .after, 41, 0);
+    {
+        // (as above: it lets others do all to the file)
+        var held = try f.tmp.dir.openFile(t.io, "src/made.md", .{ .mode = .read_write });
+        defer held.close(t.io);
+        const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
+        try expectNames(&.{"src/shut.md"}, u.undone);
+        try t.expectEqual(1, u.failed.len);
+        try t.expectEqualStrings("src/made.md", u.failed[0].path);
+        try t.expectEqualStrings("in use or not allowed", u.failed[0].why);
+        try held.writePositionalAll(t.io, "its", 0);
+        try t.expectEqualStrings("its run's", try f.get("made.md"));
+        try held.writePositionalAll(t.io, "the", 0);
+    }
+    // one that reads it is no hindrance and reads on, nor is a read-only mark
+    const r = try std.process.run(a, t.io, .{ .argv = &.{ "attrib.exe", "+r", try std.fs.path.join(a, &.{ f.src, "made.md" }) } });
+    try t.expect(r.term == .exited and r.term.exited == 0);
+    var reads = try f.tmp.dir.openFile(t.io, "src/made.md", .{});
+    defer reads.close(t.io);
+    try expectNames(&.{"src/made.md"}, (try f.store.undo(a, 41, f.root, null)).folders[0].undone);
+    try expectNames(&.{"a.md"}, try namesInSrc(&f));
     var buf: [32]u8 = undefined;
     try t.expectEqualStrings("the run's", buf[0..try readSome(reads, t.io, &buf)]);
 }

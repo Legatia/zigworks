@@ -206,11 +206,12 @@ under `harness-vVERSION`.
   read-only folder is still put back, as before, and one that is still there
   keeps its owner and group, extended attributes and access list, on Windows
   its ACL, its attributes, its other streams and the time it was made. There
-  one that a program has open for writing is "Not put back" (in use or not
-  allowed). Another name of it (a hard link) keeps what it had; it was
-  written too. No file is written in place any more: one that a new file
-  can't be like (another account's), and one in a folder that isn't yours to
-  change, is "Not put back", with why.
+  one that a program has open for writing is "Not put back", or "Not removed"
+  (in use or not allowed). This was tried with NTFS, not with exFAT or FAT32,
+  on a network share or on a full disk. Another name of it (a hard link)
+  keeps what it had; it was written too. No file is written in place any more:
+  one that a new file can't be like (another account's), and one in a folder
+  that isn't yours to change, is "Not put back", with why.
 - Undo and `/restore` put a file back with the permission bits it had (Linux,
   macOS): a key that only you could read (600) came back readable by everyone
   on the machine (644), a read-only file writable. A folder that is made

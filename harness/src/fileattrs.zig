@@ -72,8 +72,7 @@ fn windowsReplace(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, na
     var old: ?windows.HANDLE = win.open(dir.handle, wide, win.read, .{ .READ = true, .DELETE = true }, .OPEN) catch |e|
         return if (e == error.FileNotFound) error.ChangedMeanwhile else e;
     defer if (old) |h| windows.CloseHandle(h);
-    const st = try (Io.File{ .handle = old.?, .flags = .{ .nonblocking = false } }).stat(io);
-    if (st.kind != .file or st.inode != was.inode or st.size != was.size or st.mtime.nanoseconds != was.mtime.nanoseconds) return error.ChangedMeanwhile;
+    try win.still(io, old.?, was);
     const all: windows.FILE.SHARE = .{ .READ = true, .WRITE = true, .DELETE = true };
     const wtmp = try std.unicode.wtf8ToWtf16LeAlloc(a, tmp);
     const change = win.read | win.write | win.DELETE | win.WRITE_DAC;
@@ -85,6 +84,34 @@ fn windowsReplace(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, na
     windows.CloseHandle(old.?);
     old = null;
     if (!try win.rename(io, new, dir.handle, wide, .Rename)) return error.NotReplaced;
+}
+
+/// The signature of `remove`.
+pub const RemoveFn = *const fn (a: std.mem.Allocator, io: Io, dir: Io.Dir, name: []const u8, was: Io.File.Stat) anyerror!void;
+
+/// On Windows: deletes the file `name` in the open folder `dir`, seen there
+/// as `was`, but not one that a program has open for writing: what it wrote
+/// next would go into a file without a name.
+pub const remove: ?RemoveFn = if (builtin.os.tag == .windows) windowsRemove else null;
+
+fn windowsRemove(a: std.mem.Allocator, io: Io, dir: Io.Dir, name: []const u8, was: Io.File.Stat) anyerror!void {
+    if (builtin.os.tag != .windows) return;
+    const wide = try std.unicode.wtf8ToWtf16LeAlloc(a, name);
+    // (closed to writers from here on, as in `windowsReplace`)
+    const old = win.open(dir.handle, wide, win.DELETE | win.look, .{ .READ = true, .DELETE = true }, .OPEN) catch |e|
+        return if (e == error.FileNotFound) error.ChangedMeanwhile else e;
+    defer windows.CloseHandle(old);
+    try win.still(io, old, was);
+    // As `Io.Dir.deleteFile` does it: the name goes at once, a read-only
+    // file too, or else, where the file system can't, when all have closed it.
+    var iosb: windows.IO_STATUS_BLOCK = undefined;
+    var now: windows.FILE.DISPOSITION.INFORMATION.EX = .{ .Flags = .{ .DELETE = true, .POSIX_SEMANTICS = true, .IGNORE_READONLY_ATTRIBUTE = true } };
+    var rc = windows.ntdll.NtSetInformationFile(old, &iosb, &now, @sizeOf(@TypeOf(now)), .DispositionEx);
+    if (rc == .INVALID_PARAMETER or rc == .INVALID_INFO_CLASS or rc == .NOT_SUPPORTED) {
+        var later: windows.FILE.DISPOSITION.INFORMATION = .{ .DeleteFile = .TRUE };
+        rc = windows.ntdll.NtSetInformationFile(old, &iosb, &later, @sizeOf(@TypeOf(later)), .Disposition);
+    }
+    if (rc != .SUCCESS) return win.failed(rc);
 }
 
 /// What a file has beside its content on Windows, as far as its file system
@@ -172,6 +199,8 @@ const win = struct {
     /// FILE_GENERIC_READ and FILE_GENERIC_WRITE
     const read: u32 = 0x120089;
     const write: u32 = 0x120116;
+    /// SYNCHRONIZE and FILE_READ_ATTRIBUTES
+    const look: u32 = 0x100080;
     const READONLY: u32 = 0x1;
     const ARCHIVE: u32 = 0x20;
     const COMPRESSED: u32 = 0x800;
@@ -203,6 +232,13 @@ const win = struct {
         const at: windows.OBJECT.ATTRIBUTES = .{ .RootDirectory = in, .ObjectName = @constCast(&windows.UNICODE_STRING.init(name)) };
         const rc = windows.ntdll.NtCreateFile(&h, @bitCast(access), &at, &iosb, null, .{ .NORMAL = true }, share, how, .{ .NON_DIRECTORY_FILE = true, .IO = .SYNCHRONOUS_NONALERT, .OPEN_REPARSE_POINT = true }, null, 0);
         return if (rc == .SUCCESS) h else failed(rc);
+    }
+
+    /// Whether the open file `f` is still the one seen as `was`.
+    fn still(io: Io, f: windows.HANDLE, was: Io.File.Stat) !void {
+        const st = try (Io.File{ .handle = f, .flags = .{ .nonblocking = false } }).stat(io);
+        if (st.kind != .file or st.inode != was.inode or st.size != was.size) return error.ChangedMeanwhile;
+        if (st.mtime.nanoseconds != was.mtime.nanoseconds or st.ctime.nanoseconds != was.ctime.nanoseconds) return error.ChangedMeanwhile;
     }
 
     /// Renames the open file `f` to `name` in the open folder `dir`, over
@@ -491,4 +527,31 @@ test "the_place_of_a_file_that_is_put_back_is_never_empty_on_windows" {
     }
     try t.expect(looker.looks > 0);
     try t.expectEqual(0, looker.gone);
+}
+
+test "a_file_that_changed_since_it_was_seen_is_neither_replaced_nor_removed_on_windows" {
+    const put = replace orelse return;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "x", .data = "seen" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "new", .data = "new" });
+    const was = try tmp.dir.statFile(t.io, "x", .{});
+    try Io.sleep(t.io, .fromMilliseconds(50), .awake);
+    {
+        // as long as it was, and with the time of its last change set back
+        var f = try tmp.dir.openFile(t.io, "x", .{ .mode = .read_write });
+        defer f.close(t.io);
+        try f.writePositionalAll(t.io, "typed"[0..4], 0);
+        try f.setTimestamps(t.io, .{ .modify_timestamp = .{ .new = was.mtime } });
+    }
+    const is = try tmp.dir.statFile(t.io, "x", .{});
+    try t.expectEqual(was.mtime.nanoseconds, is.mtime.nanoseconds);
+    try t.expectError(error.ChangedMeanwhile, put(a, t.io, tmp.dir, "new", "x", was));
+    try t.expectError(error.ChangedMeanwhile, remove.?(a, t.io, tmp.dir, "x", was));
+    try t.expectEqualStrings("type", try tmp.dir.readFileAlloc(t.io, "x", a, .unlimited));
+    try remove.?(a, t.io, tmp.dir, "x", is);
+    try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "x", .{}));
 }
