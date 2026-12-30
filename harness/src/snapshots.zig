@@ -333,6 +333,15 @@ fn bitsOf(st: Io.File.Stat) ?Bits {
     return if (has_exec) @intCast(st.permissions.toMode() & 0o777) else null;
 }
 
+/// Since when nothing was done to a file. Its own time says so only of a
+/// write: one moved or copied here with its time (`mv`, `cp -p`, `tar`) has
+/// an old one. The system's time of the last change does say it, and nobody
+/// sets that; but what can't be read is told by its own time alone.
+fn untouchedSince(st: Io.File.Stat) i128 {
+    const shut = if (bitsOf(st)) |m| m & 0o400 == 0 else false;
+    return if (shut) st.mtime.nanoseconds else @max(st.mtime.nanoseconds, st.ctime.nanoseconds);
+}
+
 fn execOf(st: Io.File.Stat) bool {
     return if (has_exec) st.permissions.toMode() & 0o111 != 0 else false;
 }
@@ -530,8 +539,8 @@ pub const Store = struct {
         var before: std.StringHashMapUnmanaged(File) = .empty;
         if (prev) |p| for (p.files) |pf| try before.put(arena, pf.path, pf);
         // a file whose size and time are as they were is not read again,
-        // unless that time is within 2 s of the last snapshot (file systems
-        // that keep times to 2 s, or a write in the same moment)
+        // unless something was done to it since 2 s before the last snapshot
+        // (file systems that keep times to 2 s, or a write in the same moment)
         const window: i128 = if (prev) |p| @as(i128, p.header.time - 2) * std.time.ns_per_s else 0;
         var files: std.ArrayList(File) = .empty;
         var bytes: u64 = 0;
@@ -540,7 +549,7 @@ pub const Store = struct {
         defer reading.close(s.io);
         for (found.files.items) |ff| {
             const old = before.get(ff.path);
-            if (old) |pf| if (pf.size == ff.size and pf.mtime == ff.mtime and ff.mtime < window and s.hasObject(arena, pf.sha, pf.size)) {
+            if (old) |pf| if (pf.size == ff.size and pf.mtime == ff.mtime and ff.since < window and s.hasObject(arena, pf.sha, pf.size)) {
                 try files.append(arena, .{ .path = ff.path, .sha = pf.sha, .size = ff.size, .exec = ff.exec, .mtime = ff.mtime, .mode = ff.mode });
                 if (!sameBits(pf.mode, pf.exec, ff.mode, ff.exec)) changed += 1;
                 continue;
@@ -1288,7 +1297,7 @@ pub const Store = struct {
                 return .differ;
             }).value;
             if (old.size != ff.size or !sameBits(old.mode, old.exec, ff.mode, ff.exec)) return .differ;
-            if (old.mtime == ff.mtime and ff.mtime < window) continue;
+            if (old.mtime == ff.mtime and ff.since < window) continue;
             const h = try hashFile(s.io, try std.fs.path.join(arena, &.{ root, try native(arena, ff.path) }));
             if (!std.mem.eql(u8, &h.sha, &old.sha)) return .differ;
         }
@@ -2215,12 +2224,12 @@ pub const Store = struct {
     /// Whether the plain file `name` in the open folder `dir`, seen there as
     /// `st`, is the one the snapshot taken first has at `rel`: written over
     /// or deleted, only that snapshot has it. Told by its size and time; by
-    /// its content when they differ, or when it was written so late that
-    /// the time says nothing (as for a take).
+    /// its content when they differ, or when something was done to it so
+    /// late that they say nothing (as for a take).
     fn asTaken(s: *Store, dir: Io.Dir, name: []const u8, rel: []const u8, st: Io.File.Stat, made: *const Back) !void {
         const had = (if (made.stood) |x| x.get(rel) else null) orelse return error.ChangedMeanwhile;
         const window: i128 = @as(i128, made.stood_at - 2) * std.time.ns_per_s;
-        if (st.size == had.size and st.mtime.nanoseconds == had.mtime and had.mtime < window) return;
+        if (st.size == had.size and st.mtime.nanoseconds == had.mtime and untouchedSince(st) < window) return;
         var in = try s.openSeen(dir, name, st);
         defer in.close(s.io);
         if (!std.mem.eql(u8, &(try hashOpen(s.io, in)).sha, &had.sha)) return error.ChangedMeanwhile;
@@ -2667,7 +2676,7 @@ pub const Store = struct {
         folders: std.ArrayList(Folder) = .empty,
         mode: ?Bits = null,
     };
-    const FoundFile = struct { path: []const u8, size: u64, mtime: i128, exec: bool, mode: ?Bits };
+    const FoundFile = struct { path: []const u8, size: u64, mtime: i128, since: i128, exec: bool, mode: ?Bits };
 
     fn unseen(s: *Store, what: Unseen, rel: []const u8) bool {
         return if (s.take_fails) |fails| fails(what, rel) else false;
@@ -2776,7 +2785,7 @@ pub const Store = struct {
                         continue;
                     }
                     total.* += st.size;
-                    try found.files.append(arena, .{ .path = path, .size = st.size, .mtime = st.mtime.nanoseconds, .exec = execOf(st), .mode = bitsOf(st) });
+                    try found.files.append(arena, .{ .path = path, .size = st.size, .mtime = st.mtime.nanoseconds, .since = untouchedSince(st), .exec = execOf(st), .mode = bitsOf(st) });
                     if (found.files.items.len > s.max_files) {
                         found.refused = try std.fmt.allocPrint(arena, "over {d} files", .{s.max_files});
                         return;
@@ -3380,14 +3389,69 @@ test "the_2_s_rule" {
     try f.put("n.txt", "new");
     try setModified(f.tmp.dir, "src/n.txt", st.mtime);
     try t.expectEqual(1, (try f.take("")).changed);
-    // an older file whose content changes keeping its size and time is
-    // not read again
+    // an older one whose content changes keeping its size and time is read
+    // again too: the system has a time of its own for that
     const old: Io.Timestamp = .{ .nanoseconds = st.mtime.nanoseconds - 100 * std.time.ns_per_s };
     try setModified(f.tmp.dir, "src/n.txt", old);
     try t.expectEqual(0, (try f.take("")).changed);
     try f.put("n.txt", "xyz");
     try setModified(f.tmp.dir, "src/n.txt", old);
-    try t.expectEqual(0, (try f.take("")).changed);
+    try t.expectEqual(1, (try f.take("")).changed);
+    // one that can't be read any more, of that size and time, is as it was
+    if (!posix) return;
+    try setMode(&f, "n.txt", 0);
+    const shut = try f.take("");
+    try t.expectEqual(1, shut.changed);
+    try t.expectEqual(1, shut.files);
+    try setMode(&f, "n.txt", 0o600);
+}
+
+/// Another file of its size and its time comes in the place of `src/a.md`:
+/// moved there, it keeps both.
+const Moved = struct {
+    var dir: ?Io.Dir = null;
+
+    fn act() !void {
+        const d = dir orelse return;
+        dir = null;
+        try d.rename("mine.md", d, "src/a.md", t.io);
+    }
+    fn write(io: Io, out: Io.File, bytes: []const u8, at: u64) anyerror!void {
+        try act();
+        try writeOut(io, out, bytes, at);
+    }
+};
+
+test "a_file_moved_over_one_of_its_size_and_time_is_read_again" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const old: Io.Timestamp = .{ .nanoseconds = Io.Clock.real.now(t.io).nanoseconds - 100 * std.time.ns_per_s };
+    try f.put("a.md", "words 1");
+    const first = try f.take("");
+    try f.put("a.md", "words 2");
+    try setModified(f.tmp.dir, "src/a.md", old);
+    const second = try f.take("");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "mine.md", .data = "words 3" });
+    try setModified(f.tmp.dir, "mine.md", old);
+    Moved.dir = f.tmp.dir;
+    try Moved.act();
+    try t.expectEqual(.differ, try f.store.stands(a, "src", second.id, f.root, null));
+    const third = try f.take("");
+    try t.expectEqual(1, third.changed);
+    // and moved there while the old one goes back
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "mine.md", .data = "words 4" });
+    try setModified(f.tmp.dir, "mine.md", old);
+    Moved.dir = f.tmp.dir;
+    f.store.write_out = Moved.write;
+    const r = try f.store.restore(a, f.source(), first.id, .{});
+    f.store.write_out = writeOut;
+    try t.expect(Moved.dir == null);
+    try t.expectEqual(0, r.written.len);
+    try t.expectEqualStrings("words 4", try f.get("a.md"));
+    try expectNames(&.{"a.md"}, (try f.store.restore(a, f.source(), third.id, .{})).written);
+    try t.expectEqualStrings("words 3", try f.get("a.md"));
 }
 
 test "skipped_files_are_named_and_a_huge_folder_gets_none" {

@@ -192,6 +192,9 @@ under `harness-vVERSION`.
   by skip now)." Its content of today was in no snapshot, so the restore
   couldn't be undone for it. Undo leaves such a file as it is too. A database
   goes back with its `-wal` file, or both stay.
+- A snapshot sees a file that came in the place of another with the same size
+  and modification time (`mv` or `cp -p` among the files of one archive or one
+  checkout). It took it for unchanged and kept the old content under that name.
 - `/undo`, `/restore` and `/snapshot` say "the disk is full", no longer
   "NoSpaceLeft".
 - Undo and `/restore` write a file whole beside its place and then move it

@@ -108,8 +108,8 @@ those goes unnoticed, and so does a file it wrote with the size, time and mode
 it had: no line counts them, and a link the run made stays after `/restore`.
 A folder over 20,000
 files or 1 GiB gets none, and `/status` says why. A file is read again
-only if its size or modification time changed, or that time is within
-2 s of the last snapshot.
+only if its size or modification time changed, or if it was written, moved
+or given other permissions since 2 s before the last snapshot.
 
 `/snapshots [FOLDER]` lists them (id, time, why, run, definition, who
 started it, files, changes, label). `/changes FOLDER ID` says which files
