@@ -338,7 +338,7 @@ pub const Server = struct {
         try io.randomSecure(&s.key);
         var raw: [16]u8 = undefined;
         try io.randomSecure(&raw);
-        _ = std.base64.url_safe_no_pad.Encoder.encode(&s.shell_token, &raw);
+        s.shell_token = startToken(&raw);
         if (o.desk) |d| {
             s.desk_home = try gpa.dupe(u8, d.home);
             errdefer gpa.free(s.desk_home);
@@ -1237,6 +1237,21 @@ pub const Server = struct {
 };
 
 /// Equal in full, in time that doesn't depend on where they differ.
+/// The url-safe alphabet with "~" for "_", for the start's token alone. That
+/// token stands in links in the agent's messages, and those are read as
+/// Markdown with the links in them: a "_" behind a "/" or a "-" and another
+/// before one took both out of the link. "~" is a mark nowhere, and neither
+/// a path nor a cookie escapes it. (An app's token is in no message, and the
+/// apps' pages know it by its letters: it keeps "_".)
+const start_alphabet = std.base64.url_safe_alphabet_chars[0..63].* ++ "~".*;
+
+/// The token of this start, of 128 random bits.
+fn startToken(raw: *const [16]u8) [22]u8 {
+    var out: [22]u8 = undefined;
+    _ = std.base64.Base64Encoder.init(start_alphabet, null).encode(&out, raw);
+    return out;
+}
+
 fn tokenEql(given: []const u8, want: *const [22]u8) bool {
     if (given.len != want.len) return false;
     return std.crypto.timing_safe.eql([22]u8, given[0..22].*, want.*);
@@ -1552,6 +1567,40 @@ test "a_place_is_inside_a_bubble_until_the_bubbles_own_closing_tag" {
     const spans = "<span class=\"bubble\">in <span>x</span> it</span> out";
     try t.expect(inBubble(spans, std.mem.indexOf(u8, spans, " it").?));
     try t.expect(!inBubble(spans, std.mem.indexOf(u8, spans, " out").?));
+}
+
+test "a_link_with_the_start_s_token_comes_whole_out_of_a_message_with_marks" {
+    // (an agent's message is read as the little Markdown it is written in
+    // once the apps' links are in it: two of them in a line here)
+    const markdown = @import("markdown.zig");
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var prng: std.Random.DefaultPrng = .init(12345);
+    var broken: [2]usize = @splat(0);
+    for (0..8000) |i| {
+        _ = arena.reset(.retain_capacity);
+        const a = arena.allocator();
+        var raw: [16]u8 = undefined;
+        prng.random().bytes(&raw);
+        // each second one has the alphabet's last character at its front,
+        // and again before a "-": a mark that opens, and one that closes
+        if (i % 2 == 1) {
+            raw[0] |= 0xfc;
+            raw[6] = 0xff;
+            raw[7] = 0xe0 | (raw[7] & 0x0f);
+        }
+        const token = startToken(&raw);
+        const said = try std.fmt.allocPrint(a, "See http://127.0.0.1:8080/s/{s}/notes and http://127.0.0.1:8080/s/{s}/list now.", .{ &token, &token });
+        const got = try markdown.toEntities(a, try std.fmt.allocPrint(a, "**Ready**\n{s}", .{said}));
+        broken[i % 2] += @intFromBool(!std.mem.endsWith(u8, got.text, said));
+        // a path, a page and a shell line take it as it is, and it has all
+        // of its 128 bits
+        for (token) |ch| try t.expect(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == start_alphabet[63]);
+        var back: [16]u8 = undefined;
+        try std.base64.Base64Decoder.init(start_alphabet, null).decode(&back, &token);
+        try t.expectEqualSlices(u8, &raw, &back);
+    }
+    try t.expectEqualSlices(usize, &.{ 0, 0 }, &broken);
 }
 
 test "app_server_binds_loopback_alone" {
