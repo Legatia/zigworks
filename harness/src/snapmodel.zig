@@ -32,6 +32,9 @@ const disk = struct {
     var base: Io = undefined;
     var vt: Io.VTable = undefined;
     var clock_add: i96 = 0;
+    /// When it was moved, by the system's own clock, and what it adds since.
+    var moves: [128]struct { at: i96, add: i96 } = undefined;
+    var n_moves: usize = 0;
     var on = false;
     /// All calls since `arm`, and those of them that change something.
     var calls: usize = 0;
@@ -77,6 +80,25 @@ const disk = struct {
         vt.fileStat = fileStat;
         vt.dirRead = dirRead;
         vt.now = now;
+    }
+
+    fn moveClock(by: i96) void {
+        clock_add += by;
+        // (a file's time can be some milliseconds behind the clock)
+        moves[n_moves] = .{ .at = Io.Clock.real.now(base).nanoseconds - 20 * std.time.ns_per_ms, .add = clock_add };
+        n_moves += 1;
+    }
+
+    /// The time a file was last changed is the system's, and nobody can set
+    /// it: here it is told by the store's clock.
+    fn told(st: Io.File.Stat) Io.File.Stat {
+        var out = st;
+        var i = n_moves;
+        while (i > 0) : (i -= 1) if (moves[i - 1].at <= st.ctime.nanoseconds) {
+            out.ctime.nanoseconds += moves[i - 1].add;
+            break;
+        };
+        return out;
     }
 
     fn arm() void {
@@ -206,7 +228,7 @@ const disk = struct {
     }
     fn statFile(u: ?*anyopaque, d: Io.Dir, p: []const u8, o: Io.Dir.StatFileOptions) Io.Dir.StatFileError!Io.File.Stat {
         look("stat", p);
-        return base.vtable.dirStatFile(u, d, p, o);
+        return told(try base.vtable.dirStatFile(u, d, p, o));
     }
     fn dirStat(u: ?*anyopaque, d: Io.Dir) Io.Dir.StatError!Io.Dir.Stat {
         look("stat", "");
@@ -214,7 +236,7 @@ const disk = struct {
     }
     fn fileStat(u: ?*anyopaque, f: Io.File) Io.File.StatError!Io.File.Stat {
         look("stat", "");
-        return base.vtable.fileStat(u, f);
+        return told(try base.vtable.fileStat(u, f));
     }
     fn dirRead(u: ?*anyopaque, r: *Io.Dir.Reader, e: []Io.Dir.Entry) Io.Dir.Reader.Error!usize {
         look("readdir", "");
@@ -311,6 +333,7 @@ const World = struct {
         w.sections = .{.{ .name = "src", .folder = "src", .line = 1, .snapshots = o.keep, .skip = &.{ "*.skip", "s" } }};
         w.roles = .{ .sections = &w.sections };
         disk.clock_add = 0;
+        disk.n_moves = 0;
         try w.open();
     }
 
@@ -457,7 +480,7 @@ const World = struct {
     }
 
     fn wait(w: *World) void {
-        disk.clock_add += w.opts.pause * std.time.ns_per_s;
+        disk.moveClock(w.opts.pause * std.time.ns_per_s);
     }
 
     /// The file has the time of the clock the store goes by. (Linux keeps a
@@ -522,7 +545,8 @@ const Run = struct {
     open: bool = true,
     /// The newest snapshot when it was undone whole.
     undone_at: ?u64 = null,
-    /// The log may not have what became of it: its line could not be written.
+    /// The log may not have what became of it, or of one before it: a line
+    /// could not be written.
     unsure: bool = false,
 };
 
@@ -537,6 +561,8 @@ const Model = struct {
     /// The snapshots, as they were when they were taken.
     snaps: std.AutoArrayHashMapUnmanaged(u64, Snap) = .empty,
     aloud: bool = false,
+    /// The log lacks a snapshot: which runs are undone can't be told from it.
+    blind: bool = false,
 
     fn say(m: *Model, comptime text: []const u8, args: anytype) void {
         if (m.aloud) std.debug.print("  " ++ text ++ "\n", args);
@@ -747,6 +773,13 @@ const Model = struct {
         for (m.runs.items) |*u| u.unsure = true;
     }
 
+    /// (the snapshot is there, and its line is not: a kill between the two,
+    /// or a log that could not be written)
+    fn lacksLine(m: *Model) void {
+        m.blind = true;
+        m.unsure();
+    }
+
     // ---- the steps ----
 
     /// What an undo or a restore says, put together: the files it wrote or
@@ -940,6 +973,7 @@ const Model = struct {
         const s0 = try w.scan("ws/src");
         const out0 = try w.scan("out");
         const ids0 = try w.ids();
+        const lines = try w.logged("snapshot");
         arm(st);
         const got = w.take(when, rid);
         const killed = disk.dead;
@@ -947,6 +981,7 @@ const Model = struct {
         try m.checkOutside(&out0);
         const s1 = try w.scan("ws/src");
         if (!sameTree(&s0, &s1)) return bad("take-changes", "taking a snapshot changed the folder", .{});
+        if ((try w.ids()).len > ids0.len and try w.logged("snapshot") == lines) m.lacksLine();
         if (killed) {
             m.say("{t} {d}: killed at change {d}", .{ when, rid, st.at });
             try w.reopen();
@@ -1074,7 +1109,7 @@ const Model = struct {
                 if (m.openRun() != null) return;
                 const rid = 100 + m.runs.items.len;
                 const before = try m.take(.before, rid, st);
-                try m.runs.append(m.w.al(), .{ .rid = rid, .before = before });
+                try m.runs.append(m.w.al(), .{ .rid = rid, .before = before, .unsure = m.blind });
             },
             .end => {
                 const r = m.openRun() orelse return;
@@ -1101,7 +1136,7 @@ const Model = struct {
             .hand => _ = try m.take(.hand, 0, st),
             .prune => try m.prune(st),
             .reopen => try m.w.reopen(),
-            .clock => disk.clock_add += @as(i96, @intCast(st.r % 5)) * std.time.ns_per_s,
+            .clock => disk.moveClock(@as(i96, @intCast(st.r % 5)) * std.time.ns_per_s),
         }
     }
 };
