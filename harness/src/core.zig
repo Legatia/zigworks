@@ -23244,43 +23244,54 @@ pub const Core = struct {
     /// What to say of `src`, a path in the workspace with no snapshot of
     /// its own, when a folder over it keeps them: only whole folders go
     /// back, which folder that is, and the command for it. `id`: the
-    /// snapshot that was asked for. A path that isn't there is told so,
-    /// unless a snapshot of that folder has it, and then those that do are
-    /// meant. Null: it is there, and no folder over it has any.
+    /// snapshot that was asked for. A `/restore` is named only of a
+    /// snapshot that has the path: one without it would delete the very
+    /// file it was asked for. A path that is neither there nor in a
+    /// snapshot is told so. Null: it is there, and no folder over it has
+    /// any snapshot.
     fn heldBy(c: *Core, a: std.mem.Allocator, src: snapshots_mod.Source, asked: enum { snapshots, changes, restore }, id: ?u64) !?[]const u8 {
         const name = src.name;
         if (std.mem.eql(u8, name, "/") or std.mem.startsWith(u8, name, "env:")) return null;
         if ((try c.snaps.list(a, name)).len > 0) return null;
         const there = if (Io.Dir.cwd().statFile(c.io, src.path, .{ .follow_symlinks = false })) |_| true else |e| e != error.FileNotFound and e != error.NotDir;
         var holder: []const u8 = name;
-        const ids: []const u64 = while (true) {
+        const infos = while (true) {
             holder = std.fs.path.dirnamePosix(holder) orelse "/";
             const got = try c.snaps.list(a, holder);
-            if (got.len > 0) {
-                if (!there) break try c.snaps.having(a, holder, if (std.mem.eql(u8, holder, "/")) name else name[holder.len + 1 ..]);
-                const all = try a.alloc(u64, got.len);
-                for (got, all) |i, *to| to.* = i.id;
-                break all;
-            }
-            if (std.mem.eql(u8, holder, "/")) break &.{};
+            if (got.len > 0 or std.mem.eql(u8, holder, "/")) break got;
         };
-        if (ids.len == 0) return if (there) null else try std.fmt.allocPrint(a, "There is no {s} in the workspace, and no snapshot has it.", .{name});
-        const newest = try std.fmt.allocPrint(a, "{s} is {d}", .{ if (there) "the newest" else "the newest that has it", ids[ids.len - 1] });
-        const has = if (id) |want| std.mem.indexOfScalar(u64, ids, want) != null else false;
-        var out: std.ArrayList(u8) = .empty;
-        try out.print(a, "{s} has no snapshots of its own. It is in {s}, which keeps them", .{ name, if (std.mem.eql(u8, holder, "/")) "the workspace" else holder });
-        switch (asked) {
-            .snapshots => try out.print(a, " ({s}): /snapshots {s} lists them, and /restore {s} ID puts the whole folder back.", .{ newest, holder, holder }),
-            .changes => if (has)
-                try out.print(a, ": /changes {s} {d} says what changed in the folder.", .{ holder, id.? })
-            else
-                try out.print(a, " ({s}; /snapshots {s} lists them): /changes {s} ID.", .{ newest, holder, holder }),
-            .restore => if (has)
-                try out.print(a, ", and only the whole folder goes back: /restore {s} {d}.", .{ holder, id.? })
-            else
-                try out.print(a, " ({s}; /snapshots {s} lists them), and only the whole folder goes back: /restore {s} ID.", .{ newest, holder, holder }),
+        const root = std.mem.eql(u8, holder, "/");
+        const of = if (root) "the workspace" else holder;
+        const rel = if (root) name else name[holder.len + 1 ..];
+        // the snapshots that have it, and whether the one asked for is any
+        const with = if (infos.len > 0) try c.snaps.having(a, holder, rel) else &.{};
+        const known = if (id) |want| for (infos) |i| {
+            if (i.id == want) break true;
+        } else false else false;
+        const has = if (id) |want| std.mem.indexOfScalar(u64, with, want) != null else false;
+        if (with.len == 0) {
+            if (!there) return try std.fmt.allocPrint(a, "There is no {s} in the workspace, and no snapshot has it.", .{name});
+            if (infos.len == 0) return null;
+            if (asked != .changes) return try std.fmt.allocPrint(a, "No snapshot of {s} has {s}.", .{ of, rel });
         }
-        return out.items;
+        const own = try std.fmt.allocPrint(a, "{s} has no snapshots of its own. It is in {s}, which keeps them", .{ name, of });
+        return switch (asked) {
+            .snapshots => try std.fmt.allocPrint(a, "{s} (the newest that has it is {d}): /snapshots {s} lists them, and /restore {s} {d} puts the whole folder back.", .{ own, with[with.len - 1], holder, holder, with[with.len - 1] }),
+            // (it only tells: of any snapshot of the folder)
+            .changes => if (known)
+                try std.fmt.allocPrint(a, "{s}: /changes {s} {d} says what changed in the folder.", .{ own, holder, id.? })
+            else
+                try std.fmt.allocPrint(a, "{s} (the newest is {d}; /snapshots {s} lists them): /changes {s} ID.", .{ own, infos[infos.len - 1].id, holder, holder }),
+            .restore => if (has)
+                try std.fmt.allocPrint(a, "{s}, and only the whole folder goes back: /restore {s} {d}.", .{ own, holder, id.? })
+            else
+                try std.fmt.allocPrint(a, "{s} The newest that has it is {d}, and only the whole folder goes back: /restore {s} {d}.", .{
+                    if (known) try std.fmt.allocPrint(a, "Snapshot {d} of {s} has no {s}.", .{ id.?, of, rel }) else try std.fmt.allocPrint(a, "There is no snapshot {d} of {s}.", .{ id.?, of }),
+                    with[with.len - 1],
+                    holder,
+                    with[with.len - 1],
+                }),
+        };
     }
 
     /// `/snapshots [FOLDER]`: a folder's snapshots, or the folders that
@@ -36557,10 +36568,10 @@ test "a_path_inside_a_folder_that_keeps_snapshots_is_told_that_whole_folders_go_
     for (0..3) |_| _ = try f.core.command(a, "/snapshot notes");
     const own = "notes/one has no snapshots of its own. It is in notes, which keeps them";
     try t.expectEqualStrings(own ++ ", and only the whole folder goes back: /restore notes 2.", try f.core.command(a, "/restore notes/one 2"));
-    try t.expectEqualStrings(own ++ " (the newest is 3; /snapshots notes lists them), and only the whole folder goes back: /restore notes ID.", try f.core.command(a, "/restore notes/one 121"));
+    try t.expectEqualStrings("There is no snapshot 121 of notes. The newest that has it is 3, and only the whole folder goes back: /restore notes 3.", try f.core.command(a, "/restore notes/one 121"));
     try t.expectEqualStrings(own ++ ": /changes notes 2 says what changed in the folder.", try f.core.command(a, "/changes notes/one 2"));
     try t.expectEqualStrings(own ++ " (the newest is 3; /snapshots notes lists them): /changes notes ID.", try f.core.command(a, "/changes notes/one 121"));
-    try t.expectEqualStrings(own ++ " (the newest is 3): /snapshots notes lists them, and /restore notes ID puts the whole folder back.", try f.core.command(a, "/snapshots notes/one"));
+    try t.expectEqualStrings(own ++ " (the newest that has it is 3): /snapshots notes lists them, and /restore notes 3 puts the whole folder back.", try f.core.command(a, "/snapshots notes/one"));
     // a folder in it, and a file deeper, the same; nothing was put back
     try expectHas(try f.core.command(a, "/restore notes/sub 3"), "notes/sub has no snapshots of its own. It is in notes, which keeps them, and only the whole folder goes back: /restore notes 3.");
     try expectHas(try f.core.command(a, "/restore notes/sub/deep.md 3"), "notes/sub/deep.md has no snapshots of its own. It is in notes, ");
@@ -36572,6 +36583,7 @@ test "a_path_inside_a_folder_that_keeps_snapshots_is_told_that_whole_folders_go_
     try t.expectEqualStrings("No snapshots of other/x.", try f.core.command(a, "/snapshots other/x"));
     try t.expectEqualStrings("No snapshot 99 of notes.", try f.core.command(a, "/restore notes 99"));
     // the workspace as the one that keeps them
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ other, "x", "a.md" }), .data = "x" });
     try expectHas(try f.core.command(a, "/snapshot /"), "Snapshot 1 of /: ");
     try t.expectEqualStrings("other/x has no snapshots of its own. It is in the workspace, which keeps them, and only the whole folder goes back: /restore / 1.", try f.core.command(a, "/restore other/x 1"));
     // a path that is nowhere, or a slip of the pen: no folder is said to
@@ -36585,6 +36597,48 @@ test "a_path_inside_a_folder_that_keeps_snapshots_is_told_that_whole_folders_go_
     try expectHas(try f.core.command(a, "/restore notes/sub 3"), "notes/sub has no snapshots of its own. It is in notes, which keeps them");
     try expectHas(try f.core.command(a, "/snapshot notes"), "Snapshot 4 of notes: ");
     try t.expectEqualStrings(own ++ ", and only the whole folder goes back: /restore notes 2.", try f.core.command(a, "/restore notes/one 2"));
+}
+
+test "no_answer_names_a_restore_that_would_delete_the_file_it_is_about" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nskip = cache\n");
+    const put = struct {
+        fn at(dir: []const u8, al: std.mem.Allocator, name: []const u8) !void {
+            const abs = try std.fs.path.join(al, &.{ dir, name });
+            try Io.Dir.cwd().createDirPath(t.io, std.fs.path.dirname(abs).?);
+            try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = abs, .data = name });
+        }
+    }.at;
+    try put(notes, a, "cache/x");
+    try expectHas(try f.core.command(a, "/snapshot notes"), "Snapshot 1 of notes: ");
+    // made after it, and what no snapshot keeps: no snapshot has them
+    try put(notes, a, "new.md");
+    try put(notes, a, "sub/new.md");
+    for ([_][]const u8{ "new.md", "sub/new.md", "sub", "cache/x", "cache" }) |name| {
+        const says = try std.fmt.allocPrint(a, "No snapshot of notes has {s}.", .{name});
+        for ([_][2][]const u8{ .{ "/restore", " 1" }, .{ "/restore", " 7" }, .{ "/snapshots", "" } }) |x|
+            try t.expectEqualStrings(says, try f.core.command(a, try std.fmt.allocPrint(a, "{s} notes/{s}{s}", .{ x[0], name, x[1] })));
+    }
+    // a later one has it: that one is named, whatever was asked for
+    try expectHas(try f.core.command(a, "/snapshot notes"), "Snapshot 2 of notes: ");
+    const newest = " The newest that has it is 2, and only the whole folder goes back: /restore notes 2.";
+    try t.expectEqualStrings("Snapshot 1 of notes has no new.md." ++ newest, try f.core.command(a, "/restore notes/new.md 1"));
+    // and when it is gone since the same
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ notes, "new.md" }));
+    try t.expectEqualStrings("Snapshot 1 of notes has no new.md." ++ newest, try f.core.command(a, "/restore notes/new.md 1"));
+    try put(notes, a, "new.md");
+    // done as each answer says, the file asked for is there afterwards
+    for ([_][]const u8{ "/restore notes/new.md 1", "/restore notes/new.md 2", "/restore notes/new.md 9", "/snapshots notes/new.md" }) |line| {
+        const says = try f.core.command(a, line);
+        const at = std.mem.indexOf(u8, says, "/restore notes ").?;
+        const id = says[at + "/restore notes ".len ..];
+        const end = std.mem.indexOfNone(u8, id, "0123456789") orelse id.len;
+        try expectHas(try f.core.command(a, says[at..][0 .. "/restore notes ".len + end]), "Restored notes to ");
+        try t.expect(isIn(&f, notes, "new.md"));
+    }
 }
 
 test "restore_says_how_many_files_the_snapshot_had_left_out" {
