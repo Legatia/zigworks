@@ -426,8 +426,9 @@ pub const Store = struct {
     /// (a test's own: the folders are not harness's to open up, as when
     /// another account owns them)
     no_lift: bool = false,
-    /// (a test's own: a file's mode is not harness's to change either)
-    no_chmod: bool = false,
+    /// Sets the permission bits of an open file that is written in place
+    /// (a test's own stands in for a file whose bits can't be set).
+    set_bits: *const fn (io: Io, out: Io.File, bits: Bits) anyerror!void = setBits,
     /// Called while a snapshot is taken, with a folder's path before it is
     /// gone into and a file's before it is read (a test's own stands in for
     /// something else at work in the folder meanwhile).
@@ -2118,33 +2119,44 @@ pub const Store = struct {
         defer in.close(s.io);
         const had = bitsOf(there);
         const want: ?Bits = f.mode orelse if (had) |h| (if (f.exec) h | ((h & 0o444) >> 2) else h & ~@as(Bits, 0o111)) else null;
-        var narrowed = false;
-        if (has_exec) if (f.mode) |m| if (had) |h| if (h & ~m != 0) {
-            if (s.no_chmod) return error.AccessDenied;
-            try out.setPermissions(s.io, .fromMode(h & m));
-            narrowed = true;
+        const narrow: ?Bits = if (f.mode) |m| if (had) |h| if (h & ~m != 0) h & m else null else null else null;
+        // Its bits will have to be set, before the write or after it: whether
+        // they can be is found out now, by setting those it has. Where they
+        // can't, nothing is written.
+        if (had) |h| if (narrow != null or (want != null and want.? != h)) try s.set_bits(s.io, out, h);
+        // (narrowed, and nothing else yet: on a failure they are as they were)
+        if (narrow) |n| try s.set_bits(s.io, out, n);
+        // From here on every failure is undone: the content first (what
+        // stood there, as the snapshot taken first has it), then the bits.
+        var cut = false;
+        const done: anyerror!void = blk: {
+            out.setLength(s.io, 0) catch |e| break :blk e;
+            cut = true;
+            s.pour(in, out) catch |e| break :blk e;
+            if (want) |m| s.set_bits(s.io, out, m) catch |e| break :blk e;
         };
-        // (not cut: nothing of it was written, so its bits as they were)
-        out.setLength(s.io, 0) catch |e| {
-            if (has_exec and narrowed) out.setPermissions(s.io, .fromMode(had.?)) catch {};
-            return e;
-        };
-        s.pour(in, out) catch |e| {
-            const old: ?File = if (made.stood) |st| st.get(f.path) else null;
-            const back: anyerror!void = if (old) |o| blk: {
-                out.setLength(s.io, 0) catch |x| break :blk x;
-                break :blk s.fill(arena, out, o.sha);
-            } else error.NotKept;
-            if (back) |_| {
-                if (has_exec) if (had) |h| out.setPermissions(s.io, .fromMode(h)) catch {};
-            } else |_| {
-                begun.* = true;
-                made.part = true;
-                s.noteBegun(arena, made.fdir, f.path, out) catch {};
+        done catch |e| {
+            if (cut) {
+                const old: ?File = if (made.stood) |st| st.get(f.path) else null;
+                const back: anyerror!void = if (old) |o| blk: {
+                    out.setLength(s.io, 0) catch |x| break :blk x;
+                    break :blk s.fill(arena, out, o.sha);
+                } else error.NotKept;
+                back catch {
+                    // a half stands there (never open to more than the file
+                    // was): said, noted for the next undo, and with a way back
+                    begun.* = true;
+                    made.part = true;
+                    s.noteBegun(arena, made.fdir, f.path, out) catch {};
+                    return e;
+                };
             }
+            // its content is as it was: so are its bits
+            if (had) |h| if (narrow != null or cut) s.set_bits(s.io, out, h) catch {
+                made.narrowed = true;
+            };
             return e;
         };
-        if (has_exec) if (want) |m| if (bitsOf(try out.stat(s.io)).? != m) try out.setPermissions(s.io, .fromMode(m));
     }
 
     /// Notes that what stands at `rel` (the open file `out`) is the part
@@ -2216,6 +2228,10 @@ pub const Store = struct {
         /// The last file written in place broke off, and what stood there
         /// could not be written back: a part of it is there.
         part: bool = false,
+        /// The last file written in place is as it was, but for its bits:
+        /// they could not be set back, and are those the snapshot has or
+        /// fewer.
+        narrowed: bool = false,
 
         /// A folder that was made, by its path in the kept folder ("": that
         /// folder itself), the mode it is to end with, and what the system
@@ -2353,9 +2369,11 @@ pub const Store = struct {
     /// Why a file was not put back; with what `made.part` adds, once: only
     /// a part of it was written, in place.
     fn whyNotWhole(arena: std.mem.Allocator, e: anyerror, made: *Back) ![]const u8 {
-        if (!made.part) return whyNot(e);
-        made.part = false;
-        return std.fmt.allocPrint(arena, "{s}; only a part of it was written", .{whyNot(e)});
+        defer made.part = false;
+        defer made.narrowed = false;
+        if (made.part) return std.fmt.allocPrint(arena, "{s}; only a part of it was written", .{whyNot(e)});
+        if (made.narrowed) return std.fmt.allocPrint(arena, "{s}; its permission bits are fewer now", .{whyNot(e)});
+        return whyNot(e);
     }
 
     /// What is said of a folder `openRoot` couldn't make.
@@ -2846,6 +2864,10 @@ fn readSome(f: Io.File, io: Io, buf: []u8) !usize {
         error.EndOfStream => 0,
         else => e,
     };
+}
+
+fn setBits(io: Io, out: Io.File, bits: Bits) anyerror!void {
+    if (has_exec) try out.setPermissions(io, .fromMode(bits));
 }
 
 fn writeOut(io: Io, out: Io.File, bytes: []const u8, at: u64) anyerror!void {
@@ -4406,8 +4428,14 @@ test "a_changed_file_in_a_folder_that_takes_no_new_file_is_put_back_all_the_same
 /// what it is given.
 const FullAtFirst = struct {
     var fails: usize = 0;
+    /// (the writes that get through before that)
+    var after: usize = 0;
 
     fn write(io: Io, out: Io.File, bytes: []const u8, at: u64) anyerror!void {
+        if (after > 0) {
+            after -= 1;
+            return out.writePositionalAll(io, bytes, at);
+        }
         if (fails == 0) return out.writePositionalAll(io, bytes, at);
         fails -= 1;
         try out.writePositionalAll(io, bytes[0 .. bytes.len / 2], at);
@@ -4470,6 +4498,79 @@ test "a_file_written_in_place_that_breaks_off_is_as_it_was_or_known_for_harness_
     try t.expectEqualStrings("mine now", try f.get("d/a.md"));
 }
 
+/// A file whose permission bits can't be set at the `fails_at`th try (from
+/// 1) and at none else.
+const NoBits = struct {
+    var fails_at: usize = 0;
+    var calls: usize = 0;
+
+    fn set(io: Io, out: Io.File, bits: Bits) anyerror!void {
+        calls += 1;
+        if (calls == fails_at) return error.AccessDenied;
+        try out.setPermissions(io, .fromMode(bits));
+    }
+};
+
+test "a_write_in_place_whose_last_step_fails_leaves_content_bits_and_record_agreeing" {
+    if (!posix) return;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const begun_at = try std.fmt.allocPrint(a, "store/folders/{s}/begun", .{&folderKey("src")});
+    // the run changes the file and makes it executable: its undo has to
+    // set bits at the end
+    try f.put("d/a.md", "as it was before the run");
+    _ = try runSnap(&f, .before, 41, 0);
+    try f.put("d/a.md", "the run's");
+    try setMode(&f, "d/a.md", 0o755);
+    _ = try runSnap(&f, .after, 41, 0);
+    try setMode(&f, "d", 0o555);
+    defer setMode(&f, "d", 0o755) catch {};
+    f.store.no_lift = true;
+    f.store.set_bits = NoBits.set;
+    // whether the bits can be set is found out before anything is written
+    NoBits.fails_at = 1;
+    NoBits.calls = 0;
+    const no = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(0, no.undone.len);
+    try t.expectEqualStrings("in use or not allowed", no.failed[0].why);
+    try t.expectEqual(0, no.snapshot);
+    try t.expectEqualStrings("the run's", try f.get("d/a.md"));
+    try t.expectEqual(0o755, try modeOf(&f, "d/a.md"));
+    try t.expect(f.gone(begun_at));
+    // it can, and then the last step fails all the same: what stood there
+    // is written back, with its bits; nothing is noted
+    NoBits.fails_at = 3;
+    NoBits.calls = 0;
+    const back = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(0, back.undone.len);
+    try t.expectEqualStrings("in use or not allowed", back.failed[0].why);
+    try t.expectEqual(0, back.snapshot);
+    try t.expectEqualStrings("the run's", try f.get("d/a.md"));
+    try t.expectEqual(0o755, try modeOf(&f, "d/a.md"));
+    try t.expect(f.gone(begun_at));
+    // and when that can't be written back either: the half is noted, said,
+    // and has a way back; the next undo takes it for its own
+    NoBits.fails_at = 3;
+    NoBits.calls = 0;
+    f.store.write_out = FullAtFirst.write;
+    FullAtFirst.after = 1;
+    FullAtFirst.fails = 1;
+    const half = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try t.expectEqual(0, half.undone.len);
+    try t.expectEqualStrings("in use or not allowed; only a part of it was written", half.failed[0].why);
+    try t.expect(half.snapshot > 0);
+    try expectHas(try f.tmp.dir.readFileAlloc(t.io, begun_at, a, .unlimited), "\td/a.md\n");
+    f.store.write_out = writeOut;
+    f.store.set_bits = setBits;
+    const mended = (try f.store.undo(a, 41, f.root, null)).folders[0];
+    try expectNames(&.{"src/d/a.md"}, mended.undone);
+    try t.expectEqualStrings("as it was before the run", try f.get("d/a.md"));
+    try t.expectEqual(0o644, (try modeOf(&f, "d/a.md")) | 0o044);
+    try t.expect(f.gone(begun_at));
+}
+
 test "a_write_in_place_narrows_the_file_on_the_handle_it_writes_with_and_marks_only_what_it_cut" {
     if (!posix) return;
     var f: Fx = undefined;
@@ -4490,7 +4591,9 @@ test "a_write_in_place_narrows_the_file_on_the_handle_it_writes_with_and_marks_o
     f.store.no_lift = true;
     // its mode can't be narrowed (not harness's file): nothing is written,
     // nothing is noted, content and mode are as they were
-    f.store.no_chmod = true;
+    f.store.set_bits = NoBits.set;
+    NoBits.fails_at = 1;
+    NoBits.calls = 0;
     const no = (try f.store.undo(a, 41, f.root, null)).folders[0];
     try t.expectEqual(0, no.undone.len);
     try t.expectEqualStrings("in use or not allowed", no.failed[0].why);
@@ -4500,7 +4603,7 @@ test "a_write_in_place_narrows_the_file_on_the_handle_it_writes_with_and_marks_o
     try t.expect(f.gone(begun_at));
     // narrowed to read-only first, it is still written: by the handle that
     // was open before
-    f.store.no_chmod = false;
+    f.store.set_bits = setBits;
     const u = (try f.store.undo(a, 41, f.root, null)).folders[0];
     try expectNames(&.{"src/d/a.md"}, u.undone);
     try t.expectEqual(0, u.failed.len);
