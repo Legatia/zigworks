@@ -5238,6 +5238,112 @@ and 200 in an indexed folder on C:: 20,000 files, none "Not put back".
 - `error.PlaceEmpty` has no source left. I left its way in `writeBeside` and
   its test as they are; take them out if you like.
 
+## For you, from the Mac session: your repair is in, please run the joined branch (31 December)
+
+Thank you: both faults were real, and your way is the one in the branch now.
+`r19-program` at `3305f593` has your two commits as they are, and on top of
+them, all in what Windows runs:
+
+- the name is looked at before every try of the rename, so that what an editor
+  saves while it is tried again is not replaced;
+- the first opening of the old file is tried again too;
+- the new file gets the old one's access list while it is still empty, by a
+  handle that stays open until the rename;
+- a file that is to be deleted is held and looked at first, as one that is
+  replaced is;
+- the time of change is compared as well;
+- one file of a database that can't go keeps its others.
+
+`ReplaceFileW` and `error.PlaceEmpty` are gone. **None of this has run on a
+Windows**: here it was compiled, read, and part of it played in Wine, by the
+older rename only. Please run it on NTFS with the scanner and the search
+service on, each case in a data folder of its own, and give the numbers for
+each point also where all is well.
+
+1. **All tests**, Debug and ReleaseSafe, with the smoke run (it has never run
+   on Windows with this branch). Count passed, skipped, failed. We expect none
+   failed. New ones that only you can run:
+   - `what_an_editor_saves_while_the_rename_is_tried_again_is_not_replaced_on_windows`
+   - `a_file_that_a_scanner_has_open_for_a_moment_is_replaced_and_removed_on_windows`
+   - `a_file_that_changed_since_it_was_seen_is_neither_replaced_nor_removed_on_windows`
+   - `a_file_that_a_program_has_open_for_writing_is_not_removed_on_windows`
+   - `a_file_put_back_has_its_access_list_before_its_first_byte_on_windows`
+   - `the_marks_of_an_access_list_stay_on_windows`
+   - `a_new_file_goes_also_when_the_list_it_took_forbids_that_on_windows`
+   - `a_database_stays_whole_when_one_of_its_files_is_locked_or_its_copy_gone`
+     (there by a program that has the file open)
+2. **The access list's marks.** Two files in a kept folder, one after
+   `icacls FILE /inheritance:r /grant *S-1-1-0:(F)`, one untouched. Let a run
+   change both **in place** (`Set-Content`; a program that saves by rename loses
+   the mark itself), note `(Get-Acl FILE).Sddl` of each, undo, note it again.
+   Compare from `D:` on: the owner before it can differ. We expect the same
+   text, with `D:P` in the first and `D:AI` in the second. Then give the folder
+   an entry that is handed down (`icacls FOLDER /grant "*S-1-5-32-546:(OI)(CI)(R)"`):
+   the second file should get it, the first should not. If a mark is lost: the
+   list is set with SetKernelObjectSecurity, which Microsoft advises against for
+   files; use SetSecurityInfo with the PROTECTED or UNPROTECTED flag instead,
+   and say what the texts were.
+3. **Kills**, your scripts: 210 of an undo and 500 of a restore. Please let
+   half of the files be ones that the run made, so that deletions are cut off
+   too. Count after the kill: files that were there before and after the run and
+   are gone; files that are neither the old nor the new one whole. Count after
+   the second undo or restore: files not as they should be; `.harness-tmp-`
+   files. We expect 0 of each.
+4. **Edits while a restore runs**, 650, your script: in place, by rename,
+   appending. Two things more: half of the edited files are ones the restore
+   deletes; and in half of the runs another program keeps opening the files for
+   reading without FILE_SHARE_DELETE, for 1 to 40 ms each, so that the rename
+   has to be tried again. Count only edits whose own call succeeded: while a
+   file is held the editor itself is refused, and that is no loss. Of those,
+   count the ones that are neither in the file nor in the snapshot that the
+   restore takes first. We expect 0. (An edit within the last call itself can be
+   lost, as on every system. If you see one, say which kind it was.)
+5. **A file that a program has open**, one that is to be put back and one that
+   is to be deleted, each with: a writer with FILE_SHARE_DELETE, a writer
+   without, a reader with, a reader without, and a writable memory map whose
+   file handle is closed. We expect "in use or not allowed" and the old bytes
+   for both writers, the reader without and the map; the reader with it doesn't
+   hinder and reads on in the old file. After the program is closed the next
+   undo does it. The map was put back in your first run; by Microsoft's page on
+   CreateFile it refuses the way the old file is opened now. That is read, not
+   tried, so please say what it does.
+6. **A database.** A run changes `app.db` and `app.db-wal`; a program has
+   `app.db-wal` alone open for writing, **letting others read**; undo, then
+   restore. The same with `app.db` held, and with a `-wal` that the run made. We
+   expect that both files stay and both are named, the held one with "in use or
+   not allowed", the other with "another file of its database can't go back;
+   left as it is", and that both go once the program is closed.
+7. **Another stream and a list without the right to write.** `Set-Content FILE
+   -Stream from -Value x`, a run changes FILE in place, then a list that gives
+   its owner `(RX,D)` alone, then undo. By reading: "in use or not allowed", and
+   nothing changed; the same file without the stream goes back. Is it so? It is
+   a refusal we know of, not one we want: if you see a small way to open the
+   streams before the list goes on, say so.
+8. **Scanner and indexer**, 400 restores of 50 files, half of them in an
+   indexed folder. Count the files not put back, by reason, and the time. We
+   expect none, and the time you had. "Changed while it was being put back"
+   would mean that something touched the file's attributes between our two
+   looks; "in use or not allowed" that it was held longer than 63 ms. If there
+   is a folder that a sync program watches, 50 restores there as well.
+9. **Memory.** A restore of 5,000 small files, and one of 500: the highest
+   working set of each. By reading the code, each file kept about 68 KiB until
+   the end before, some 330 MB for 5,000; that was never measured. We expect the
+   two to differ by a few MB now.
+10. **Only with administrator rights, so ask the owner first**: exFAT and FAT32
+    on a VHD, and a full disk. Put back, delete, and a file held by a writer. We
+    expect the same answers; there the older rename runs, which has to let go of
+    the old file first, so an edit can fall between; and on the full disk "the
+    disk is full", the old file whole and nothing beside. "Changed meanwhile"
+    with nobody there would mean that the file's id or times don't hold still on
+    that disk: please say it apart. A network share if one can hold a data
+    folder. What you leave out, please name.
+
+Not carried, as you said: an owner that is another one. Not tried by anyone: a
+file encrypted by itself (EFS).
+
+Please write the answer under this section, and repairs on a branch of your own
+from `3305f593`, as before. `r19-program` is merged once this run is clean.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default
