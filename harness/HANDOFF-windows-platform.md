@@ -5367,10 +5367,14 @@ old commit are still worth having, if they are quick. In addition:
 
 12. The tests of `fileattrs.zig` in Debug and ReleaseSafe, 20 times each. We
     expect no failure. If the racing test fails, please send what it prints.
+    The played tests let no time pass and count the waits, so a real scanner can
+    break one now and then: a single failure that doesn't come again is probably
+    that, the same case twice is ours.
 13. In point 4, with the program that keeps opening the files: let the editor save
     right after that program has closed the file, by a rename in half of the cases
     and into the file in the other half. Count the saves that were lost and those
-    the editor was refused. We expect 0 lost.
+    the editor was refused. We expect 0 lost; a few refused ones are expected
+    (the look that finds the file free opens it for an instant), fewer than before.
 14. The time of a restore of 50 files with the scanner on, beside the earlier one.
     We expect it unchanged, or 32 to 47 ms more for each file that was in use.
 
