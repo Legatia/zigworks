@@ -193,9 +193,10 @@ under `harness-vVERSION`.
   couldn't be undone for it. Undo leaves such a file as it is too.
 - Undo and `/restore` look at a database and its `-wal`, `-shm` and `-journal`
   files before the first of them goes back: when one was changed meanwhile, is
-  locked or can't be replaced, all of them stay. When one fails after another
-  went back (a full disk), the rest stays, the answer names both, and the
-  `/restore` at its end puts all of them back as they stood.
+  locked, can't be deleted or has no kept copy any more, all of them stay. When
+  one fails after another went back (a full disk, a file of another account, a
+  damaged copy), the rest stays, the answer says so, and the `/restore` at its
+  end puts all of them back as they stood.
 - A snapshot sees a file that came in the place of another with the same size
   and modification time (`mv` or `cp -p` among the files of one archive or one
   checkout). It took it for unchanged and kept the old content under that name.

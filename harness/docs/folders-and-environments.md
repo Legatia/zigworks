@@ -163,14 +163,15 @@ over, since no snapshot has what it holds now: "Left as they are: big.bin
 there now is written back. Before the first of a database file and its `-wal`,
 `-shm` and `-journal` files goes back or is deleted, harness looks at all that
 are to: when one was changed after that first snapshot, is locked, can't be
-replaced or deleted, or has no kept copy any more, all of them stay ("another
-file of its database changed meanwhile; left as it is", "another file of its
-database can't go back; left as it is"). What shows only while they are written
-(a full disk, a program that writes into one just then) can leave them apart:
-once one failed those not yet done stay, the answer names the files that went
-back and those that didn't, and the `/restore` at its end puts all of them back
-as they stood. What a program writes into one that went back already is not
-looked for. Only you restore; no tool does. The CLI does the same:
+deleted, or has no kept copy any more, all of them stay ("another file of its
+database changed meanwhile; left as it is", "another file of its database can't
+go back; left as it is"). What shows only while they are written (a full disk, a
+file of another account, a damaged copy, a program that writes into one just
+then) can leave them apart: once one failed those not yet done stay, the answer
+says what went back and what didn't (the first 20 of each by name; in a shared
+conversation how many), and the `/restore` at its end puts all of them back as
+they stood. What a program writes into one that went back already is not looked
+for. Only you restore; no tool does. The CLI does the same:
 `harness snapshot list FOLDER`, `take FOLDER [LABEL]`, `changes FOLDER
 ID`, `restore FOLDER ID`.
 
