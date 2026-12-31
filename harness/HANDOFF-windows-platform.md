@@ -5341,6 +5341,22 @@ each point also where all is well.
 Not carried, as you said: an owner that is another one. Not tried by anyone: a
 file encrypted by itself (EFS).
 
+11. **What CI has found since (31 December, run 52975331477).** On its Windows
+    machine the debug pass was clean, the smoke run too. The optimized pass
+    (`zig build test -Doptimize=ReleaseSafe -j2 -Dbrowser-tests=false`) failed one
+    test: `what_an_editor_saves_while_the_rename_is_tried_again_is_not_replaced_on_windows`
+    in `fileattrs.zig`. The optimized build doesn't say which expectation it was.
+    Please run that test alone 50 times in each of the two builds, with a line
+    printed at its end: how many saves went through, how many were lost, and the
+    error's name if `putIn` returned another one than the two it allows. Our
+    guess, not proven: undo tries again just as the other program closes the
+    file, which is when an editor renames its new file into place, and both wake
+    on the same tick of the timer; so the moment between the last look and the
+    rename is hit far more often than by chance. A mend is being written here
+    (after a refusal, wait once more, then look, then rename). Please don't mend
+    it too; the counts are what we need. If lost saves happen without a refusal
+    before them, please say that apart.
+
 Please write the answer under this section, and repairs on a branch of your own
 from `3305f593`, as before. `r19-program` is merged once this run is clean.
 
