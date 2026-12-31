@@ -137,6 +137,8 @@ const UnitTests = struct {
             .target = u.target,
             .optimize = u.optimize,
             .link_libc = u.target.result.os.tag == .macos,
+            // a test that fails says where in the optimized pass too
+            .error_tracing = true,
         });
         mod.addOptions("build_options", options);
         mod.addImport("butler_files", u.butler_files);

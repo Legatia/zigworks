@@ -5347,15 +5347,16 @@ test "a_file_put_back_on_windows_keeps_its_own_access_list" {
 /// What a program prints (`args`), for the tests of what Windows keeps.
 fn printed(a: std.mem.Allocator, args: []const []const u8) ![]const u8 {
     const r = try std.process.run(a, t.io, .{ .argv = args });
-    try t.expect(r.term == .exited and r.term.exited == 0);
-    return r.stdout;
+    if (r.term == .exited and r.term.exited == 0) return r.stdout;
+    std.debug.print("\n{s} ended with {any}: {s}{s}\n", .{ args[args.len - 1], r.term, r.stdout, r.stderr });
+    return error.CommandFailed;
 }
 
 /// The access list of the file `name` in `src`, as text, with its marks.
 fn listOn(f: *Fx, name: []const u8) ![]const u8 {
     const a = f.arena.allocator();
     const out = try printed(a, &.{ "powershell.exe", "-NoProfile", "-Command", try std.fmt.allocPrint(a, "(Get-Acl -LiteralPath '{s}\\{s}').GetSecurityDescriptorSddlForm('Access')", .{ f.src, name }) });
-    try t.expect(std.mem.startsWith(u8, out, "D:"));
+    try t.expectStringStartsWith(out, "D:");
     return out;
 }
 
@@ -6303,7 +6304,7 @@ const ReadOut = struct {
         if (!at_end or st.inode != inode) return r;
         _ = d.statFile(base, after[0..after_len], .{}) catch return r;
         dir = null;
-        act(d) catch {};
+        act(d) catch |e| std.debug.print("\nwhat was to happen meanwhile failed: {t}\n", .{e});
         return r;
     }
     fn renamePreserve(u: ?*anyopaque, a: Io.Dir, from: []const u8, b: Io.Dir, to: []const u8) Io.Dir.RenamePreserveError!void {
