@@ -82,7 +82,8 @@ fn windowsBegin(a: std.mem.Allocator, io: Io, dir: Io.Dir, tmp: []const u8, name
     const all: windows.FILE.SHARE = .{ .READ = true, .WRITE = true, .DELETE = true };
     const wtmp = try std.unicode.wtf8ToWtf16LeAlloc(a, tmp);
     const change = win.read | win.write | win.DELETE | win.WRITE_DAC;
-    const h = win.open(dir.handle, wtmp, change | win.WRITE_OWNER, all, .OPEN) catch try win.open(dir.handle, wtmp, change, all, .OPEN);
+    // (a scanner that opens each new file as it appears may have this one)
+    const h = win.openSoon(io, dir.handle, wtmp, change | win.WRITE_OWNER, all) catch |e| if (e == error.FileBusy) return e else try win.openSoon(io, dir.handle, wtmp, change, all);
     const new: Io.File = .{ .handle = h, .flags = .{ .nonblocking = false } };
     errdefer {
         drop(new);
@@ -302,10 +303,15 @@ const win = struct {
     /// program that has it open for writing is a sharing violation, one that
     /// wants to is refused.
     fn hold(io: Io, dir: windows.HANDLE, name: []const u16, access: u32) !windows.HANDLE {
+        return openSoon(io, dir, name, access, .{ .READ = true, .DELETE = true }) catch |e| if (e == error.FileNotFound) error.ChangedMeanwhile else e;
+    }
+
+    /// `open` of a file that is there, tried again while a program has it
+    /// open in a way that forbids this.
+    fn openSoon(io: Io, dir: windows.HANDLE, name: []const u16, access: u32, share: windows.FILE.SHARE) !windows.HANDLE {
         var tries: u6 = 0;
         while (true) : (tries += 1) {
-            return open(dir, name, access, .{ .READ = true, .DELETE = true }, .OPEN) catch |e| {
-                if (e == error.FileNotFound) return error.ChangedMeanwhile;
+            return open(dir, name, access, share, .OPEN) catch |e| {
                 if (e != error.FileBusy or tries == last_try) return e;
                 pause(io, tries);
                 continue;
@@ -673,6 +679,33 @@ test "a_file_that_changed_since_it_was_seen_is_neither_replaced_nor_removed_on_w
     try t.expectEqualStrings("type", try tmp.dir.readFileAlloc(t.io, "x", a, .unlimited));
     try remove.?(a, t.io, tmp.dir, "x", is);
     try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "x", .{}));
+}
+
+test "a_new_file_that_a_scanner_reads_for_a_moment_takes_its_place_on_windows" {
+    if (replace == null) return;
+    const Scanner = struct {
+        // (it lets nobody delete the file meanwhile, nor rename it)
+        fn run(dir: Io.Dir, has: *std.atomic.Value(bool)) void {
+            const f = win.open(dir.handle, std.unicode.utf8ToUtf16LeStringLiteral("new"), win.read, .{ .READ = true, .WRITE = true }, .OPEN);
+            has.store(true, .release);
+            Io.sleep(t.io, .fromMilliseconds(15), .awake) catch {};
+            windows.CloseHandle(f catch return);
+        }
+    };
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "x", .data = "old" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "new", .data = "new" });
+    var has: std.atomic.Value(bool) = .init(false);
+    const thread = try std.Thread.spawn(.{}, Scanner.run, .{ tmp.dir, &has });
+    defer thread.join();
+    while (!has.load(.acquire)) {}
+    try putIn(a, tmp.dir, try tmp.dir.statFile(t.io, "x", .{}));
+    try t.expectEqualStrings("new", try tmp.dir.readFileAlloc(t.io, "x", a, .unlimited));
+    try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "new", .{}));
 }
 
 /// Reads the file `x` for a while so that nobody can delete it (a viewer, a
