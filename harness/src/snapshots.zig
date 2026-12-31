@@ -6510,6 +6510,40 @@ test "a_database_stays_whole_when_one_of_its_files_is_locked_or_its_copy_gone" {
     };
 }
 
+test "a_database_goes_back_though_another_file_of_the_folder_can_t" {
+    for ([_]bool{ false, true }) |restore| {
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        // (one that comes before the database, one after it)
+        try f.put("a.md", "words");
+        try f.put("app.db", "1");
+        try f.put("app.db-wal", "1 too");
+        try f.put("b.md", "more words");
+        const before = try runSnap(&f, .before, 41, 0);
+        for ([_][]const u8{ "a.md", "app.db", "app.db-wal", "b.md" }) |name| try f.put(name, "the run's");
+        _ = try runSnap(&f, .after, 41, 0);
+        for ([_][]const u8{ "words", "more words" }) |had| {
+            var sum: [32]u8 = undefined;
+            Sha256.hash(had, &sum, .{});
+            try Io.Dir.cwd().deleteFile(t.io, try f.store.objectPath(a, std.fmt.bytesToHex(sum, .lower)));
+        }
+        const failed = if (restore)
+            (try f.store.restore(a, f.source(), before.id, .{})).failed
+        else
+            (try f.store.undo(a, 41, f.root, null)).folders[0].failed;
+        try t.expectEqual(2, failed.len);
+        for (failed) |x| {
+            try t.expect(std.mem.endsWith(u8, x.path, ".md"));
+            try t.expectEqualStrings("its kept copy is gone", x.why);
+        }
+        try t.expectEqualStrings("the run's", try f.get("a.md"));
+        try t.expectEqualStrings("1", try f.get("app.db"));
+        try t.expectEqualStrings("1 too", try f.get("app.db-wal"));
+    }
+}
+
 test "a_database_in_a_read_only_folder_goes_back_whole_or_stays_whole" {
     if (!posix) return;
     // (a file can be put back there, but none deleted)
