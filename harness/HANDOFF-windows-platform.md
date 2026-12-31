@@ -5357,8 +5357,25 @@ file encrypted by itself (EFS).
     it too; the counts are what we need. If lost saves happen without a refusal
     before them, please say that apart.
 
+**Later on 31 December: `r19-program` is at `bc9dd789`.** Three commits more: who
+closes a file on Windows has time to save it (after a refusal harness waits until
+the file is free, then 32 ms more with nothing of its own open there, and only
+then holds, looks and renames), and the optimized pass says where a test failed.
+Nothing else of the program has changed, so what you have already run at
+`3305f593` counts; please go on from `bc9dd789`. For point 11 the counts of the
+old commit are still worth having, if they are quick. In addition:
+
+12. The tests of `fileattrs.zig` in Debug and ReleaseSafe, 20 times each. We
+    expect no failure. If the racing test fails, please send what it prints.
+13. In point 4, with the program that keeps opening the files: let the editor save
+    right after that program has closed the file, by a rename in half of the cases
+    and into the file in the other half. Count the saves that were lost and those
+    the editor was refused. We expect 0 lost.
+14. The time of a restore of 50 files with the scanner on, beside the earlier one.
+    We expect it unchanged, or 32 to 47 ms more for each file that was in use.
+
 Please write the answer under this section, and repairs on a branch of your own
-from `3305f593`, as before. `r19-program` is merged once this run is clean.
+from `bc9dd789`, as before. `r19-program` is merged once this run is clean.
 
 ## Waiting on the owner
 
