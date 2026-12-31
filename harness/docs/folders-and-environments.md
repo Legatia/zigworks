@@ -254,7 +254,9 @@ time, compression and other streams, not its owner, and takes its place in one
 rename. (A low integrity label goes where
 harness can't set it.) There a file that a program has open for writing is
 neither replaced nor deleted: "Not put back" or "Not removed", "in use or not
-allowed". A read-only one is not replaced either, nor one that is encrypted
+allowed". Harness waits a moment for it to be closed, and a little longer once
+it is, since its program may be saving it then: what it saves stays. A read-only
+one is not replaced either, nor one that is encrypted
 (EFS) where a new one is not. Putting files back was tried on Windows 11 with
 NTFS; deleting them was not tried on Windows yet, and neither was with exFAT or
 FAT32, on a network share or on a full disk.
