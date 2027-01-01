@@ -45,6 +45,9 @@ add_library(mediatoroscore STATIC
   src/voice.c
   src/pick.c
   src/pth.c
+  src/safetensors.c
+  src/wan.c
+  src/wanlearn.c
   src/sound.c
   src/dac.c)
 target_include_directories(mediatoroscore PUBLIC include)
@@ -77,7 +80,7 @@ add_executable(mediatoros src/main.c)
 target_link_libraries(mediatoros PRIVATE mediatoroscore)
 
 enable_testing()
-foreach(t json caps plan cost sched exec backend tools approve sandbox fuzz tune pairs giveway tkernel train sort voice pick pth sound dac)
+foreach(t json caps plan cost sched exec backend tools approve sandbox fuzz tune pairs giveway tkernel train sort voice pick pth sound dac safetensors wan)
   add_executable(test_${t} tests/test_${t}.c)
   target_link_libraries(test_${t} PRIVATE mediatoroscore)
   if(t STREQUAL "dac") # a tiny sound codec, and the same with one book alone, written by scripts/voice/make-test-codec.py
@@ -97,6 +100,9 @@ target_compile_definitions(fake_llama_older PRIVATE FAKE_OLDER)
 target_compile_definitions(fake_llama_missing PRIVATE FAKE_MISSING)
 target_compile_definitions(fake_llama_train PRIVATE FAKE_TRAIN)
 add_executable(make_model tests/make_model.c) # a tiny model for the checks of the command
+add_executable(wan_time tests/wan_time.c) # times a step of training a video model; the test tries it on a small one
+target_link_libraries(wan_time PRIVATE mediatoroscore)
+add_test(NAME wan-time COMMAND wan_time try wan-time-small.safetensors)
 add_executable(test_llama tests/test_llama.c)
 target_link_libraries(test_llama PRIVATE mediatoroscore)
 add_executable(test_pictures tests/test_pictures.c)
@@ -117,6 +123,9 @@ add_test(NAME speak-command
 add_test(NAME pictures-command
   COMMAND ${CMAKE_COMMAND} -DMEDIATOROS=$<TARGET_FILE:mediatoros> -DPLAIN=$<TARGET_FILE:fake_llama> -DTRAIN=$<TARGET_FILE:fake_llama_train>
           -DTINY=$<TARGET_FILE:make_model> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/pictures.cmake)
+add_test(NAME wan-command
+  COMMAND ${CMAKE_COMMAND} -DMEDIATOROS=$<TARGET_FILE:mediatoros> -DWANTOOL=$<TARGET_FILE:wan_time> -DPLAIN=$<TARGET_FILE:fake_llama>
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/wan.cmake)
 
 add_test(NAME args
   COMMAND ${CMAKE_COMMAND} -DMEDIATOROS=$<TARGET_FILE:mediatoros> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/args.cmake)

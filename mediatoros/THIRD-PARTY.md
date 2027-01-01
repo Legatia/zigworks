@@ -1,7 +1,7 @@
 # What MediatorOS was written from
 
 No file in this folder is a copy of a file of another project. Some of it was
-written by reading the published source of four other projects, and follows
+written by reading the published source of six other projects, and follows
 them closely: the same arithmetic in the same order, because the numbers have
 to come out the same as theirs. Their licences ask that their notices stay
 with what is taken from them, so they stand here.
@@ -12,22 +12,27 @@ with what is taken from them, so they stand here.
 | [OuteTTS](https://github.com/edwko/OuteTTS) | Apache-2.0 | How a recording becomes what the speech model was trained on: the pieces sound is cut into and the levelling before the codec (`src/dac.c`), the three measurements of a stretch of sound (`src/sound.c`), and the text of a speaker profile and of a prompt (`src/voice.c`); the same in `scripts/voice/`. After `outetts/dac/interface.py` and `outetts/version/v3/`. |
 | [pyloudnorm](https://github.com/csteinmetz1/pyloudnorm) | MIT | How loud a sound is, after ITU-R BS.1770-4, in `src/sound.c` and `scripts/voice/dac.py`: its filters and its gate. |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | The rules by which a token is chosen with chance (`src/pick.c`, after `llama-sampling.cpp`), and the declarations of the library's functions and structures that `src/backend_llama.c` writes out by hand to call it (after its headers). Both at release b13604. |
+| [Wan 2.1](https://github.com/Wan-Video/Wan2.1) | Apache-2.0 | The model that makes video, as far as training it needs: `src/wan.c`, after `wan/modules/model.py` and `attention.py`: its blocks, how the time and the places are marked, and the order of the numbers in a place. Wan 2.2's `model.py` was read beside it for what differs. |
+| [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) | MIT | The five scripts in its script language, `scripts/video/against-sdcpp.dgl`, `against-sdcpp-adapter.dgl`, `prepare-sdcpp.dgl`, `prepare-clips-sdcpp.dgl` and `picture-sdcpp.dgl`, written after its example for Wan 2.1 (`dgl-templates/wan/wan2-1-t2v-1-3b.dgl`) and its guide to that language, at release `master-1307-0a45f1e`. They are for holding the engine here against that library, and for having it code pictures and read texts until that is done here; the program does not use it. |
 
-All four were read in December 2026. None of their code is in this folder or
+All six were read in December 2026. None of their code is in this folder or
 comes with the program. llama.cpp is a library you download yourself, and so
 are the codec's weights (IBM Research's DAC.speech.v1.0, under
 CDLA-Permissive-2.0). The weights files and sound files under `tests/` are
-made up by `scripts/voice/make-test-codec.py`.
+made up by `scripts/voice/make-test-codec.py`. Wan's weights are a download
+of your own as well (under Apache-2.0); the small model its test trains is
+made up by the test.
 
 Where a file here follows one of these projects, its first comment says so.
-OuteTTS's licence asks that changes be marked: nothing of it is here
-unchanged, all of it is written anew in C and in NumPy.
+The licence of OuteTTS and of Wan asks that changes be marked: nothing of
+either is here unchanged, all of it is written anew, in C and in NumPy.
 
-## descript-audio-codec, llama.cpp and pyloudnorm: the MIT licence
+## descript-audio-codec, llama.cpp, pyloudnorm and stable-diffusion.cpp: the MIT licence
 
     Copyright (c) 2023-present, Descript
     Copyright (c) 2023-2026 The ggml authors
     Copyright (c) 2018 Christian Steinmetz
+    Copyright (c) 2023 leejet
 
     Permission is hereby granted, free of charge, to any person obtaining a copy
     of this software and associated documentation files (the "Software"), to deal
@@ -47,10 +52,14 @@ unchanged, all of it is written anew in C and in NumPy.
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
-## OuteTTS: the Apache License, version 2.0
+## OuteTTS and Wan: the Apache License, version 2.0
 
-OuteTTS's repository has no NOTICE file, and its licence file names no
-copyright holder. The licence, as it stands there:
+Neither repository has a NOTICE file, and neither licence file names a
+copyright holder. Wan's source files begin with this line:
+
+    Copyright 2024-2025 The Alibaba Wan Team Authors. All rights reserved.
+
+The licence, as it stands in both:
 
                                      Apache License
                                Version 2.0, January 2004

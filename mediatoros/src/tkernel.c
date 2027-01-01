@@ -33,6 +33,23 @@
 
 static int imin(int a, int b) { return a < b ? a : b; }
 
+/* ---------- numbers too small to count ---------------------------------- */
+
+#if defined(X86_64)
+#define TOO_SMALL 0x8040u /* what would come out too small is nothing, and what comes in too small is nothing */
+unsigned an_tk_calm(void)
+{
+    unsigned was = _mm_getcsr();
+    _mm_setcsr(was | TOO_SMALL);
+    return was;
+}
+
+void an_tk_calm_end(unsigned was) { _mm_setcsr((_mm_getcsr() & ~TOO_SMALL) | (was & TOO_SMALL)); }
+#else
+unsigned an_tk_calm(void) { return 0; }
+void an_tk_calm_end(unsigned was) { (void)was; }
+#endif
+
 /* ---------- threads ----------------------------------------------------- */
 
 #define SLOTS 8
@@ -88,6 +105,7 @@ static void worker(void *arg)
     void (*fn)(void *, int, int) = NULL;
     void *fn_arg = NULL;
     int item;
+    (void)an_tk_calm(); /* the thread is the pool's own: for as long as it lives */
     while ((item = next_item(w->pool, 1, &fn, &fn_arg)) >= 0) {
         fn(fn_arg, item, w->index);
         item_done(w->pool);
@@ -148,6 +166,7 @@ void an_pool_run(an_pool *p, int n, void (*fn)(void *arg, int item, int worker),
     void *a = NULL;
     int item;
     if (n <= 0) return;
+    unsigned was = an_tk_calm(); /* the caller's thread works too, and is the caller's again after */
     an_mutex_lock(&p->m);
     p->fn = fn;
     p->arg = arg;
@@ -163,6 +182,7 @@ void an_pool_run(an_pool *p, int n, void (*fn)(void *arg, int item, int worker),
     while (p->busy > 0) an_cond_wait(&p->done, &p->m, 1.0);
     p->n = p->next = 0;
     an_mutex_unlock(&p->m);
+    an_tk_calm_end(was);
 }
 
 int an_pool_reserve(an_pool *p, int slot, size_t bytes)

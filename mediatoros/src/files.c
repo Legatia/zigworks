@@ -27,6 +27,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -553,3 +554,64 @@ int an_place_free(const char *path, int hold, char *err, size_t errlen)
     if (!hold) an_remove(part);
     return 0;
 }
+
+/* ---------- a file in memory -------------------------------------------- */
+
+#if defined(_WIN32)
+int an_map(an_mapped *m, const char *path)
+{
+    WCHAR w[AN_FS_PATH_MAX];
+    LARGE_INTEGER size;
+    HANDLE file, mapping = NULL;
+    const unsigned char *base = NULL;
+    memset(m, 0, sizeof(*m));
+    if (!path || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, AN_FS_PATH_MAX)) return -1;
+    file = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return -1;
+    if (GetFileSizeEx(file, &size) && size.QuadPart > 0 && (uint64_t)size.QuadPart <= SIZE_MAX)
+        mapping = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (mapping) base = (const unsigned char *)MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+    if (!base) {
+        if (mapping) CloseHandle(mapping);
+        CloseHandle(file);
+        return -1;
+    }
+    m->base = base, m->size = (uint64_t)size.QuadPart, m->os[0] = file, m->os[1] = mapping;
+    return 0;
+}
+
+void an_unmap(an_mapped *m)
+{
+    if (m->base) {
+        UnmapViewOfFile(m->base);
+        CloseHandle((HANDLE)m->os[1]);
+        CloseHandle((HANDLE)m->os[0]);
+    }
+    memset(m, 0, sizeof(*m));
+}
+#else
+int an_map(an_mapped *m, const char *path)
+{
+    struct stat st;
+    int fd;
+    void *p;
+    memset(m, 0, sizeof(*m));
+    fd = path ? open(path, O_RDONLY) : -1;
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size > SIZE_MAX) {
+        close(fd);
+        return -1;
+    }
+    p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return -1;
+    m->base = (const unsigned char *)p, m->size = (uint64_t)st.st_size;
+    return 0;
+}
+
+void an_unmap(an_mapped *m)
+{
+    if (m->base) munmap((void *)m->base, (size_t)m->size);
+    memset(m, 0, sizeof(*m));
+}
+#endif

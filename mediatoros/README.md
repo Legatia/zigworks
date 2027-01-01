@@ -37,6 +37,7 @@ step takes 2 seconds there, where the library used before takes 16 to 18.
 | Fine-tuning by a small adapter, from a text or from questions and answers | done; on the CPU only, with its own training engine for five kinds of model (Qwen3, Qwen2, Llama, SmolLM3, Gemma 3; only Qwen3 tried on a real model), or through a fork of llama.cpp that can train; run for real on Windows |
 | Telling kinds of pictures apart, and fine-tuning on questions about pictures | done; tried with one real model (SmolVLM-256M) on drawn pictures of three shapes: all 15 unseen ones told right, and training taught it an answer it got wrong before. **Photographs were not tried** |
 | One voice for a speech model that writes sound tokens (OuteTTS 1.0) | done, from recordings to a sound file, with the model's sound codec in the program: `voice` makes speaker profiles and lines to train on out of recordings, `finetune` trains, `speak` says a text into a file. **One voice was trained and comes out as that voice, by measuring** (2026-12-24: a voice Windows has built in, 72 sentences, about an hour on eight threads; nobody has heard it, and a person's voice is untried) |
+| A model that makes video (Wan), in the training engine | begun 2026-12-25: the model's arithmetic forwards and backwards, a training step, and the adapter written as the programs that run Wan read it; tested on a small made-up model against a second writing of the same arithmetic. Held against a real model on 2026-12-25, Wan 2.1 T2V 1.3B (1.4 thousand million numbers): shown the same clip of noise and the same text, the engine and stable-diffusion.cpp answer alike to between 0.02 and 0.12 percent of the answer's size, and an adapter the engine wrote is taken whole by that library and changes its answer as it changes the engine's (0.03 percent apart, where the adapter moves the answer by 63). A training step on that model for one picture of 832 by 480 takes 42 to 44 s on ten threads of the Windows PC and 93 to 109 s on two (measured). **A first adapter was trained on it on 2026-12-25, on the processor alone**: from eight drawn pictures of a red disc on a yellow ground and one made-up word, 200 steps in 40 minutes; on a ninth picture held back the loss from noise alone fell from 0.77 to 0.18, and stable-diffusion.cpp, given the adapter, draws a red disc on yellow for that word where it drew something else without it ("A model that makes video" below). A second adapter the same day had two made-up words for two kinds of drawn picture, a text for each picture: held back, each kind's loss from noise alone fell under its own word (0.77 to 0.19, and 0.44 to 0.31) and rose under the other's (to 1.24 and 0.92), so the words are told apart, but the pictures the library then drew had each kind's colour without its shape; after 300 steps more that evening, going on from the written adapter, it draws a red disc for one word and a blue block with straight edges for the other. **The training is a command since that evening, `mediatoros finetune --wan`**, and its first run on the real model was the first training on clips: nine drawn clips of 17 frames of 208 by 128, a disc crossing from left to right, 200 steps in 51 minutes; on the clip held back the loss from noise alone fell from 2.36 to 0.28, and in the library's clip for the word a red round shape crosses a yellow ground from left to right. It is a first proof and no more: made-up words, drawn pictures and clips that are as easy as they get, small sizes, one second. The pictures and clips were coded and the text read by that library, since the picture coder and the text reader are not here yet; the command takes the files it writes. **On 2026-12-31 the 5B of Wan 2.2 learned the disc as well**, with nothing in the engine changed (68 minutes; from noise alone 1.22 before and 0.12 after), and the small model learned a style from twenty real prints: two readers (language models, not told which was which) chose it over the style described in words in five of eight pairs, where seven had been asked for |
 | Agent tools, permissions, audit, JSON-RPC daemon | done, tested and fuzzed |
 | Approvals by a person | done, from the command line |
 | Sandboxing the daemon | Linux: files, programs, network. Windows: writing and programs only. macOS: nothing |
@@ -48,6 +49,10 @@ With Zig 0.17.1, which brings its own C compiler:
 
     zig build                    # zig-out/bin/mediatoros
     zig build test
+    zig build -Doptimize=ReleaseFast    # the one to train with
+
+The first is the build with every check in and is slow: a step of training on the
+small Wan took 22 to 25 s with it and 15.6 s with the last one, on the same eight threads.
 
 With CMake and any C11 compiler:
 
@@ -854,6 +859,353 @@ so when it starts.
 `--sandbox require` refuses to start unless all four hold, `--sandbox off`
 skips it.
 
+### 8. A model that makes video (a first command, with another program's help)
+
+The training engine knows Wan, the video model of Alibaba (Apache-2.0), and
+on 2026-12-25 it trained a first adapter for the real Wan 2.1 T2V 1.3B on a
+desktop processor, with no graphics card in the work. The training is a
+command, `mediatoros finetune --wan`. What is not here yet is done by
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (a
+download of your own, as the model's three files are): coding pictures,
+reading the text, and making a picture at the end. Its `sd-cli` runs the
+scripts in `scripts/video/`:
+
+```
+python scripts/video/draw-discs.py pictures
+sd-cli -M dgl --script scripts/video/prepare-sdcpp.dgl --dgl-arg vae_path=wan_2.1_vae.safetensors
+    --dgl-arg text_path=umt5-xxl-encoder-Q8_0.gguf --dgl-arg pictures=pictures --dgl-arg 'captions=["mediatoros"]'
+    --tensor clips clips.npy --tensor text text.npy
+mediatoros finetune --wan wan2.1_t2v_1.3B_fp16.safetensors --clips clips.npy --texts text.npy --out discs.safetensors
+    --steps 200 --held 1 --threads 10
+sd-cli -M dgl --script scripts/video/picture-sdcpp.dgl --dgl-arg model_path=wan2.1_t2v_1.3B_fp16.safetensors
+    --dgl-arg text_path=umt5-xxl-encoder-Q8_0.gguf --dgl-arg vae_path=wan_2.1_vae.safetensors
+    --dgl-arg prompt=mediatoros --dgl-arg output_path=with.png
+    --dgl-arg with_adapter=true --dgl-arg adapter_path=discs.safetensors
+```
+
+The first line draws nine pictures of 416 by 240: a red disc on a yellow
+ground, somewhere else and of another size each time. The second has the
+library code them as the model takes them, and read the one text they all
+go by, a made-up word. The third trains. It reads from `clips.npy` what size
+the pictures are to the model (a picture of 416 by 240 is one frame of 30
+rows and 52 columns there) and from `text.npy` whether there is one text
+for all or one for each; with `--held 1` eight pictures are learned from
+and the ninth is held back to measure with.
+
+The runs of 2026-12-25 by day, measured below, were made before the command
+was there, with `wan_time learn`: a tool among the tests that does the same
+training through the same engine and is told every size by hand. The check
+of the command holds what the command writes against what that tool writes,
+byte for byte.
+
+Measured on the desktop above (ten of its threads, by day), all 30 blocks
+with an adapter of rank 32, which is 43.7 million numbers that learn:
+
+| | |
+|---|---|
+| A step | 11 to 12 s |
+| 200 steps, with the measuring before and after | 40 min 39 s |
+| Loss on the picture held back, from noise alone | 0.769 before, 0.184 after |
+| The same where the picture shows through the noise | 0.0510 before, 0.0293 after |
+| The adapter | 175 MB, 600 tensors, all of them applied by stable-diffusion.cpp |
+
+"From noise alone" is the one that tells: with nothing to see, all the model
+has to go by is the text, and the picture it was asked about is one it never
+learned from. And the picture the library makes for the word, from the same
+noise, is an ornamental drawing in blue and gold without the adapter and a
+red disc on a yellow ground with it. The library took 335 to 365 s for such
+a picture (20 steps with guidance; 416 by 240) on ten threads, and 25 to 26
+minutes for a clip of 17 frames of that size, which is one second.
+
+One other text was tried with the adapter on, a fox walking through snow:
+it still gave a fox in snow, and no disc. How much the adapter changed that
+picture was not measured.
+
+What this first run was not: single frames and no clip (clips came that
+evening, below), a made-up word for a text and no sentence, and pictures
+that are as easy as pictures get. A step of training takes 42 to
+44 s here for a picture of 832 by 480, and 64 s for a clip of 17 frames of
+416 by 240 (measured, without learning anything from it), so training on
+larger pictures and on clips is a matter of hours on such a PC: slow, and
+possible.
+
+**A text for each picture.** The pictures need not all go by one text.
+`prepare-sdcpp.dgl` takes a list of texts, one for each picture in the order
+of the pictures' names, and `finetune --wan` sees from the file it writes
+that there is a text for each (as many texts as pictures, of 512 rows each,
+which is what the library writes for every text): each picture is then
+learned with its own text, and a picture held back is measured with its
+own.
+
+```
+python scripts/video/draw-discs.py pictures two-kinds
+sd-cli -M dgl --script scripts/video/prepare-sdcpp.dgl --dgl-arg vae_path=wan_2.1_vae.safetensors
+    --dgl-arg text_path=umt5-xxl-encoder-Q8_0.gguf --dgl-arg pictures=pictures
+    --dgl-arg "captions=$(cat pictures.captions.txt)" --tensor clips clips.npy --tensor text text.npy
+mediatoros finetune --wan wan2.1_t2v_1.3B_fp16.safetensors --clips clips.npy --texts text.npy --out two.safetensors
+    --steps 300 --held 4 --threads 10
+```
+
+`two-kinds` draws the nine discs again and, between them, nine blue squares
+on a pale ground, and writes the list of texts: one made-up word for the
+discs and another for the squares. The last disc and the last square are
+held back, and each is there twice: once with its own word and once with
+the other's. With more than one picture held back the training prints the
+loss of each, so the run tells for both words how well each has come to mean its
+own kind of picture, and how badly the other kind.
+
+Run on the same desktop on 2026-12-25 (ten threads; 16 pictures learned
+from, 300 steps at 10.5 to 11.3 s each, 58 min 27 s with the measuring
+before and after), the loss from noise alone on the four held back:
+
+| Held back | before | after |
+|---|---|---|
+| the disc, under the discs' word | 0.769 | 0.193 |
+| the square, under the squares' word | 0.438 | 0.306 |
+| the disc, under the squares' word | 0.735 | 1.242 |
+| the square, under the discs' word | 0.381 | 0.915 |
+
+Each kind got better under its own word and worse under the other's: the
+adapter has learned which word means which. It has not learned to draw
+them. Asked for the discs' word, the library made a plain yellow picture,
+the discs' ground with no disc on it; asked for the squares' word, a
+blurred blue patch on a lighter blue, where without the adapter that word
+gave a green plant. Each kind's colour is there and its shape is not. The
+adapter of one word above drew its disc after 200 steps on eight pictures;
+this one had 150 steps for each kind, and where the picture shows through
+the noise its loss on the disc had come from 0.051 only to 0.046, against
+0.029 there. More steps were the likely remedy, and they came the same
+evening, once a run could go on from a written adapter (below).
+
+Two things this run taught the tools. The library counts a tensor's sides
+from the last, and texts joined on the wrong side make a file with as many
+numbers as it should have and nothing in the right place: the training
+now reads what a NumPy file says of its sides and refuses one that does not
+end as it is read. And the library wants its text reader's 6 GB in memory
+at once, which a PC with a browser open may not have: with
+`--dgl-arg text_params=disk` the two scripts that load it have it read
+from the file as it goes, and the texts come out the same to the last bit.
+
+**Going on from an adapter.** Beside the adapter, as `ADAPTER.optimizer`,
+the training writes what its optimizer remembers: a file of twice the
+adapter's size that no other program reads. With `--from ADAPTER` a later run takes
+both up again, the numbers and the optimizer where it stood, and the chance
+where it stood as well, so that two runs of 300 steps learn what one run of
+600 does. In the test, sixteen steps and sixteen more write the same
+adapter, byte for byte, as thirty-two in one run. What the optimizer
+remembered is marked with the adapter it belongs to and is refused beside
+any other; where that file is not there, as with an adapter that another
+program trained, the optimizer begins anew and the command says so; such
+a run would draw the very clips, times and noises its first steps drew, and
+`--seed N` gives it another chance than the 1 every run takes otherwise.
+
+```sh
+mediatoros finetune --wan wan2.1_t2v_1.3B_fp16.safetensors --clips clips.npy --texts text.npy --out two-more.safetensors \
+    --steps 300 --held 4 --threads 10 --from two.safetensors
+```
+
+Both ways of going on were run on the real model that evening. The
+two-word adapter above was written before there was an optimizer's file,
+so its 300 more steps began with an optimizer anew and with `--seed 2`; the
+clip adapter below went on with what its optimizer remembered, for ten
+steps. Both times the loss on what was held back, measured before the
+first new step, was to the fourth digit what the run before had measured
+after its last (0.0917 and 0.6641; 0.0355 and 0.2778).
+
+**The two words, 300 steps more** (56 min 55 s at 10.4 s a step; the loss
+from noise alone on the four held back):
+
+| Held back | untrained | after 300 steps | after 600 |
+|---|---|---|---|
+| the disc, under the discs' word | 0.769 | 0.193 | 0.127 |
+| the square, under the squares' word | 0.438 | 0.306 | 0.149 |
+| the disc, under the squares' word | 0.735 | 1.242 | 0.918 |
+| the square, under the discs' word | 0.381 | 0.915 | 0.839 |
+
+Each kind got better again under its own word and stayed five to seven
+times worse under the other's. And the pictures have their shapes now. For the discs'
+word the library draws a red disc on a yellow ground. For the squares'
+word it draws a blue block with straight edges and corners on a pale
+ground, which is not the flat square of the training pictures: the block
+is drawn as if seen at an angle, one face lighter than the other. Where
+the picture shows through the noise the disc's loss came to 0.013, from
+0.046 at 300 steps and under the one-word adapter's 0.029. That is one
+picture of each word from one noise, 346 and 360 s each.
+
+**What the command does and does not.** `finetune --wan MODEL --clips FILE
+--texts FILE --out ADAPTER` takes `--steps` (200), `--held` (none), `--rate`
+(0.0002), `--rank` (32), `--blocks` (all), `--threads` (one for every two
+the system shows), `--seed` (1) and `--from`. Like the fine-tuning of a
+text model it works while nobody is waiting for a model and stops while
+somebody is. It writes over nothing: an adapter, or what an optimizer
+remembers, that is there under the name is a reason to stop before any
+work. The adapter is written every fifty steps and at the end, whole or not
+at all, so a run that fails or is stopped after hours leaves the adapter of
+its last fiftieth step, says so, and `--from` goes on from it. What it
+refuses, before a step is taken: a file of clips that does not say how it
+is laid out (plain numbers, or NumPy's with all in one row), clips with
+another count of numbers to a place than the model's picture coder gives,
+rows or columns that are not in twos, as many texts as are neither one nor
+one for each clip, a text of more than 512 rows, and for `--from` anything
+that is not an adapter of this rank for these blocks. It does not code
+pictures, read texts or make a clip: those are still the library's.
+
+**Clips of several frames.** A clip is trained on as a picture is; only the
+preparing differs. `prepare-clips-sdcpp.dgl` takes a list of folders, each
+one clip, its pictures the frames in the order of their names, and has the
+library code them. Wan's picture coder makes one frame of its own out of
+the first and one out of every four after it, so 17 frames of 208 by 128
+come out as 5 of 16 rows and 26 columns: 520 places to the model, hardly
+more than one picture of 416 by 240.
+
+```
+python scripts/video/draw-discs.py clips moving
+sd-cli -M dgl --script scripts/video/prepare-clips-sdcpp.dgl --dgl-arg vae_path=wan_2.1_vae.safetensors
+    --dgl-arg text_path=umt5-xxl-encoder-Q8_0.gguf --dgl-arg "clips=$(cat clips.clips.txt)"
+    --dgl-arg 'captions=["mediatoros"]' --tensor clips clips.npy --tensor text text.npy
+mediatoros finetune --wan wan2.1_t2v_1.3B_fp16.safetensors --clips clips.npy --texts text.npy --out moving.safetensors
+    --steps 200 --held 1 --threads 10
+sd-cli -M dgl --script scripts/video/picture-sdcpp.dgl --dgl-arg model_path=wan2.1_t2v_1.3B_fp16.safetensors
+    --dgl-arg text_path=umt5-xxl-encoder-Q8_0.gguf --dgl-arg vae_path=wan_2.1_vae.safetensors
+    --dgl-arg prompt=mediatoros --dgl-arg clip=true --dgl-arg frames=17 --dgl-arg width=208 --dgl-arg height=128
+    --dgl-arg output_path=with.avi --dgl-arg with_adapter=true --dgl-arg adapter_path=moving.safetensors
+```
+
+`moving` draws nine clips: the red disc crossing the yellow ground from left
+to right at a steady pace, at another height and size and over another
+stretch each time. Eight are learned from and the ninth is held back.
+
+This was the first run of the command on a real model, on the same desktop
+on the evening of 2026-12-25 (ten threads):
+
+| | |
+|---|---|
+| Coding the nine clips and reading the text, by the library on two threads | 8 min 32 s; 43 to 62 s a clip |
+| A step | 14.5 to 14.9 s |
+| 200 steps, with the measuring before and after | 50 min 37 s |
+| Loss on the clip held back, from noise alone | 2.365 before, 0.278 after |
+| The same where the clip shows through the noise | 0.284 before, 0.036 after |
+| The adapter | 175 MB, 600 tensors, all of them applied by stable-diffusion.cpp; what the optimizer remembers, 350 MB |
+| The library's clip of 17 frames for the word (20 steps with guidance) | 447 s with the adapter, 441 s without |
+
+In the clip the library then made for the word, from the same noise both
+times, a red round shape crosses a yellow ground from left to right: in
+every one of the 17 frames there is one red patch of 2,800 to 2,930 dots
+(a disc 30 dots in radius has 2,830), its middle goes from column 76 to
+column 135 by 3 to 5 columns a frame, and it stays in rows 76 and 77.
+Without the adapter the same word gives blurred patches of green, blue and
+black, with red here and there in eleven of the frames and no path to it.
+So the adapter carries the movement as well as the look, into a clip it was
+never shown.
+
+What it is not. The shape is no clean disc: it is a little lumpy and has a
+small red dot above it in every frame, which no training clip has; the
+model seems to make a fruit with a stalk of it. It crosses 59 columns
+where the training clips cross 79 to 141, and is as large as the largest
+of their discs, which are 18 to 29 dots in radius. And it is one made-up word for
+drawn clips that are as easy as clips get, one second of 208 by 128:
+nothing here says how the engine does on filmed clips, on longer ones, or
+with sentences for texts.
+
+**A real style, from real pictures** (2026-12-31). Until here every picture
+was drawn by a script. This time they were prints: "Flowers of a Hundred
+Worlds" by Kamisaka Sekka (1866 to 1942), given into the public domain by the
+Cleveland Museum of Art. Twenty of the sixty to learn from and four held back,
+416 by 240, each with a text that begins with a made-up name for the style and
+then says what is to be seen; 600 steps on the 1.3B model.
+
+| Loss on the four prints held back | before | after 50 steps | after 600 |
+|---|---|---|---|
+| from noise alone | 0.147 | 0.117 | 0.093 |
+| where they show through the noise | 0.141 | 0.129 | 0.128 |
+
+Then eight subjects that are in none of the prints were made twice from the
+same noise: by the model with the adapter, told only the style's made-up name,
+and by the model as it is, told the style in words ("Japanese colour woodblock
+print by Kamisaka Sekka, 1909, Rinpa school, flat areas of soft colour ...").
+Two readers, both language models that were not told what differed, said for
+each pair which is nearer to the prints held back. The mark was set before a
+print was downloaded: seven of eight by both. **It was missed: both chose the
+adapter in five of eight.** Both chose it for a train, a cat, a lighthouse and
+a balloon and neither for a bicycle and a tram, which stayed nearly
+photographs; on a teapot and a fox they differed. What was asked for is
+to be seen in seven of the adapter's eight pictures and in six or seven of the
+others. In a clip of the fox the look
+holds for all 17 frames, while the picture gets a fifth darker and a fine grid
+of dots comes up after the first frame. So a style is learned here from twenty
+pictures, and is not yet carried to every subject. Whether more steps, more
+kinds of subject or clips to learn from mend that was not tried.
+
+A step took 13.1 s with sixteen threads on the eight large cores of a
+processor that has four small ones besides (i7-12700T), and 35 to 38 s with
+ten or twelve threads spread over both kinds: where a processor has two kinds
+of core, keep the training to the large ones.
+
+**The 5B of Wan 2.2** (2026-12-31). The same engine and the same command take
+`wan2.2_ti2v_5B_fp16.safetensors`, 5.0 thousand million numbers, as they are:
+nothing in the engine was changed for it. Its picture coder is another one
+(`wan2.2_vae.safetensors`), which makes 48 numbers out of 16 by 16 dots, so
+the sides of a picture go in thirty-twos and a picture has a quarter of the
+places. The scripts want to be told:
+
+```
+sd-cli -M dgl --script scripts/video/prepare-sdcpp.dgl --dgl-arg family=wan2_2_ti2v
+    --dgl-arg vae_path=wan2.2_vae.safetensors ... --tensor clips clips.npy --tensor text text.npy
+mediatoros finetune --wan wan2.2_ti2v_5B_fp16.safetensors --clips clips.npy --texts text.npy --out discs.safetensors
+sd-cli -M dgl --script scripts/video/picture-sdcpp.dgl --dgl-arg family=wan2_2_ti2v --dgl-arg flow_shift=5.0
+    --dgl-arg cfg_scale=5.0 --dgl-arg fps=24 --dgl-arg model_params=disk --dgl-arg width=832 --dgl-arg height=480 ...
+```
+
+Shown the same noise and the same text, the engine and the library answer 0.02
+to 0.10 percent apart for a picture and 0.22 for a small clip. In that clip
+the library's own two ways of working are 0.22 apart as well, and with its
+16-bit attention off it is 0.13 from the engine. An adapter the engine wrote
+is taken whole (600 of 600 parts) and answers 0.02 percent apart.
+
+Its first lesson was the drawn disc again, the first example of this section,
+with pictures of 448 by 256 (`draw-discs.py pictures 448x256`): eight to learn
+from, one held back, one made-up word. Sixteen threads on the eight large
+cores:
+
+| | |
+|---|---|
+| A step | 19.3 to 19.8 s |
+| 200 steps, with the measuring before and after | 67 min 39 s |
+| Loss on the picture held back, from noise alone | 1.218 before, 0.123 after |
+| The same where the picture shows through the noise | 0.096 before, 0.022 after |
+| The adapter | 323 MB, 80.6 million numbers, all 600 parts taken by the library; what the optimizer remembers, 645 MB |
+
+For the word the library then draws a clean red disc on a yellow ground, where
+the plain model draws a hand on a wicker lid from the same noise. A picture of
+that size took it 9 minutes on eight threads.
+
+**With the fast add-on.** FastWan is a version of the 5B made to need three
+looks in place of twenty times two; it is also to be had as an adapter of 0.66
+GB for the plain model (`fast=true fast_path=FILE cfg_scale=1.0`; all 1,099
+parts are taken). One fox in snow, on eight threads of the desktop above,
+about 10 GB of memory:
+
+| | without | with |
+|---|---|---|
+| A picture of 832 by 480 | 20 min 45 s, sharp | 4 min 22 s, soft, with a fine grain |
+| A clip of 448 by 256, 17 frames | 21 min 30 s (12 steps): no fox | 9 min 10 s: coloured noise |
+| A clip of 832 by 480, 9 frames | not made | 16 min 15 s: a fox |
+
+The 9 frames show a fox that hardly moves. A clip of 17 frames at that size
+was begun and stopped: turning it back into pictures held 21.7 GB, more than
+this PC has beside its other programs.
+
+So **the 5B wants its size**: at 448 by 256 a picture still comes out and a
+clip does not, with the add-on or without. That is one clip of each kind. With
+the add-on more than half of a clip's time goes into turning the numbers back
+into pictures.
+
+What is not here for the 5B: starting a clip from a picture, for which it
+gives every place a time of its own and the engine gives one to the whole
+clip. And the times it learns at are drawn as for the small model (shift 3);
+its makers use 5 when it makes a clip, and which is better to learn with was
+not measured.
+
 ## Benchmarks
 
 [docs/benchmarks.md](docs/benchmarks.md) has the numbers, how they were measured and
@@ -870,7 +1222,7 @@ the script that measures them, `scripts/bench.sh`. In short, on one desktop with
 
 ## Tests
 
-`ctest` and `zig build test` run the same 31 tests. On Linux `zig build test`
+`ctest` and `zig build test` run the same 35 tests. On Linux `zig build test`
 adds one: the daemon with an audit log that is full (`/dev/full`).
 
 - unit tests for each module, including placement and scheduling checked
@@ -883,10 +1235,56 @@ adds one: the daemon with an audit log that is full (`/dev/full`).
   nothing stays loaded or open;
 - fine-tuning with a made-up model that notes what it is shown: nothing kept
   aside is trained on, and only what got better is kept;
+- numbers too small to count (below 1.2e-38, over which a processor of
+  Intel's or AMD's takes a hundred times as long): nothing while the engine
+  works, on each of its threads, and the caller's thread as it was after;
 - the training engine: its sums against plainly written ones, for every kind of
   processor code and every way weights are stored; its slopes against the loss
   measured a little to each side; the whole model against a second one written
   the long way; and a small real model trained through the command;
+- weights in the safetensors format: written and read back with each kind of
+  number, and files that are not what they say (a list that is cut off, parts
+  that overlap or leave gaps, a name twice) refused;
+- a model that makes video: a small made-up one against the same arithmetic
+  written the long way in double precision, on clips of several shapes and
+  with 32 and 16 bits to a number; its slopes against the loss measured a
+  little to each side; a clip that is learned; the adapter's file; a model
+  with a part missing, added or misshapen, refused; and the program that
+  times a step on a made-up model of a real one's sizes, on a small one,
+  with the training from prepared clips that it also does: what is learned
+  from a clip shows on the same clip held back, nothing is learned from a
+  clip held back, the clips held back are the last in the file, and files
+  that are not what they should be are refused; the loss on a clip held
+  back is worked out a second time by the test; with a text for each clip,
+  a clip is learned and measured with its own text and no other (held back
+  with its own text it gets better, with another clip's text worse), the
+  words of `learn` land where they belong, a file that says it is laid
+  out another way than it is read is refused, though it has as many numbers
+  as it should, and a run that goes on from a written adapter comes to the
+  same file as one run of all the steps. The engine's own test has the
+  same to the last bit of every number, an adapter alone taken up with an
+  optimizer that begins anew, and what is refused: an adapter of another
+  rank or for other blocks, one with a tensor missing, misshapen or holding
+  no numbers, and what an optimizer remembered of another adapter, or of
+  this one before a single number of it changed.
+  And the command, `finetune --wan`, on the small model: what it writes is
+  held byte for byte against what the tool writes that is told every size
+  by hand, for clips, single pictures, a text for each, other options and
+  another seed, and twelve steps with six more against eighteen in one run;
+  every file and option it has to refuse is refused before anything is
+  written; nothing is written over; it gives way while a model is in use;
+  and a run that fails after its fiftieth step keeps its adapter, says so,
+  and is gone on from.
+  Not among the tests, because it wants a real model of 2.8 GB, its text
+  reader of 6 GB and another program: `scripts/video/against-sdcpp.py`
+  shows the engine and stable-diffusion.cpp the same clip of noise with the
+  same text and compares what the two answer, and with `--adapter-steps 3`
+  it has the engine learn a little, write its adapter, and that library read
+  it. Run on 2026-12-25 on Wan 2.1 T2V 1.3B: 0.02 to 0.12 percent of the
+  answer's size apart as the library comes, 0.05 with the library's 16-bit
+  arithmetic taken out where it can be, and 0.03 with the adapter on both
+  (`--family wan2_2_ti2v` does the same with the 5B of Wan 2.2, run on 2026-12-31);
+  it stops when the engine is given the other form of one curve on purpose;
 - questions and answers: what is not understood is refused, only answers are
   learned, and text that looks like part of the chat format is not taken for it;
 - pictures: the layer that sorts, against sums worked out the long way; rows
@@ -964,6 +1362,27 @@ read) it was 31: 30 caught at once, four
 of them on Linux, where the mistake shows. The one not caught takes the size
 check of a codec's layer away, which only a weights file with a layer of
 more than a million numbers reaches: no test has one.
+For weights in the safetensors format it was 26: 23 caught, and three that
+change nothing a file can show. For the model that makes video it was 95,
+all caught: three of them (the small number under the roots, which only
+tells where a model's numbers are small) after a test was added for it and
+the engine got one place for each root. For numbers too small to count it
+was 7, all caught. For the training from prepared clips it was 22, all
+caught, three of them only after its test was given a bright clip and a
+dark one in place of two that were alike. For a text of its own for each
+clip, and the loss of each clip held back, it was 26: 25 caught, one of
+them only after the test worked that loss out a second time by itself. The
+one not caught only swaps the words of a line the tool prints while it
+works, which no test reads. For the layout a file says it has it was 10,
+all caught. For going on from a written adapter it was 45: 43 caught, five
+of them only after the tests were extended; of the two not caught, one
+differs only where the system will not say whether a file is there, and
+the other is the number of the step in a line the tool prints. For the
+command that trains a video model it was 50: 49 caught, three of them only
+after its check was extended (a rate with something written after the
+number, one text of as many rows as there are pictures, and which of two
+things wrong is said first); the one not caught changes a word in a line
+that is printed when there is a single clip, and nothing else.
 `zig build test -Donly=voice,cli-voice` runs only the tests named,
 which makes this quick.
 
@@ -978,13 +1397,19 @@ which makes this quick.
 
 ## Next
 
-1. Fine-tuning that forgets less, can continue after a stop, knows more kinds of
+1. Video. Adapters for a real Wan were trained here on a processor alone,
+   from pictures and from clips, with a command, and show in what the model
+   makes (section 8), on drawn pictures, on twenty real prints with a text each,
+   and with the 5B of Wan 2.2. Next: a style that carries to every subject;
+   filmed clips; and the picture coder's way in and the text reader here, so that training
+   needs no other program and the command can take a folder of pictures or clips itself.
+2. Fine-tuning that forgets less, can continue after a stop, knows more kinds of
    model than Qwen3, and runs on a GPU that can finish a step in time.
-2. Run and fine-tune a real model on Linux, with the sandbox on for the daemon,
+3. Run and fine-tune a real model on Linux, with the sandbox on for the daemon,
    and on a discrete GPU.
-3. Training a small model from scratch.
-4. Photographs for the picture sorter. For the voice: a person's, which needs
+4. Training a small model from scratch.
+5. Photographs for the picture sorter. For the voice: a person's, which needs
    someone to record, and someone to hear what comes out.
-5. An NPU backend, which needs a machine with an NPU.
-6. Reading and network limits for the daemon on Windows (an AppContainer,
+6. An NPU backend, which needs a machine with an NPU.
+7. Reading and network limits for the daemon on Windows (an AppContainer,
    which means starting a second process), and a sandbox on macOS.

@@ -1,0 +1,35 @@
+# version: 0.0.0
+# For against-sdcpp.py: what stable-diffusion.cpp's Wan makes of one clip of
+# noise. It saves what the model was shown, the text as the library's reader
+# gives it, and where one whole step of Euler's from `sigma` to nothing leads.
+# That step is seen - sigma * answer, so the model's answer is
+# (seen - after) / sigma, and the model was shown the time 1000 * sigma.
+
+var {
+    model_path = ""
+    text_path = ""
+    vae_path = ""
+    prompt = "a red fox walking through deep snow in a pine forest, low winter sun"
+    width = 416
+    height = 240
+    frames = 1
+    sigma = 1.0
+    seed = 7
+    # "f32" and "off" take the library's 16-bit arithmetic out of two places
+    weights_as = "auto"
+    attention = "auto"
+    family = "wan2"
+    params = "" # "disk": read the weights as they are needed, where memory is short
+}
+
+fn main() {
+    model = load_dit(model_path, family = family, wtype = weights_as, attn_type = attention, params_backend = params)
+    text = load_text_encoder(text_path, family = "wan2", t5_path = text_path, params_backend = params)
+    vae = load_vae(vae_path, family = family)
+    base = tensor::zeros(latent_shape(vae, width = width, height = height, frames = frames))
+    said = encode_prompt(text, prompt, width = width, height = height)
+    rng = make_rng("cpu", seed = seed)
+    seen = tensor::randn_like(base, rng = rng)
+    after = sample(seen, tensor::vector([sigma, 0]), predict = predictor(model, said), method = "euler", rng = rng)
+    return {seen = seen, after = after, text = said.crossattn}
+}

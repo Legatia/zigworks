@@ -5,12 +5,14 @@ const core = [_][]const u8{
     "accel_linux.c", "accel_macos.c", "plan.c",    "cost.c",    "sched.c",         "exec.c",
     "files.c",       "tools.c",       "approve.c", "sandbox.c", "rpc.c",           "giveway.c",
     "tune.c",        "pairs.c",       "bench.c",   "gguf.c",    "train.c",         "sort.c",    "pictures.c",
-    "voice.c",       "pick.c",        "pth.c",
+    "voice.c",       "pick.c",        "pth.c",     "safetensors.c",
+    "wan.c",         "wanlearn.c",
 };
 const unit_tests = [_][]const u8{
     "json",    "caps", "plan", "cost",  "sched",   "exec",    "backend", "tools",
     "approve", "fuzz", "tune", "pairs", "sandbox", "giveway", "tkernel", "train",
-    "sort",    "voice", "pick",  "pth",   "sound",   "dac",
+    "sort",    "voice", "pick",  "pth",   "sound",   "dac",     "safetensors",
+    "wan",
 };
 const flags = [_][]const u8{ "-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Wshadow", "-Wstrict-prototypes", "-Werror" };
 
@@ -83,6 +85,10 @@ pub fn build(b: *std.Build) void {
     make.libs = &.{ lib, ref, tk, sound };
     const exe = b.addExecutable(.{ .name = "mediatoros", .root_module = make.module("src/main.c", &.{}) });
     b.installArtifact(exe);
+    // Times a step of training a video model on a made-up one of a real one's
+    // sizes: `zig build wan-time -Doptimize=ReleaseFast` puts it beside the program.
+    const wan_time = b.addExecutable(.{ .name = "wan_time", .root_module = make.module("tests/wan_time.c", &.{}) });
+    b.step("wan-time", "Build wan_time, which times a step of training a video model").dependOn(&b.addInstallArtifact(wan_time, .{}).step);
 
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
@@ -96,7 +102,7 @@ pub fn build(b: *std.Build) void {
     const only = b.option([]const u8, "only", "Run only these tests, separated by commas (a check of the command is cli-NAME)");
     for (unit_tests ++ [_][]const u8{ "llama", "pictures" }) |name| {
         if (!wanted(only, name)) continue;
-        make.libs = if (std.mem.eql(u8, name, "backend")) &.{ lib, ref_checked, tk, sound } else if (std.mem.eql(u8, name, "tkernel") or std.mem.eql(u8, name, "train")) &.{ lib, ref, tk_checked, sound } else if (std.mem.eql(u8, name, "dac") or std.mem.eql(u8, name, "sound")) &.{ lib, ref, tk, sound_checked } else &.{ lib, ref, tk, sound };
+        make.libs = if (std.mem.eql(u8, name, "backend")) &.{ lib, ref_checked, tk, sound } else if (std.mem.eql(u8, name, "tkernel") or std.mem.eql(u8, name, "train") or std.mem.eql(u8, name, "wan")) &.{ lib, ref, tk_checked, sound } else if (std.mem.eql(u8, name, "dac") or std.mem.eql(u8, name, "sound")) &.{ lib, ref, tk, sound_checked } else &.{ lib, ref, tk, sound };
         const t = b.addExecutable(.{ .name = b.fmt("test_{s}", .{name}), .root_module = make.module(b.fmt("tests/test_{s}.c", .{name}), &.{}) });
         const r = b.addRunArtifact(t);
         if (std.mem.eql(u8, name, "llama")) for (fakes) |f| r.addArtifactArg(f);
@@ -108,6 +114,16 @@ pub fn build(b: *std.Build) void {
         if (std.mem.eql(u8, name, "dac")) r.addFileArg(b.path("tests/far_codec.pth")); // more samples to a step than any codec has
         if (std.mem.eql(u8, name, "dac")) r.addFileArg(b.path("tests/wide_codec.pth")); // and one whose sound depends on too much around it
         r.setCwd(folders.add(b.fmt("{s}/x", .{name}), "").dirname());
+        r.has_side_effects = true;
+        r.expectExitCode(0);
+        unit_step.dependOn(&r.step);
+    }
+
+    // The program that times a video model, on a small one: that it still goes.
+    if (wanted(only, "wan-time")) {
+        const r = b.addRunArtifact(wan_time);
+        r.addArgs(&.{ "try", "small.safetensors" });
+        r.setCwd(folders.add("wan-time/x", "").dirname());
         r.has_side_effects = true;
         r.expectExitCode(0);
         unit_step.dependOn(&r.step);
@@ -138,7 +154,7 @@ pub fn build(b: *std.Build) void {
         std.debug.print("mediatoros: there is no cmake on PATH, so `zig build test` leaves out the checks of the command\n", .{});
         return;
     };
-    for ([_][]const u8{ "args", "daemon", "finetune", "pictures", "run", "voice", "speak" }) |name| {
+    for ([_][]const u8{ "args", "daemon", "finetune", "pictures", "run", "voice", "speak", "wan" }) |name| {
         if (!wanted(only, b.fmt("cli-{s}", .{name}))) continue;
         const r = b.addSystemCommand(&.{cmake});
         r.addPrefixedArtifactArg("-DMEDIATOROS=", exe);
@@ -146,6 +162,7 @@ pub fn build(b: *std.Build) void {
         r.addPrefixedArtifactArg("-DPLAIN=", fakes[0]);
         r.addPrefixedArtifactArg("-DTRAIN=", fakes[3]);
         r.addPrefixedArtifactArg("-DTINY=", tiny);
+        r.addPrefixedArtifactArg("-DWANTOOL=", wan_time);
         r.addArg("-P");
         r.addFileArg(b.path(b.fmt("tests/{s}.cmake", .{name})));
         r.setCwd(folders.add(b.fmt("cli-{s}/x", .{name}), "").dirname());

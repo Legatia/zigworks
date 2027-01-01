@@ -1,0 +1,22 @@
+# version: 0.0.0
+# For against-sdcpp.py --adapter-steps: the same look as against-sdcpp.dgl,
+# at the clip and text that one saved, with an adapter laid on the model.
+
+var {
+    model_path = ""
+    adapter_path = ""
+    seen_file = "seen.npy"
+    text_file = "text.npy"
+    sigma = 1.0
+    family = "wan2"
+    params = ""
+}
+
+fn main() {
+    model = apply_lora(load_dit(model_path, family = family, params_backend = params), load_lora(adapter_path))
+    said = {crossattn = tensor::load(text_file)}
+    seen = tensor::load(seen_file)
+    rng = make_rng("cpu", seed = 1)
+    after = sample(seen, tensor::vector([sigma, 0]), predict = predictor(model, said), method = "euler", rng = rng)
+    return {after = after}
+}

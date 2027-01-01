@@ -1,0 +1,59 @@
+# version: 0.0.0
+# Pictures and their texts made ready for `mediatoros finetune --wan`, by
+# stable-diffusion.cpp, until MediatorOS has a picture coder and a text
+# reader of its own:
+#
+#   sd-cli -M dgl --script prepare-sdcpp.dgl --dgl-arg vae_path=WAN-VAE.safetensors
+#       --dgl-arg text_path=UMT5.gguf --dgl-arg pictures=FOLDER
+#       --dgl-arg 'captions=["TEXT"]'
+#       --tensor clips clips.npy --tensor text text.npy
+#
+# Every picture in the folder is coded by the model's picture coder (the
+# middle of what it would say, not a draw from it) and evened out as the
+# model takes it; all of them go into one tensor, in the order of their
+# names. The pictures must all be of one size, with sides in sixteens.
+#
+# For Wan 2.2 TI2V 5B it is `--dgl-arg family=wan2_2_ti2v` with that model's own
+# picture coder (wan2.2_vae), and sides in thirty-twos: it makes one place out of
+# 32 by 32 dots, where Wan 2.1 makes one out of 16 by 16. The text reader is the same.
+#
+# `captions` is a list: one text for all the pictures, or one for each, in
+# the order of the pictures' names (`["a red disc", "a blue square", ...]`;
+# the command sees from the file written here that there is one for each,
+# and says so when the count is not the pictures'). Each text comes as the model's text reader gives
+# it, 512 rows with those beyond the text left at zero.
+#
+# The text reader is 6 GB and the library wants all of it in memory at once.
+# Where that much is not to be had, `--dgl-arg text_params=disk` has it read
+# the weights from the file as it needs them and let them go again: slower,
+# and within a GB or two.
+
+var {
+    vae_path = ""
+    text_path = ""
+    pictures = "pictures"
+    captions = [""]
+    text_params = ""
+    family = "wan2"
+    width = 416
+    height = 240
+}
+
+fn coded(pixels, vae, rng) {
+    return vae_to_dit_latents(vae, vae_encode(vae, image::to_f32(pixels, channels = 3), rng = rng, posterior = "mode"))
+}
+
+fn said(caption, reader, width, height) {
+    read = encode_prompt(reader, caption, width = width, height = height)
+    return read.crossattn
+}
+
+fn main() {
+    vae = load_vae(vae_path, family = family)
+    text = load_text_encoder(text_path, family = "wan2", t5_path = text_path, params_backend = text_params)
+    rng = make_rng("cpu", seed = 1)
+    clips = tensor::concat(map(image::load_dir(pictures), process = coded, vae = vae, rng = rng), axis = 3)
+    # the library counts a tensor's sides from the last: side 2 of a text is the one a file shows first
+    texts = tensor::concat(map(captions, process = said, reader = text, width = width, height = height), axis = 2)
+    return {clips = clips, text = texts}
+}

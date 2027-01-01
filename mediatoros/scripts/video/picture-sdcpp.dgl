@@ -1,0 +1,71 @@
+# version: 0.0.0
+# A picture or a clip from Wan by stable-diffusion.cpp, without an
+# adapter or with one that `mediatoros finetune --wan` wrote: the same noise both
+# times, so that what differs between the two is the adapter's doing.
+#
+#   sd-cli -M dgl --script picture-sdcpp.dgl --dgl-arg model_path=WAN.safetensors
+#       --dgl-arg text_path=UMT5.gguf --dgl-arg vae_path=WAN-VAE.safetensors
+#       --dgl-arg prompt=TEXT --dgl-arg output_path=OUT.png
+#       [--dgl-arg with_adapter=true --dgl-arg adapter_path=ADAPTER.safetensors]
+#       [--dgl-arg clip=true --dgl-arg frames=17 --dgl-arg output_path=OUT.avi]
+#
+# The output is a picture of one frame, by the ending of its name, or with
+# `clip` a clip of several without sound, 16 frames to the second. With
+# `--tensor latent FILE.npy` what the model made is kept as well, before the
+# picture coder turned it into a picture. Where the 6 GB of the text reader
+# are not to be had in memory at once, `--dgl-arg text_params=disk` has the
+# library read them from the file as it needs them, and `--dgl-arg model_params=disk`
+# does the same for the model.
+#
+# For Wan 2.2 TI2V 5B: `--dgl-arg family=wan2_2_ti2v --dgl-arg flow_shift=5.0 --dgl-arg
+# cfg_scale=5.0 --dgl-arg fps=24` with that model's own picture coder, sides in thirty-twos.
+#
+# A model or an adapter made to need few looks (FastWan: three) goes by noise levels of its
+# own, with new noise before each look and no second text to weigh against: `--dgl-arg
+# fast=true --dgl-arg fast_path=FASTWAN.safetensors --dgl-arg cfg_scale=1.0`. `with_adapter`
+# works beside it.
+
+var {
+    model_path = ""
+    text_path = ""
+    vae_path = ""
+    with_adapter = false
+    adapter_path = ""
+    prompt = ""
+    negative_prompt = "blurry, low quality, text, watermark"
+    output_path = "picture.png"
+    seed = 42
+    width = 416
+    height = 240
+    clip = false
+    frames = 1
+    steps = 20
+    cfg_scale = 6.0
+    text_params = ""
+    model_params = ""
+    family = "wan2"
+    flow_shift = 3.0
+    fps = 16
+    fast = false
+    fast_path = ""
+    fast_levels = [1.0, 0.757, 0.522, 0.0]
+}
+
+fn main() {
+    bare = load_dit(model_path, family = family, params_backend = model_params)
+    plain = if fast { apply_lora(bare, load_lora(fast_path)) } else { bare }
+    model = if with_adapter { apply_lora(plain, load_lora(adapter_path)) } else { plain }
+    text = load_text_encoder(text_path, family = "wan2", t5_path = text_path, params_backend = text_params)
+    vae = load_vae(vae_path, family = family)
+
+    base = tensor::zeros(latent_shape(vae, width = width, height = height, frames = frames))
+    guided = cfg(predictor(model, encode_prompt(text, prompt, width = width, height = height)),
+                 predictor(model, encode_prompt(text, negative_prompt, width = width, height = height)), scale = cfg_scale)
+    sigmas = if fast { tensor::vector(fast_levels) } else { make_sigmas(guided, latent = base, steps = steps, scheduler = "discrete", flow_shift = flow_shift) }
+    rng = make_rng("cpu", seed = seed)
+    start = add_noise(guided, base, tensor::randn_like(base, rng = rng), sigma = sigmas[0])
+    latent = sample(start, sigmas, predict = guided, method = if fast { "lcm" } else { "euler" }, rng = rng)
+    seen = vae_decode(vae, dit_to_vae_latents(vae, latent))
+    saved = if clip { video::save(output_path, {frames = seen, fps_num = fps, fps_den = 1}) } else { image::save(output_path, tensor::reshape(image::to_u8(seen), [3, width, height])) }
+    return {output_path = saved, latent = latent}
+}

@@ -32,7 +32,7 @@ Direction so far:
 ## State
 
 - **Windows 11 works**, built with Zig (`zig build test`) or Visual Studio
-  2022 (`ctest`), 31 tests each (2026-12-24, with pictures, a voice, choosing with chance and the sound codec in). **Linux works**: every test program passes under
+  2022 (`ctest`), 35 tests each (2026-12-25, with the engine for a video model in; 31 the day before, with pictures, a voice, choosing with chance and the sound codec). **Linux works**: every test program passes under
   WSL, built with Zig for musl and glibc. The four CMake checks of the command
   (`tests/*.cmake`) passed there on 2026-12-23, with CMake on Windows starting the
   Linux program through a small relay. That run found two faults no Windows run
@@ -365,7 +365,7 @@ Direction so far:
 ## Building and testing
 
 `zig build test --summary all` builds and runs everything, in about 20 seconds on
-a desktop. The seven checks of the command need CMake; `-Dcmake=PATH` names one that
+a desktop. The eight checks of the command need CMake; `-Dcmake=PATH` names one that
 is not on PATH. One more, the daemon with a full audit log, is in `build.zig`
 itself and runs on Linux only, which has `/dev/full`. Zig starts as many compilers as there are cores. With 20 of them
 and little free memory that failed here and left a broken cache; `-j4` avoids it,
@@ -659,6 +659,94 @@ Looked up and tried on 2026-12-23.
   eighth, not worth a second model file.
 - Its context is rounded up to 256 tokens, so its training pieces are multiples
   of that. The engine takes any length from 2 tokens.
+
+## Video (begun 2026-12-25)
+
+The training engine learns adapters for Wan, Alibaba's video model, on the
+processor alone. `README.md` section 8 has the commands and every number; this is
+what someone who works on it has to know besides.
+
+**What is where**
+
+- `src/safetensors.c`: the file format of every video model and adapter, read
+  and written.
+- `src/wan.c`, `src/wan.h`: the model forwards and backwards, the loss of flow
+  matching, a step of Adam, the adapter written and read back. It takes the model
+  as safetensors with 32 or 16 bits to a number, finds every size from the
+  shapes, and refuses a model with a part it does not know (Wan 2.1's
+  picture-to-video models have one, `img_emb`). Wan 2.1 T2V 1.3B and Wan 2.2 TI2V
+  5B go through it unchanged; the 14B models were never tried.
+- `src/wanlearn.c`: the lesson. Reads the files, draws a clip, a time and a
+  noise for each step, holds clips back, writes every fifty steps.
+- `cmd_finetune_wan` in `src/main.c`: the command, `mediatoros finetune --wan`.
+- `tests/wan_time.c`: a tool that times a step on a model of made-up numbers
+  with a real one's sizes (no download), answers a clip with a real model, and
+  trains the same way as the command while every size is told it by hand.
+  `tests/wan.cmake` holds the command's files against that tool's, byte for byte.
+- `scripts/video/`: what is not here yet and is done by stable-diffusion.cpp
+  (release `master-1307-0a45f1e`): coding pictures, reading texts, making the
+  clip. `against-sdcpp.py` holds the engine against that library on a real
+  model; it is no part of the tests, which need no download.
+
+**How sure the arithmetic is.** The tests hold the engine against the same sums
+written the long way in double precision, and its slopes against the loss. Both
+were written from one reading of Wan's source, so a misreading would be in
+both; the real models settled that. Engine and library answer 0.02 to 0.12
+percent apart on the 1.3B, and 0.02 to 0.10 on the 5B for a picture, 0.22 for
+a small clip. Most of that is the library rounding to 16 bits in places (with
+its fast attention off and its weights widened the 1.3B comes to 0.05); the
+last 0.04 percent on the 1.3B and 0.09 on the clip are not traced. A time that
+is off by one in a thousand shows as 0.3.
+
+**Traps, each of which cost a run**
+
+- *Build with `-Doptimize=ReleaseFast` before a long run.* The plain build
+  takes 22 to 25 s for a step that takes 15.6 s with it.
+- *Keep the training to one kind of core.* On a processor with large and small
+  cores a step took 35 to 38 s over both and 13.1 s on the large ones.
+- *Numbers too small to count.* Slopes below 1.2e-38 made one matrix eight times
+  slower than its twin. `an_tk_calm` in `tkernel.c` has them count as nothing
+  while the engine works.
+- *The library counts a tensor's sides from the last.* Texts joined on the wrong
+  side make a file with as many numbers as it should have and nothing in the
+  right place. The training reads what a NumPy file says of its sides and
+  refuses one that does not end as it is read.
+- *`video::save` in the library's scripts refuses the empty `audio` that its own
+  example passes,* and `image::save` wants whole numbers of 8 bits. A script that
+  fails at its last line has thrown the sampling away: try the writing first.
+- *The 5B makes no small clips.* At 448 by 256 a picture is good and 17 frames are
+  noise, so a clip of that size is no test of anything on that model. Turning 17
+  frames of 832 by 480 back into pictures held 21.7 GB.
+- *The loss from noise alone is not what tells whether a shape will be drawn.*
+  After 300 steps on two words it had fallen well and the pictures had each
+  kind's colour and no shape. The loss where the picture shows through the noise
+  told it (0.046, against 0.029 and 0.013 in the runs that drew the disc).
+
+**What was tried, in short:** a drawn disc for one made-up word, on both models;
+two words for two kinds of drawn picture (300 steps were too few, 600 enough);
+drawn clips of 17 frames, whose movement shows in the library's clip; and one
+style from twenty real prints, which missed the mark set for it beforehand
+(both readers, language models, chose the adapter in five of eight pairs; seven were asked for).
+No filmed clip and no person's judgement yet.
+
+**Not tested:** what the command says when the system stops the training (the text
+fine-tuning's code with other words); that the default of 200 steps is a good
+one; a step on ARM with a real model. For the 5B the times to learn at are
+drawn as for the small model (`SHIFT` is 3 in `src/wanlearn.c`; its makers use 5
+when it makes a clip), and which is better was not measured.
+
+**Run on 2027-01-01, as it came into zigworks:** Windows with Zig 85 of 85 steps
+and with Visual Studio 2022 35 of 35 tests; the unit tests under WSL 77 of 77
+steps, in Debug and ReleaseSafe; the checks `speak`, `voice`, `pictures`,
+`finetune`, `run` and `wan` against the Linux build. It compiles for macOS on
+both processors and for Linux on ARM. It had not run on a Mac yet.
+
+**Open, in this order:** a style that carries to every subject (more steps, or
+more kinds of subject); filmed clips; the picture coder's way in and the text
+reader in C, so that training needs no other program and the command can take a
+folder of pictures; starting a clip from a picture on the 5B, which gives every
+place a time of its own where the engine gives one to the whole clip; larger and
+longer clips. Running stays a library's work, as with llama.cpp.
 
 ## Known gaps
 

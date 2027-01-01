@@ -396,6 +396,53 @@ static void workers(an_pool *pool)
     for (int w = 1; w < 4; w++) CHECK(an_pool_scratch(pool, w, 3) != an_pool_scratch(pool, 0, 3));
 }
 
+/* A number too small to count (below 1.2e-38) is nothing while the pool
+ * works, on each of its threads, where the processor would take a hundred
+ * times as long over it; the caller's own sums are as they were before and
+ * after. */
+enum { SMALL_ITEMS = 400 };
+static struct {
+    float got[SMALL_ITEMS];
+    unsigned char by[SMALL_ITEMS];
+} g_small;
+
+static void small_item(void *arg, int item, int worker)
+{
+    volatile float a = 1e-30f, b = 1e-10f, faint = 1e-40f, large = 1e10f;
+    (void)arg;
+    for (volatile int spin = 0; spin < 2000; spin++) { /* so that the other threads get their turn */
+    }
+    g_small.got[item] = a * b + faint * large; /* one that comes out too small, one that comes in too small */
+    g_small.by[item] = (unsigned char)worker;
+}
+
+static void too_small(an_pool *pool)
+{
+    volatile float a = 1e-30f, b = 1e-10f, faint = 1e-40f, large = 1e10f;
+    int kept = 0, others = 0;
+    CHECK(a * b > 0 && faint * large > 0);
+    for (int round = 0; round < 50 && !others; round++) { /* until another thread than this one took a part */
+        an_pool_run(pool, SMALL_ITEMS, small_item, NULL);
+        for (int i = 0; i < SMALL_ITEMS; i++) kept += g_small.got[i] != 0, others += g_small.by[i] != 0;
+    }
+    CHECK(a * b > 0 && faint * large > 0); /* this thread is the caller's again */
+    /* kept where the compiler has to work them out at once: left to itself it may do a sum later, after the
+     * processor has been told otherwise again */
+    volatile float inside, inside_in, between;
+    unsigned was = an_tk_calm(), again = an_tk_calm();
+    inside = a * b, inside_in = faint * large;
+    an_tk_calm_end(again); /* asked twice, given back twice: the inner one leaves it as the outer one made it */
+    between = a * b + faint * large;
+    an_tk_calm_end(was);
+    CHECK(a * b > 0 && faint * large > 0);
+#if defined(__x86_64__) || defined(_M_X64)
+    CHECK(kept == 0);
+    CHECK(inside == 0 && inside_in == 0 && between == 0);
+#else
+    (void)kept, (void)inside, (void)inside_in, (void)between; /* other processors take such numbers in their stride */
+#endif
+}
+
 int main(void)
 {
     static const char *const kinds[] = {"plain", "avx", "avx2"};
@@ -403,6 +450,7 @@ int main(void)
     int tried = 0;
     CHECK(pool && an_pool_threads(pool) == 4);
     if (pool) workers(pool);
+    if (pool) too_small(pool);
     CHECK(an_pool_new(0) == NULL);
     CHECK(an_tk_use("nothing") == -1);
     for (int k = 0; pool && k < 3; k++) {
