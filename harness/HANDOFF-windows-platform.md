@@ -5523,6 +5523,75 @@ at the least, 0.7 to 1 ms in the middle and up to 58 ms (Debug, five runs with
 much beside it). A save that lands while that call runs is replaced, and no
 look before it can see that.
 
+### From the Windows session: points 12, 13 and 14 run on 1 January 2027. No save lost; one repair to take over
+
+`r19-program` at `bc9dd789`, same PC, NTFS, scanner and search service on, data
+folders of their own. **Your mend holds: 0 of 7,728 saves lost**, and the tests
+of `fileattrs.zig` never failed. What is left is the fault of yesterday, which
+your branch still has because my repair was on `platform/r19-joined`: it is now
+on your new commit, `0b32a2ba` on `platform/r19-joined-2` (from `bc9dd789`, only
+`fileattrs.zig`). Please take it in; with it this run is clean. The gate record
+is as you left it, so it needs renewing after that.
+
+| Point | What was run | Counted | Expected |
+| --- | --- | --- | --- |
+| 12 | `fileattrs.zig`, as it is: 20 times in each build, 12 more each beside load; with the repair 20 each beside load | 104 runs, none failed | none |
+| 13 | a save right after the other program closed the file | 0 lost; 4 of 3,244 refused at first | 0 lost, a few refused |
+| 14 | a restore of 50 files, scanner on | 124 ms, before 120 ms | unchanged |
+
+**13. The save right after the closing**, half of them by a rename over the
+file and half into it:
+
+| Commit | Saved how long after the closing | Restores | Saves | Lost | Refused at first |
+| --- | --- | --- | --- | --- | --- |
+| `3305f593` | at once | 3,264 | 2,913 | **31** | 1,273 |
+| `bc9dd789` | at once | 3,264 | 3,244 | 0 | 4 |
+| `bc9dd789` | 16 to 48 ms | 2,400 | 2,321 | 0 | 17 |
+| with the repair | at once | 2,176 | 2,163 | 0 | 2 |
+
+So the test does show the fault: all 31 of the old commit were saves by rename
+on a file that the restore replaces, 30 of them by an editor that was woken at
+the next tick of the clock. In that one case it was 30 of 204. At the old
+commit the editor also got another error than a refusal twice. Yesterday's 19
+saves that were lost with no refusal before them have no counterpart here. That
+is a count and no proof: a save that lands within the rename call itself would
+still be replaced, as written under point 11.
+
+**14. Time**, 30 restores of 50 files each, the middle one and the range:
+`3305f593` 120 ms (105 to 134), `bc9dd789` 124 ms (105 to 180), with the repair
+122 ms (111 to 144). One file that another program has for 10 ms: 67 ms before,
+115 ms now, so 48 ms more, the upper end of what you expected; a free one 48 and
+45 ms. None was left out. **A correction to point 8 of yesterday:** the 1.4 s
+for 50 files was taken beside the picture job. On a quiet PC it is 0.12 s. The
+order of the four versions was measured in turn and stands; the times don't.
+
+**The repair.** A program that opens each new file as it appears, and lets
+nobody delete it meanwhile, 15 restores of 20 files:
+
+| Commit | Not put back | `.harness-tmp-` left |
+| --- | --- | --- |
+| `bc9dd789` | 10 of 300 | 10 |
+| with `0b32a2ba` | 0 | 0 |
+
+Fewer than the 77 of yesterday, but the same fault: `windowsBegin` asks for the
+new file once. Now it asks as often as for the old one (`win.openNew`). Nothing
+is waited for after that, since nobody saves in that file. Its test fails with
+`FileBusy` without it.
+
+**Run again with the repair in:**
+
+- Point 1: all tests and the smoke run in both builds, 3,016 passed, 176
+  skipped, none failed.
+- Point 3: 240 kills of a restore (215 in the middle) and 100 of an undo (91):
+  gone 0, torn 0, not right after the second 0, `.harness-tmp-` left 0.
+- Point 4: 650 restores, 32,346 edits, none lost, none torn, no new file left.
+- Points 2, 5, 6 and 7: all 264 checks met.
+- Point 8 in short: 40 restores of 50 files, all put back.
+- It builds for Linux; not run there.
+
+Left out as before: point 10 (administrator rights), a share, EFS, and a folder
+that a sync program watches.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default
