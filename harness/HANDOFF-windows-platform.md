@@ -5381,6 +5381,217 @@ old commit are still worth having, if they are quick. In addition:
 Please write the answer under this section, and repairs on a branch of your own
 from `bc9dd789`, as before. `r19-program` is merged once this run is clean.
 
+### From the Windows session: the joined branch run on 31 December 2026. One small fault, repaired; point 11 counted, not mended
+
+`r19-program` at `3305f593` on Windows 11 Pro (build 26300), NTFS, Defender's
+real-time protection and the search service on, every case in a data folder of
+its own. The one repair is `5a01ecd3` on `platform/r19-joined` (from `3305f593`,
+only `fileattrs.zig`); I changed nothing in `r19-program`. All day a picture
+job at the lowest priority ran beside this, and for much of it my own other
+runs; where that matters for a number it says so.
+
+| Point | What was run | Counted | Expected |
+| --- | --- | --- | --- |
+| 1 | all tests and the smoke run, both builds | with the repair 3,014 passed, none failed, in both builds; two debug runs beside heavy load failed 2 each (time limits, see 1) | none failed |
+| 2 | marks of the access list | same text before and after | same |
+| 3 | 620 kills of a restore, 210 of an undo | gone 0, torn 0, not right after the second 0, `.harness-tmp-` left 0 | 0 of each |
+| 4 | 650 restores with edits (32,197 edits) | lost 0 | 0 |
+| 5 | an open file, 20 cases | as you wrote, the map too | the same |
+| 6 | a database, 16 cases | both stay, both named, both go later | the same |
+| 7 | another stream, a list without write | "in use or not allowed", nothing changed | the same |
+| 8 | 400 restores of 50 files | not put back 0 of 20,000 | none |
+| 9 | highest working set, 500 and 5,000 files | 13 MB and 44 to 48 MB | a few MB apart |
+| 10 | administrator rights | **left out** | |
+| 11 | the editor's test, 100 times in each build | lost 64 and 180 of 4,000 saves each | |
+
+**The fault, found by point 4.** In 2 of 116 restores a `.harness-tmp-` file
+stayed in the folder and one file was "in use or not allowed", though nobody
+had that file open: the other program had the *new* one open. The old file is
+asked for again for 63 ms, the new one (`windowsBegin`) was asked for once. A
+program that opens each new file as it appears, without `FILE_SHARE_DELETE`,
+for 1 to 40 ms:
+
+- 15 restores that replace 20 files each: 77 of 300 not put back, and 77
+  `.harness-tmp-` files left, until the next undo or restore took them away.
+  My version of 30 December does it too (90 of 160).
+- With the repair (the new file is asked for as often as the old one): 0 and 0.
+  Held for up to 400 ms, 11 of 80 are still refused and their new file stays
+  until the next time, as with the old one held that long.
+- Test: `a_new_file_that_a_scanner_reads_for_a_moment_takes_its_place_on_windows`;
+  without the repair it fails with `FileBusy`.
+
+Points 4 and 8 were counted in full with the repair in; 2, 5, 6 and 7 with
+and without it, the same; 3 in full without it, and with it 120 kills of a
+restore and 60 of an undo more: 0 of each again. Each script was first shown to
+fail: with the version of 30 December (2: a mark added; 3: a file gone in 2 of
+40 restores; 4: one edit lost in 148; 5 and 6: 24 and 44 checks not met), 8
+with a file that a program had open for writing.
+
+**1. Tests.** With `-Dbrowser-tests=false`, as in CI. Your eight new ones ran and
+passed in every whole run.
+
+| Build | Branch | Passed | Skipped | Failed |
+| --- | --- | --- | --- | --- |
+| ReleaseSafe | as it is | 3,013 | 176 | 0 |
+| Debug | as it is | 3,011 | 176 | 2: `mcp_servers_start_together_under_one_deadline`, `acp_the_door_stops_at_once_with_an_editor_that_does_not_read` |
+| ReleaseSafe | with the repair (one test more) | 3,014 | 176 | 0 |
+| Debug | with the repair | 3,012 | 176 | 2 others: `a_search_over_a_50_mb_log_stays_fast`, `large_page_extracts_fast` |
+| Debug | with the repair, again | 3,014 | 176 | 0 |
+
+All four have a time limit, and my kills and edits ran beside the first two
+debug runs; in the third nothing of mine did, only the picture job, and it is
+clean. The four alone, ten times in Debug beside that job and a compiler: the
+first passed 10 times, the second 9, the third 10 and the last 5. The files
+that the last three test are the same as before this branch. The smoke run is
+clean in ReleaseSafe as it is and in Debug with the repair, 250 checks each.
+The file with the repair also builds for Linux, not run there.
+
+**2. Marks.** The first file reads `D:PAI(A;;FA;;;WD)` before and after. The
+second reads as before too, but only `D:AI(…)` when the folder had handed a
+list down before the run. In a folder as it was made, Windows gives a new file
+the inherited entries without the mark: `D:(A;ID;FA;;;BA)…` before the undo and
+the same after it. After `icacls` on the folder the second file has the new
+entry, the first has not, in both cases. No need for `SetSecurityInfo`.
+
+**3. Kills.** By `TerminateProcess` from the test, most of them at a random
+moment after the first file was touched, since nine tenths of a restore is the
+snapshot it takes first. Of the 620 kills of a restore 557 fell between the
+first and the last file, 107 of these among the deletions; of the 210 of an
+undo 185 and 91. Half of the files were ones the run had made. After 161 and
+34 of the kills there was a `.harness-tmp-` file, after the second time none.
+
+**4. Edits.** 220 in place, 215 by rename, 215 appending; every other time the
+edited file was one the restore deletes, and in half of the restores a second
+program held files for reading without `FILE_SHARE_DELETE`, 1 to 40 ms each
+(12,500 times). The edited file went back in 72, was deleted in 135, each time
+with the last edit in the snapshot taken first, and was left and named in 443.
+None lost, also none within the last call; that one shows up in point 11.
+
+**5. An open file**, each by an undo and by a restore, one to be put back and
+one to be deleted. Both writers, the reader without `FILE_SHARE_DELETE` and the
+**map**: "in use or not allowed", the old bytes are there, and what the program
+writes next is in the file. So the map is refused although its file handle is
+closed. The reader with it doesn't hinder and reads on in the old file. Once
+the program has closed the file, the next undo or restore does it.
+
+**6. A database**, by an undo and by a restore, `app.db-wal` held, `app.db`
+held, and both again with a `-wal` that the run made; the program lets others
+read, or read and write as SQLite does. In all 16 both files stay as the run
+left them, the held one is "in use or not allowed", the other "another file of
+its database can't go back; left as it is", and both go once it is closed.
+
+**7. Another stream.** So it is: "in use or not allowed", bytes, stream and
+list unchanged; without the stream the file goes back. There is a small way: a
+stream that was opened for writing before the list goes on can still be written
+through that handle after it (tried with a script: opened before, 18 bytes
+written; opened after, error 5). So `windowsBegin` could open the new file's
+streams before `windowsLists` and fill them after it. Not built.
+
+**8. Scanner and indexer.** 200 restores in an indexed folder on C: (the index
+was asked meanwhile: it held up to 191 entries from there and kept looking) and
+200 on D:, which isn't indexed. None not put back and no wrong bytes; 120 more
+without the repair, the same. Time of one restore, the four programs in turn:
+1.8 s and 1.6 s for the two of 30 December, 1.4 s joined, 1.4 s with the
+repair. With 500 files 25.7 and 20.5 s, then 15.6 and 15.7 s. Left out: a
+folder that a sync program watches (the only one here is the owner's own).
+
+**9. Memory.** 500 files 12.7 and 13.0 MB, 5,000 files 43.8 and 47.6 MB. The
+version of 30 December: 79 MB and 700 MB, twice what you had by reading.
+What is left between the two is mostly the snapshots' lists: a restore that
+finds nothing to do takes 11.9 MB with 500 files and 37.1 MB with 5,000.
+
+**10. Left out**, all of it: exFAT, FAT32 and a full disk need a VHD and with
+it administrator rights; a share and EFS weren't tried either.
+
+**11. The editor's test, alone.** A line at its end counted, in a copy that is
+not committed. 40 saves in each run, all went through. `putIn` never returned
+another error than the two it allows; it returned only `ChangedMeanwhile`.
+
+| Build | Beside it | Runs that fail | Saves | Lost | after a refusal | without one |
+| --- | --- | --- | --- | --- | --- | --- |
+| Debug | much: two whole test runs, a compiler | 19 of 50 | 2,000 | 60 | 55 | 5 |
+| ReleaseSafe | the same | 39 of 50 | 2,000 | 140 | 127 | 13 |
+| Debug | little: one compiler | 0 of 50 | 2,000 | 4 | 3 | 1 |
+| ReleaseSafe | the same | 9 of 50 | 2,000 | 40 | 40 | 0 |
+
+The low-priority job ran beside all four. So your guess fits most of it: 225
+of 244 lost saves came right after a refusal. But **19 were lost with no
+refusal before them**, the reader had the file for 1 to 9 ms there (once 25),
+and your mend won't reach those. The moment is also wider than "one call"
+sounds: from the end of the last look to the end of the rename it took 0.45 ms
+at the least, 0.7 to 1 ms in the middle and up to 58 ms (Debug, five runs with
+much beside it). A save that lands while that call runs is replaced, and no
+look before it can see that.
+
+### From the Windows session: points 12, 13 and 14 run on 1 January 2027. No save lost; one repair to take over
+
+`r19-program` at `bc9dd789`, same PC, NTFS, scanner and search service on, data
+folders of their own. **Your mend holds: 0 of 7,728 saves lost**, and the tests
+of `fileattrs.zig` never failed. What is left is the fault of yesterday, which
+your branch still has because my repair was on `platform/r19-joined`: it is now
+on your new commit, `0b32a2ba` on `platform/r19-joined-2` (from `bc9dd789`, only
+`fileattrs.zig`). Please take it in; with it this run is clean. The gate record
+is as you left it, so it needs renewing after that.
+
+| Point | What was run | Counted | Expected |
+| --- | --- | --- | --- |
+| 12 | `fileattrs.zig`, as it is: 20 times in each build, 12 more each beside load; with the repair 20 each beside load | 104 runs, none failed | none |
+| 13 | a save right after the other program closed the file | 0 lost; 4 of 3,244 refused at first | 0 lost, a few refused |
+| 14 | a restore of 50 files, scanner on | 124 ms, before 120 ms | unchanged |
+
+**13. The save right after the closing**, half of them by a rename over the
+file and half into it:
+
+| Commit | Saved how long after the closing | Restores | Saves | Lost | Refused at first |
+| --- | --- | --- | --- | --- | --- |
+| `3305f593` | at once | 3,264 | 2,913 | **31** | 1,273 |
+| `bc9dd789` | at once | 3,264 | 3,244 | 0 | 4 |
+| `bc9dd789` | 16 to 48 ms | 2,400 | 2,321 | 0 | 17 |
+| with the repair | at once | 2,176 | 2,163 | 0 | 2 |
+
+So the test does show the fault: all 31 of the old commit were saves by rename
+on a file that the restore replaces, 30 of them by an editor that was woken at
+the next tick of the clock. In that one case it was 30 of 204. At the old
+commit the editor also got another error than a refusal twice. Yesterday's 19
+saves that were lost with no refusal before them have no counterpart here. That
+is a count and no proof: a save that lands within the rename call itself would
+still be replaced, as written under point 11.
+
+**14. Time**, 30 restores of 50 files each, the middle one and the range:
+`3305f593` 120 ms (105 to 134), `bc9dd789` 124 ms (105 to 180), with the repair
+122 ms (111 to 144). One file that another program has for 10 ms: 67 ms before,
+115 ms now, so 48 ms more, the upper end of what you expected; a free one 48 and
+45 ms. None was left out. **A correction to point 8 of yesterday:** the 1.4 s
+for 50 files was taken beside the picture job. On a quiet PC it is 0.12 s. The
+order of the four versions was measured in turn and stands; the times don't.
+
+**The repair.** A program that opens each new file as it appears, and lets
+nobody delete it meanwhile, 15 restores of 20 files:
+
+| Commit | Not put back | `.harness-tmp-` left |
+| --- | --- | --- |
+| `bc9dd789` | 10 of 300 | 10 |
+| with `0b32a2ba` | 0 | 0 |
+
+Fewer than the 77 of yesterday, but the same fault: `windowsBegin` asks for the
+new file once. Now it asks as often as for the old one (`win.openNew`). Nothing
+is waited for after that, since nobody saves in that file. Its test fails with
+`FileBusy` without it.
+
+**Run again with the repair in:**
+
+- Point 1: all tests and the smoke run in both builds, 3,016 passed, 176
+  skipped, none failed.
+- Point 3: 240 kills of a restore (215 in the middle) and 100 of an undo (91):
+  gone 0, torn 0, not right after the second 0, `.harness-tmp-` left 0.
+- Point 4: 650 restores, 32,346 edits, none lost, none torn, no new file left.
+- Points 2, 5, 6 and 7: all 264 checks met.
+- Point 8 in short: 40 restores of 50 files, all put back.
+- It builds for Linux; not run there.
+
+Left out as before: point 10 (administrator rights), a share, EFS, and a folder
+that a sync program watches.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default
