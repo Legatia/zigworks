@@ -45,7 +45,16 @@ under `harness-vVERSION`.
   your own is offered and none of an MCP server that isn't part of
   harness; where one is, the model has every tool for it, and what it
   writes goes beside a file that is there). A renaming that names no file
-  that is there ("Rename my plan to trip.md") still is. A translation or
+  that is there ("Rename my plan to trip.md") still is. A change inside
+  a file you named ("Delete the last line of plan.md", "In plan.md,
+  change Friday to Saturday") is no longer filled in as a new file with
+  made-up words either: the model says what is to be done with the one
+  file, harness reads it, and the changed text goes beside it as
+  plan-2.md. The answer says that the change was made in a copy and that
+  plan.md itself was left as it is. If the text comes back unchanged you
+  read "plan.md is as it was.", and a file too long to fit a request
+  whole is not written anew: the answer says that it is too long to
+  change. A translation or
   a comparison of files you named is given as the answer, and of a name
   that has no file it says "There is no gone.md." "Hello", thanks and a
   goodbye get a short answer of their own, but not after a question of
