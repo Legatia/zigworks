@@ -33,6 +33,17 @@ void an_pool_run(an_pool *p, int n, void (*fn)(void *arg, int item, int worker),
 int an_pool_reserve(an_pool *p, int slot, size_t bytes);
 void *an_pool_scratch(an_pool *p, int worker, int slot);
 
+/* A processor of Intel's or AMD's takes a hundred times as long over a number
+ * smaller than the smallest ordinary one (below 1.2e-38), and training makes
+ * such numbers: a slope behind a gelu that is far out, the square of a small
+ * slope. Nothing that is learned depends on them. While a pool works they
+ * count as nothing, on each of its threads. A caller with sums of its own
+ * between two runs (a step of Adam) asks for the same with an_tk_calm, and
+ * gives what that returned to an_tk_calm_end. On other processors both do
+ * nothing. */
+unsigned an_tk_calm(void);
+void an_tk_calm_end(unsigned was);
+
 /* ---------- which code -------------------------------------------------- */
 
 const char *an_tk_name(void);

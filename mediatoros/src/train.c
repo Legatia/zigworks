@@ -670,12 +670,14 @@ static int train_step(void *user, const int32_t *tokens, const int8_t *learn, do
     t->steps++;
     double c1 = 1.0 - pow(b1, (double)t->steps), c2 = 1.0 - pow(b2, (double)t->steps);
     float step = (float)(rate / c1), even = (float)(1.0 / sqrt(c2));
+    unsigned was = an_tk_calm(); /* the square of a small slope is a number too small to count */
     for (size_t i = 0; i < t->n_p; i++) {
         float g = t->grad[i];
         t->m1[i] = b1 * t->m1[i] + (1 - b1) * g;
         t->m2[i] = b2 * t->m2[i] + (1 - b2) * g * g;
         t->p[i] -= step * t->m1[i] / (sqrtf(t->m2[i]) * even + 1e-8f);
     }
+    an_tk_calm_end(was);
     return 0;
 }
 

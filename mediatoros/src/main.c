@@ -29,6 +29,7 @@
 #include "sandbox.h"
 #include "threads.h"
 #include "tkernel.h"
+#include "wanlearn.h"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -64,7 +65,8 @@ static const struct {
     {"approve", 2, " --full"},
     {"deny", 2, " --full"},
     {"generate", 0, O_MODEL " --ctx= --prompt= --question= --given= --system= --n-out= --picture= --eyes= --temp= --top-k= --top-p= --min-p= --repeat= --repeat-last= --seed="},
-    {"finetune", 0, " --llama= --gguf= --threads= --ctx= --data= --pairs= --out= --rounds= --rate= --rank= --blocks= --engine= --eyes="},
+    {"finetune", 0, " --llama= --gguf= --threads= --ctx= --data= --pairs= --out= --rounds= --rate= --rank= --blocks= --engine= --eyes="
+                    " --wan= --clips= --texts= --steps= --held= --from= --seed="},
     {"sort", 0, " --llama= --gguf= --eyes= --threads= --folder= --list= --out= --rounds= --seed="},
     {"tell", 0, " --llama= --gguf= --eyes= --threads= --sorter= --picture= --folder= --list="},
     {"voice", 0, " --llama= --gguf= --threads= --folder= --out= --recordings= --codec= --profiles="},
@@ -1409,6 +1411,67 @@ static void made_end(made_files *m, int failed)
     memset(m, 0, sizeof(*m));
 }
 
+/* A model that makes video: clips and their texts come made ready in files
+ * (wanlearn.h), and what is learned is an adapter that the programs which
+ * run such models read. */
+static int cmd_finetune_wan(int argc, char **argv, double rate)
+{
+    static const char *const OF_TEXT[] = {"--llama", "--gguf", "--data", "--pairs", "--rounds", "--ctx", "--engine", "--eyes"};
+    char err[300], beside[1100], why[1400] = "";
+    const char *clips = opt(argc, argv, "--clips", NULL), *texts = opt(argc, argv, "--texts", NULL), *out = opt(argc, argv, "--out", NULL);
+    int steps = count_opt(argc, argv, "--steps", 200), held = count_opt(argc, argv, "--held", 0), code = -1;
+    int seed = count_opt(argc, argv, "--seed", 1);
+    an_wan_opts o;
+    memset(&o, 0, sizeof(o));
+    o.weights = opt(argc, argv, "--wan", NULL), o.out = out, o.from = opt(argc, argv, "--from", NULL);
+    o.rank = count_opt(argc, argv, "--rank", 32), o.blocks = count_opt(argc, argv, "--blocks", 0), o.threads = count_opt(argc, argv, "--threads", 0);
+    if (steps < 0 || held < 0 || seed < 0 || o.rank < 0 || o.blocks < 0 || o.threads < 0) return 1;
+    for (size_t i = 0; i < sizeof(OF_TEXT) / sizeof(OF_TEXT[0]); i++)
+        if (flag(argc, argv, OF_TEXT[i])) {
+            fprintf(stderr, "mediatoros: %s goes with a model that writes text, not with --wan\n", OF_TEXT[i]);
+            return 1;
+        }
+    if (!clips || !texts || !out) {
+        fprintf(stderr, "mediatoros: finetune --wan MODEL needs --clips FILE --texts FILE --out ADAPTER: the clips as the model's picture coder gives them and "
+                        "their texts as its text reader does, in files as NumPy writes them\n");
+        return 1;
+    }
+    if (steps < 1 || o.rank < 1 || o.rank > 256 || strlen(out) > 1000) {
+        fprintf(stderr, "mediatoros: --steps needs to be 1 at least, --rank 1 to 256, and the name for --out no longer than 1000\n");
+        return 1;
+    }
+    if (an_background_child()) {
+        an_wl_lesson l = {clips, texts, steps, held, seed, -1, rate};
+        double before[2], after[2];
+        printf("Training with this program's own engine for models that make video (code for %s).\n", an_tk_name());
+        fflush(stdout);
+        if (an_wl_learn(&o, &l, before, after, why, sizeof(why)) != 0) {
+            fflush(stdout);
+            fprintf(stderr, "mediatoros: %s\n", why);
+            if (an_name_free(out) == 0) fprintf(stderr, "mediatoros: %s is complete, and holds what was learned up to its last fiftieth step; --from goes on from it\n", out);
+            return 1;
+        }
+        printf("\n%s is an adapter (LoRA) under the names that stable-diffusion.cpp, ComfyUI and diffusers read.\n"
+               "With --from %s and another --out, a later run goes on where this one stopped.\n", out, out);
+        return 0;
+    }
+
+    /* what can go wrong should do so now, not after hours */
+    snprintf(beside, sizeof(beside), "%s.optimizer", out);
+    if (no_place(out) || no_place(beside)) return 1;
+    if (an_background_run(argv, g_busy, show_pause, &code, err, sizeof(err)) != 0) {
+        fprintf(stderr, "mediatoros: %s\n", err);
+        return 1;
+    }
+    if (code >= 0) return code;
+    double free_gb = (double)an_ram_available() / 1e9; /* 0 where the system does not say, as on macOS */
+    fprintf(stderr, "mediatoros: the training stopped the program, often for lack of memory");
+    if (free_gb > 0) fprintf(stderr, " (%.1f GB are free now)", free_gb);
+    fprintf(stderr, "\n");
+    if (an_name_free(out) == 0) fprintf(stderr, "mediatoros: %s is complete, and holds what was learned up to its last fiftieth step; --from goes on from it\n", out);
+    return 1;
+}
+
 static int cmd_finetune(int argc, char **argv)
 {
     char err[300];
@@ -1420,8 +1483,21 @@ static int cmd_finetune(int argc, char **argv)
     int rounds = count_opt(argc, argv, "--rounds", 3), rank = count_opt(argc, argv, "--rank", 8);
     int blocks = count_opt(argc, argv, "--blocks", 0), code = -1;
     const char *engine = opt(argc, argv, "--engine", "own"), *eyes = opt(argc, argv, "--eyes", NULL);
-    int own = strcmp(engine, "own") == 0;
+    int own = strcmp(engine, "own") == 0, wan = flag(argc, argv, "--wan");
+    static const char *const OF_VIDEO[] = {"--clips", "--texts", "--steps", "--held", "--from", "--seed"};
     if (rounds < 0 || rank < 0 || blocks < 0) return 1;
+    for (size_t i = 0; !wan && i < sizeof(OF_VIDEO) / sizeof(OF_VIDEO[0]); i++)
+        if (flag(argc, argv, OF_VIDEO[i])) {
+            fprintf(stderr, "mediatoros: %s goes with --wan MODEL, a model that makes video\n", OF_VIDEO[i]);
+            return 1;
+        }
+    if (wan) {
+        if (end == given || *end || !(rate > 0 && rate <= 1)) {
+            fprintf(stderr, "mediatoros: --rate needs a number above 0 and up to 1, such as 0.0002, not \"%s\"\n", given);
+            return 1;
+        }
+        return cmd_finetune_wan(argc, argv, rate);
+    }
     if (!own && strcmp(engine, "library") != 0) {
         fprintf(stderr, "mediatoros: --engine is own or library, not \"%s\"\n", engine);
         return 1;
@@ -2443,6 +2519,12 @@ static int usage(void)
          "                                        teach a model from a text or from pairs, on the CPU, while nobody is waiting for a model\n"
          "  mediatoros finetune ... --pairs FILE --eyes FILE ...   pairs whose lines also say \"picture\": \"FILE\"");
     puts("              a line of {\"prompt\": \"...\", \"completion\": \"...\"} is a text as it stands, for a model not made for chat\n"
+         "  mediatoros finetune --wan FILE --clips FILE --texts FILE --out ADAPTER [--steps N] [--held K] [--from ADAPTER]\n"
+         "              [--rate R] [--rank N] [--blocks N] [--threads N] [--seed N]\n"
+         "                                        teach a model that makes video (Wan 2.1, or the 5B of Wan 2.2, as a safetensors\n"
+         "                                        file) from clips or pictures and their texts, on the CPU; what its picture coder\n"
+         "                                        and its text reader make of them comes in files as NumPy writes them (scripts/video\n"
+         "                                        has another program write those); --held K holds the last K back to measure with\n"
          "  mediatoros sort EYES --folder DIR --out LAYER [--rounds N] [--seed N]\n"
          "                                        learn to tell kinds of pictures apart: DIR has a folder for each kind, named as the\n"
          "                                        kind, with at least five pictures in it; or --list FILE with lines of\n"

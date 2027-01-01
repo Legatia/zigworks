@@ -1,0 +1,57 @@
+# version: 0.0.0
+# Clips of several frames and their texts made ready for `mediatoros
+# finetune --wan`, by stable-diffusion.cpp, as `prepare-sdcpp.dgl` does it
+# for single pictures:
+#
+#   sd-cli -M dgl --script prepare-clips-sdcpp.dgl --dgl-arg vae_path=WAN-VAE.safetensors
+#       --dgl-arg text_path=UMT5.gguf --dgl-arg 'clips=["FOLDER", "FOLDER"]'
+#       --dgl-arg 'captions=["TEXT"]'
+#       --tensor clips clips.npy --tensor text text.npy
+#
+# Every folder is one clip: its pictures are the frames, in the order of
+# their names. All clips must have the same count of frames, one more than
+# a count in fours (5, 9, 13, 17 ...), and the same size, with sides in
+# sixteens. The model's picture coder makes one frame of its own out of the
+# first and one out of every four after it: 17 frames of 208 by 128 come out
+# as 5 of 16 rows and 26 columns, which the command reads out of the file
+# that is written here.
+#
+# `captions` and `text_params` are as in `prepare-sdcpp.dgl`: one text for
+# all clips or one for each in the order of the list, and `text_params=disk`
+# where the text reader's 6 GB are not to be had in memory at once.
+
+var {
+    vae_path = ""
+    text_path = ""
+    clips = ["clip"]
+    captions = [""]
+    text_params = ""
+    family = "wan2" # and "wan2_2_ti2v" for Wan 2.2 TI2V 5B, as in `prepare-sdcpp.dgl`
+    width = 208
+    height = 128
+}
+
+# a picture is rows, columns and colours; a clip is frames of those
+fn lifted(pixels) {
+    return tensor::unsqueeze(pixels, axis = 3)
+}
+
+fn coded(folder, vae, rng) {
+    frames = tensor::concat(map(image::load_dir(folder), process = lifted), axis = 3)
+    return vae_to_dit_latents(vae, vae_encode(vae, image::to_f32(frames, channels = 3), rng = rng, posterior = "mode"))
+}
+
+fn said(caption, reader, width, height) {
+    read = encode_prompt(reader, caption, width = width, height = height)
+    return read.crossattn
+}
+
+fn main() {
+    vae = load_vae(vae_path, family = family)
+    text = load_text_encoder(text_path, family = "wan2", t5_path = text_path, params_backend = text_params)
+    rng = make_rng("cpu", seed = 1)
+    # the library counts a tensor's sides from the last: side 4 of a coded clip is the one a file shows first
+    all = tensor::concat(map(clips, process = coded, vae = vae, rng = rng), axis = 4)
+    texts = tensor::concat(map(captions, process = said, reader = text, width = width, height = height), axis = 2)
+    return {clips = all, text = texts}
+}

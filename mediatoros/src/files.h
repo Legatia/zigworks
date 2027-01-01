@@ -7,6 +7,7 @@
 #define MEDIATOROS_FILES_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #define AN_FS_PATH_MAX 4096
@@ -88,5 +89,19 @@ int an_name_free(const char *path);
  * and while it is there no second name for the same file passes this.
  * Returns 0, or -1 with the reason in err. */
 int an_place_free(const char *path, int hold, char *err, size_t errlen);
+
+/* A whole file in memory without reading it: the system brings in what is
+ * touched, and a file larger than the memory still opens. For reading only. */
+typedef struct {
+    const unsigned char *base; /* NULL while nothing is mapped */
+    uint64_t size;
+    void *os[2]; /* the system's own, on Windows */
+} an_mapped;
+/* Returns 0, or -1 when it cannot be opened, is no plain file (a folder
+ * opens on Linux and macOS, and is none) or is empty. m needs nothing done
+ * to it before, and after a -1 nothing is left open. */
+int an_map(an_mapped *m, const char *path);
+/* m as an_map left it, or all zeros; it is all zeros after. */
+void an_unmap(an_mapped *m);
 
 #endif

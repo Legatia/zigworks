@@ -1,11 +1,3 @@
-#if !defined(_WIN32)
-#define _POSIX_C_SOURCE 200809L
-#define _DEFAULT_SOURCE 1
-#if defined(__APPLE__)
-#define _DARWIN_C_SOURCE 1
-#endif
-#endif
-
 #include "gguf.h"
 
 #include "files.h"
@@ -15,16 +7,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 enum { T_U8, T_I8, T_U16, T_I16, T_U32, T_I32, T_F32, T_BOOL, T_STRING, T_ARRAY, T_U64, T_I64, T_F64, T_COUNT };
 static const unsigned char SIZE_OF[T_COUNT] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
@@ -40,17 +22,13 @@ typedef struct {
 } note;
 
 struct an_gguf {
-    const unsigned char *base;
-    uint64_t size;
+    an_mapped map;
     note *notes;
     uint64_t n_notes;
     an_gguf_tensor *tensors;
     char *names;
     uint64_t *offsets; /* of each matrix, from where the data starts */
     int n_tensors;
-#if defined(_WIN32)
-    HANDLE file, mapping;
-#endif
 };
 
 static int fail(char *err, size_t errlen, const char *fmt, ...)
@@ -61,54 +39,6 @@ static int fail(char *err, size_t errlen, const char *fmt, ...)
     va_end(ap);
     return -1;
 }
-
-/* ---------- the file in memory ------------------------------------------ */
-
-#if defined(_WIN32)
-static int map_file(an_gguf *g, const char *path)
-{
-    WCHAR w[AN_FS_PATH_MAX];
-    LARGE_INTEGER size;
-    g->file = INVALID_HANDLE_VALUE;
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, AN_FS_PATH_MAX)) return -1;
-    g->file = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (g->file == INVALID_HANDLE_VALUE || !GetFileSizeEx(g->file, &size) || size.QuadPart <= 0) return -1;
-    g->mapping = CreateFileMappingW(g->file, NULL, PAGE_READONLY, 0, 0, NULL);
-    if (!g->mapping) return -1;
-    g->base = (const unsigned char *)MapViewOfFile(g->mapping, FILE_MAP_READ, 0, 0, 0);
-    g->size = (uint64_t)size.QuadPart;
-    return g->base ? 0 : -1;
-}
-
-static void unmap_file(an_gguf *g)
-{
-    if (g->base) UnmapViewOfFile(g->base);
-    if (g->mapping) CloseHandle(g->mapping);
-    if (g->file != INVALID_HANDLE_VALUE) CloseHandle(g->file);
-}
-#else
-static int map_file(an_gguf *g, const char *path)
-{
-    struct stat st;
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) return -1;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size > SIZE_MAX) {
-        close(fd);
-        return -1;
-    }
-    void *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (p == MAP_FAILED) return -1;
-    g->base = (const unsigned char *)p;
-    g->size = (uint64_t)st.st_size;
-    return 0;
-}
-
-static void unmap_file(an_gguf *g)
-{
-    if (g->base) munmap((void *)g->base, (size_t)g->size);
-}
-#endif
 
 /* ---------- reading ----------------------------------------------------- */
 
@@ -217,7 +147,7 @@ size_t an_gguf_row_bytes(uint32_t type, uint64_t n)
 
 static int parse(an_gguf *g, char *err, size_t errlen)
 {
-    reader r = {g->base, 0, g->size, 0};
+    reader r = {g->map.base, 0, g->map.size, 0};
     const unsigned char *magic = take(&r, 4);
     if (!magic || memcmp(magic, "GGUF", 4) != 0) return fail(err, errlen, "it is not a GGUF file");
     uint32_t version = take_u32(&r);
@@ -231,7 +161,7 @@ static int parse(an_gguf *g, char *err, size_t errlen)
         note *k = &g->notes[i];
         k->key = take_string(&r, &k->key_len);
         k->type = take_u32(&r);
-        k->value = g->base + r.at;
+        k->value = g->map.base + r.at;
         skip_value(&r, k->type, 0);
         if (r.bad) return fail(err, errlen, "its notes run past its end");
         g->n_notes = i + 1;
@@ -293,13 +223,13 @@ static int parse(an_gguf *g, char *err, size_t errlen)
         }
     }
     uint64_t start = r.at + (align - r.at % align) % align;
-    if (start > g->size) return fail(err, errlen, "it ends before its data starts");
+    if (start > g->map.size) return fail(err, errlen, "it ends before its data starts");
     for (int i = 0; i < g->n_tensors; i++) {
         an_gguf_tensor *t = &g->tensors[i];
         if (!t->bytes) continue; /* of a kind this program does not compute with */
-        if (g->offsets[i] > g->size - start || t->bytes > g->size - start - g->offsets[i])
+        if (g->offsets[i] > g->map.size - start || t->bytes > g->map.size - start - g->offsets[i])
             return fail(err, errlen, "its matrix %s runs past its end: the file is cut short or damaged", t->name);
-        t->data = g->base + start + g->offsets[i];
+        t->data = g->map.base + start + g->offsets[i];
     }
     return 0;
 }
@@ -314,7 +244,7 @@ an_gguf *an_gguf_open(const char *path, char *err, size_t errlen)
         return NULL;
     }
     if (*(const unsigned char *)&one != 1) an_strlcpy(why, "this kind of computer stores numbers the other way round", sizeof(why));
-    else if (!path || map_file(g, path) != 0) an_strlcpy(why, "it cannot be opened, or is empty", sizeof(why));
+    else if (an_map(&g->map, path) != 0) an_strlcpy(why, "it cannot be opened, or is empty", sizeof(why));
     else if (parse(g, why, sizeof(why)) == 0) return g;
     fail(err, errlen, "cannot read the model %s: %s", path ? path : "", why);
     an_gguf_close(g);
@@ -324,7 +254,7 @@ an_gguf *an_gguf_open(const char *path, char *err, size_t errlen)
 void an_gguf_close(an_gguf *g)
 {
     if (!g) return;
-    unmap_file(g);
+    an_unmap(&g->map);
     free(g->notes);
     free(g->tensors);
     free(g->names);
