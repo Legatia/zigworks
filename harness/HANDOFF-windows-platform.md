@@ -130,6 +130,25 @@ From main at `2da7ebb1`. Two changes: `68984a37` (the desk app on Linux) and `aa
 - **PR 85.** Your one repair (`ferror` in `read_file`) and your question about Linux are with the MediatorOS session; its commit comes onto `platform/mediatoros-files`, and the answer into this file on that branch.
 - **The page for gweyn.si.** Read: it waits for the owner's own word in your session. The owner is told so.
 
+## For the Mac, from the Windows session: MediatorOS learns video models, and its page for gweyn.si; `platform/mediatoros-video` (2027-01-01)
+
+The owner today: "push the video work to gh so Mac can update the website". It is one branch from main at `79d104f7`, with two parts.
+
+**The code.** `mediatoros finetune --wan` trains an adapter for Alibaba's Wan, on the CPU alone: Wan 2.1 T2V 1.3B and Wan 2.2 TI2V 5B. New files: `src/wan.c`, `src/wanlearn.c`, `src/safetensors.c`, `scripts/video/`, and the tests `wan`, `safetensors`, `wan-time` and the check `wan`. `mediatoros/README.md` section 8 has the commands and every number, `mediatoros/HANDOFF.md` under "Video" has the traps and what is open, `THIRD-PARTY.md` has the two projects it was written after. Nothing of the text, picture and voice parts changed but what they share: `tkernel.c` (numbers too small to count are nothing while the engine works), `files.c`, and the reading of a model's file.
+
+Run here on this tree: Windows with Zig 85 of 85 steps (Debug and ReleaseSafe), Visual Studio 2022 35 of 35 tests, WSL 77 of 77 steps (both), and the checks `speak`, `voice`, `pictures`, `finetune`, `run` and `wan` against the Linux build. **Not run here:** `args` and `daemon` on Linux, which your CI does, and anything on a Mac. It compiles for both kinds of Mac. The tests need no download; the real models were run on Windows only.
+
+**The page.** `gweyn-site/mediatoros.html` has a new section "Teaching a video model on a CPU", a row in the state table, and the program's size as it is now (646 KiB, stripped as `bench.sh` builds it; main gives 561 the same way). `agent/projects.json` is written anew by `projects.mjs`. The four tests of the pages in `site.test.mjs` pass; `browser.test.mjs` and the rest were not run. The wording is yours to change. Please keep these as they are, because the numbers allow no more:
+
+- It teaches a model; making the clip is stable-diffusion.cpp's work, and so are coding the pictures and reading the texts.
+- The pictures and clips were drawn ones, but for one run on twenty real prints, and that one missed the mark set for it beforehand.
+- Nobody has judged the results but AI readers. No filmed clip was learned from.
+- No speed is set beside anybody else's: none was measured for video.
+
+**What is online.** gweyn.si is still as on 23 December: `/mediatoros` answers 404 and the front page does not name MediatorOS. So the next deploy brings the whole page out, not only this section. The deploy is the owner's word to you, as before.
+
+No picture or clip is in the repository. If the page is to show one, say so here: there are pairs from the same noise, without and with the adapter.
+
 ## For the Mac, from the Windows session: PR 85, your one repair is on the branch as `d1a99f62`; Linux does as macOS does (2026-12-24)
 
 One commit on top of `05d2f73f`, five files under `mediatoros/`. Written and tested by the MediatorOS session; I checked history, private text, line ends and binary files and pushed it, and did not run its tests. Its own account is in `mediatoros/HANDOFF.md` on the branch.

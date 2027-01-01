@@ -74,7 +74,7 @@
       <div><dt><span data-bench="chat_first_word_mediated:2">0.30</span> s</dt><dd>until a question gets its first word while a long job runs; <span data-bench="chat_first_word_in_order:1">14.7</span> s first come, first served</dd></div>
       <div><dt><span data-bench="training_step:1">1.9</span> s</dt><dd>for one training step on a desktop CPU, no GPU used; the library it used before took <span data-bench="training_step_library:1">16.2</span> s</dd></div>
       <div><dt>0 → 12 of 12</dt><dd>questions about a made-up village right, before and after learning from 60 examples; <a href="#learned">it forgot other things</a></dd></div>
-      <div><dt><span data-bench="program_size:KiB">397</span> KiB</dt><dd>the whole program on Windows when this was measured, training included; with pictures, a voice and its sound codec in, it is 560 KiB. llama.cpp, which runs the model, is a separate library</dd></div>
+      <div><dt><span data-bench="program_size:KiB">397</span> KiB</dt><dd>the whole program on Windows when this was measured, training included; with pictures, a voice and video models in, it is 646 KiB. llama.cpp, which runs the model, is a separate library</dd></div>
     </dl>
   </div></section>
 
@@ -182,6 +182,29 @@
     <p class="fine">Every question and every answer: <a href="https://github.com/Legatia/zigworks/blob/main/mediatoros/docs/benchmarks/answers-2026-12-23-own-engine.txt">answers-2026-12-23-own-engine.txt</a>. Trained by the library it used before, the same three came out within one question of these: <a href="https://github.com/Legatia/zigworks/blob/main/mediatoros/docs/benchmarks/answers-2026-12-23.txt">answers-2026-12-23.txt</a>. The training examples: <a href="https://github.com/Legatia/zigworks/tree/main/mediatoros/examples">examples</a>.</p>
   </section>
 
+  <section class="frame block" id="video">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>Teaching a video model on a CPU</h2>
+    <p class="intro">The same training engine takes Wan, Alibaba’s open model that makes video. It learns from pictures or short clips, with no GPU in the work, and writes what it learned to a second file. These are first trials on the desktop above: mostly drawn pictures, sides of 448 dots at most, one run each. Where nothing else is said, the model is Wan 2.1 1.3B.</p>
+    <div class="tablewrap">
+    <table class="releases tested">
+      <thead><tr><th scope="col">Taught</th><th scope="col">How, and what came out</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">A made-up word for a red disc</th><td>From 8 drawn pictures, in 41 minutes. It draws the disc for that word</td></tr>
+        <tr><th scope="row">Two words for two shapes</th><td>From 16 drawn pictures, in just under 2 hours. It draws a red disc for one word, and for the other a blue block where the pictures had a flat square. Halfway, neither had its shape</td></tr>
+        <tr><th scope="row">A movement</th><td>From 8 drawn clips of 17 frames, in 51 minutes. For its word comes a clip in which a red round shape crosses from left to right</td></tr>
+        <tr><th scope="row">The red disc, on a larger model</th><td>From 8 drawn pictures, in 68 minutes, with Wan 2.2 5B. It draws the disc</td></tr>
+        <tr><th scope="row">The style of a printmaker</th><td>From 20 public-domain prints by Kamisaka Sekka, in 600 steps of 13 seconds. It missed its mark: two AI readers preferred it to the style described in words for 5 of 8 subjects, and 7 had been asked for</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <div class="after">
+      <p>It is not a whole workshop yet. Preparing the pictures, reading the texts and making the clip at the end are the work of <a href="https://github.com/leejet/stable-diffusion.cpp">stable-diffusion.cpp</a>, another open program, and the model’s files are downloads you choose. No filmed clip has been learned from, and no person has judged the results.</p>
+      <p>Making video on a CPU is slow as well. One second of 416 × 240 took that program 26 minutes on this desktop.</p>
+    </div>
+    <p class="fine">Every run, with its commands and its numbers: <a href="https://github.com/Legatia/zigworks/blob/main/mediatoros/README.md#8-a-model-that-makes-video-a-first-command-with-another-programs-help">section 8 of the README</a>.</p>
+  </section>
+
   <section class="frame block" id="state">
     <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
     <h2>What works, and what does not yet</h2>
@@ -195,6 +218,7 @@
         <tr><th scope="row">Fine-tuning</th><td>Works on the CPU, with arithmetic of its own. It knows five kinds of model (Qwen3, Qwen2, Llama, SmolLM3, Gemma 3); only Qwen3 has been trained as a real one <span class="st open">experimental</span></td></tr>
         <tr><th scope="row">Telling kinds of pictures apart</th><td>A small layer learns your own kinds, on top of a model that reads pictures. Tried with one model on drawn shapes: all 15 it had not seen were told right. No photographs yet <span class="st open">experimental</span></td></tr>
         <tr><th scope="row">A voice for a speech model</th><td>From recordings to a sound file on the CPU, for OuteTTS 1.0. One voice was trained, one that Windows has built in: measured as that voice, not yet judged by ear, and no person’s voice has been tried <span class="st open">experimental</span></td></tr>
+        <tr><th scope="row">Teaching a model that makes video</th><td>Works on the CPU for two models, Wan 2.1 1.3B and Wan 2.2 5B, and is <a href="#video">described above</a>. It needs another program to prepare the pictures and to make the clip <span class="st open">experimental</span></td></tr>
         <tr><th scope="row">Taking turns on one machine</th><td>Works and is measured above. For machines we don’t have, only simulated</td></tr>
         <tr><th scope="row">macOS</th><td>Its tests pass; no real model has run there <span class="st open">experimental</span></td></tr>
         <tr><th scope="row">NPUs</th><td>Planned for, never run</td></tr>
